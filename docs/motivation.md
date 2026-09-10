@@ -47,8 +47,15 @@ appearing in no constraint has all three identically zero, so `IC[i+1]` is the
 point at infinity. Changing `pub[i]` leaves `vk_x` unchanged, and the proof
 verifies against *every* value of that input.
 
-Confirmed on gnark v0.16.3 with a three-public-input circuit that uses two of
-them. The compile emits no warning and no error; every tampered value verifies.
+Confirmed on gnark v0.16.3 by `internal/evidence`. `UnconstrainedPublicInput`
+declares three public inputs and references two; it compiles to 4 constraints
+with no warning and no error. A proof made with `Nonce=111` then verifies
+against `Nonce=0`, `222` and `999999`. Adding one `api.AssertIsDifferent(Nonce, 0)`
+takes it to 5 constraints and all three forgeries are rejected.
+
+The test also tampers with a *constrained* public input and requires that to
+fail. Without that control the other assertions would pass just as happily
+against a harness that never detected tampering at all.
 
 Note: an earlier circom + snarkjs version of the same circuit *did* reject
 tampering of a supposedly unconstrained public input, so circom appears to add
