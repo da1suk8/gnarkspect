@@ -1,0 +1,10 @@
+# Build output
+/bin/
+/gnarkspect
+
+# Go
+*.test
+*.out
+
+# Editors / OS
+.DS_Store
