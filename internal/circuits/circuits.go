@@ -48,3 +48,43 @@ func (c *ConstrainedPublicInput) Define(api frontend.API) error {
 	api.AssertIsDifferent(c.Nonce, 0)
 	return nil
 }
+
+// UnconstrainedSecretInput leaves a secret input dangling. The consequence
+// differs from the public case — a secret wire absent from every constraint
+// cannot be forged by a verifier, because nothing checks it either way — but
+// it is the same defect: the circuit does not mean what its declaration says.
+type UnconstrainedSecretInput struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+	Unused   frontend.Variable `gnark:",secret"`
+}
+
+func (c *UnconstrainedSecretInput) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	return nil
+}
+
+// FullyConstrained references every input it declares. An analyzer that
+// reports anything here is producing false positives.
+type FullyConstrained struct {
+	Square   frontend.Variable `gnark:",public"`
+	Cube     frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *FullyConstrained) Define(api frontend.API) error {
+	square := api.Mul(c.Preimage, c.Preimage)
+	api.AssertIsEqual(square, c.Square)
+	api.AssertIsEqual(api.Mul(square, c.Preimage), c.Cube)
+	return nil
+}
+
+// NoConstraints declares inputs and constrains none of them. It is degenerate,
+// but it is the one case where the constraint walk cannot infer which shape it
+// is looking at, so the wire-0 rule has to be decided some other way.
+type NoConstraints struct {
+	A frontend.Variable `gnark:",public"`
+	B frontend.Variable `gnark:",secret"`
+}
+
+func (c *NoConstraints) Define(api frontend.API) error { return nil }

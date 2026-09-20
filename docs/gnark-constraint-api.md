@@ -25,10 +25,29 @@ One flat index space, in this order (`constraint/core.go:226-247`):
 [nbPublic+nbSecret, ...)           internal wires
 ```
 
-**Wire 0 is the constant `1`**, added by the builder as a public variable named
-`"1"` (`frontend/cs/r1cs/builder.go:127`). It is not a user input and must never
-be reported. `GetNbPublicVariables()` counts it, so the number of user-declared
-public inputs is `GetNbPublicVariables() - 1`.
+### Wire 0 differs between the two builders
+
+**In R1CS, wire 0 is the constant `1`**, added by the builder as a public
+variable named `"1"` (`frontend/cs/r1cs/builder.go:127`). It is not a user
+input, must never be reported, and inflates `GetNbPublicVariables()` by one.
+
+**In SCS (PLONK), there is no such wire.** The SCS builder never reserves one,
+so wire 0 is the first declared public input.
+
+Measured on the same three-public-input circuit:
+
+| | `GetNbPublicVariables()` | `VariableToString(0)` |
+|---|---|---|
+| `r1cs.NewBuilder` | 4 | `"1"` |
+| `scs.NewBuilder`  | 3 | `"Square"` |
+
+Getting this wrong is not cosmetic. Skipping wire 0 unconditionally marks the
+first public input of every PLONK circuit as constrained, which silently hides
+exactly the defect this tool looks for.
+
+The constant is encoded as an ordinary term — `VID=0`, `CID=CoeffIdOne`,
+`IsConstant() == false` — so it gets marked like any other wire. The rule is
+about what may be *reported* and *counted*, not about what gets marked.
 
 `VariableToString(vID)` maps a wire back to its declared name and is part of the
 `Resolver` interface, which `ConstraintSystemGeneric` embeds — so an external
@@ -76,7 +95,8 @@ type Term struct{ CID, VID uint32 }           // CID = coefficient id, VID = wir
 
 - `t.WireID()` → `int(t.VID)`, `t.CoeffID()` → `int(t.CID)`.
 - `t.IsConstant()` is `t.VID == math.MaxUint32`. Such terms carry no wire and
-  must be skipped before using `WireID()`.
+  must be skipped before using `WireID()`. Note this is *not* how the constant
+  `1` appears in a compiled R1CS — that is wire 0 with a normal coefficient.
 - `CoeffIdZero == 0`. A term with a zero coefficient does not constrain its
   wire and must be skipped (`constraint/term.go`).
 
@@ -94,7 +114,20 @@ Meaning: `qL⋅xa + qR⋅xb + qO⋅xc + qM⋅(xa·xb) + qC == 0`.
 
 The wire/coefficient split matters. A wire id in `XA` constrains nothing unless
 `QL != 0` **or** `QM != 0` (the multiplicative term also touches `xa`).
-Likewise `XB` needs `QR != 0 || QM != 0`, and `XC` needs `QO != 0`. The old
+Likewise `XB` needs `QR != 0 || QM != 0`, and `XC` needs `QO != 0`.
+
+Both halves of that rule are load-bearing, and a compile of the fixture circuit
+shows why:
+
+```
+SCS[0] XA=3 XB=3 XC=4 QL=0 QR=0 QO=3 QM=1 QC=0
+SCS[1] XA=4 XB=0 XC=0 QL=1 QR=3 QO=0 QM=0 QC=0
+```
+
+- `SCS[0]` has `QL == QR == 0` but `QM != 0`. Checking only `QL`/`QR` would
+  report wire 3 as unconstrained when it is squared by this very constraint.
+- `SCS[1]` has `XC=0` with `QO == 0`: an unused slot left at zero. Without the
+  `QO != 0` guard this marks wire 0 — which in SCS is a real public input. The old
 commented-out check in `constraint/r1cs_sparse.go:44` was written for a
 struct that paired coefficients and wires in a single `Term`; it does not port
 across literally.
