@@ -120,6 +120,118 @@ func (c *HintInputOnly) Define(api frontend.API) error {
 	return nil
 }
 
+// PairHint returns its input twice. Like IdentityHint it is only ever compiled.
+func PairHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	outputs[0].Set(inputs[0])
+	outputs[1].Set(inputs[0])
+	return nil
+}
+
+// UnusedHintOutput asks a hint for two values and constrains only the first.
+// The second is computed outside the circuit and then dropped: nothing reads
+// it, so whatever the circuit was meant to do with it is missing.
+type UnusedHintOutput struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *UnusedHintOutput) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	out, err := api.Compiler().NewHint(PairHint, 2, c.Preimage)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(out[0], 0)
+	return nil
+}
+
+// UsedHintOutputs is UnusedHintOutput plus the one line that reads the second
+// value.
+type UsedHintOutputs struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *UsedHintOutputs) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	out, err := api.Compiler().NewHint(PairHint, 2, c.Preimage)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(out[0], 0)
+	api.AssertIsDifferent(out[1], 0)
+	return nil
+}
+
+// UnusedHintOutputInLoop makes the mistake of UnusedHintOutput three times
+// over, the way a hint called in a loop does.
+type UnusedHintOutputInLoop struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *UnusedHintOutputInLoop) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	for i := 0; i < 3; i++ {
+		out, err := api.Compiler().NewHint(PairHint, 2, c.Preimage)
+		if err != nil {
+			return err
+		}
+		api.AssertIsDifferent(out[0], 0)
+	}
+	return nil
+}
+
+// ChainedHints passes the output of one hint to a second hint and constrains
+// only what the second returns. No constraint mentions the first output, but
+// it is in use: the solver needs it to compute a value that is constrained.
+type ChainedHints struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *ChainedHints) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	first, err := api.Compiler().NewHint(IdentityHint, 1, c.Preimage)
+	if err != nil {
+		return err
+	}
+	second, err := api.Compiler().NewHint(IdentityHint, 1, first[0])
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(second[0], 0)
+	return nil
+}
+
+// CommittedHintOutput reaches the output of a hint only through a commitment.
+// It is the hint counterpart of CommittedInput. In Groth16 no R1C mentions the
+// wire, and the commitment reads it twice over: the wire is in the commitment's
+// list, and the builder also passes it to the hint that computes the
+// commitment's value. Either one is enough for it to count as read.
+type CommittedHintOutput struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *CommittedHintOutput) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	out, err := api.Compiler().NewHint(IdentityHint, 1, c.Preimage)
+	if err != nil {
+		return err
+	}
+	committer, ok := api.(frontend.Committer)
+	if !ok {
+		return errors.New("builder does not support commitments")
+	}
+	commitment, err := committer.Commit(out[0])
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(commitment, 0)
+	return nil
+}
+
 // Decomposed reaches Value only through api.ToBinary, which is a hint plus the
 // constraints that tie the bits back to the wire. It is the counterpart of
 // HintInputOnly: feeding a hint must not hide the constraints that follow.

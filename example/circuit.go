@@ -6,7 +6,11 @@
 // such a module to check its circuits. See the README.
 package example
 
-import "github.com/consensys/gnark/frontend"
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/frontend"
+)
 
 // AllInputsUsed proves knowledge of a preimage and binds the proof to a
 // session: every declared input appears in a constraint.
@@ -33,5 +37,34 @@ type OneInputUnused struct {
 
 func (c *OneInputUnused) Define(api frontend.API) error {
 	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	return nil
+}
+
+// divMod is a hint: it computes a quotient and a remainder outside the circuit.
+// Nothing in a proof enforces what a hint returns, so the circuit has to
+// constrain every value it takes from one.
+func divMod(_ *big.Int, inputs, outputs []*big.Int) error {
+	outputs[0].DivMod(inputs[0], inputs[1], outputs[1])
+	return nil
+}
+
+// OneHintOutputUnused asks the hint for a quotient and a remainder and then
+// forgets the remainder: the line that should read
+//
+//	api.AssertIsEqual(api.Add(api.Mul(out[0], c.Parts), out[1]), c.Total)
+//
+// was written without out[1]. Every input is still in a constraint, so the
+// input check has nothing to say. The dropped value is what gives it away.
+type OneHintOutputUnused struct {
+	Total frontend.Variable `gnark:",public"`
+	Parts frontend.Variable `gnark:",public"`
+}
+
+func (c *OneHintOutputUnused) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(divMod, 2, c.Total, c.Parts)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Mul(out[0], c.Parts), c.Total)
 	return nil
 }

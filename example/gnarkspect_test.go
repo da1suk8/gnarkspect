@@ -39,10 +39,12 @@ func TestGnarkspect(t *testing.T) {
 	}
 	circuits := []struct {
 		circuit frontend.Circuit
-		want    []string // names of the inputs expected to be reported
+		inputs  []string // names of the inputs expected to be reported
+		hints   int      // number of hint outputs expected to be reported
 	}{
-		{&AllInputsUsed{}, nil},
-		{&OneInputUnused{}, []string{"Nonce"}},
+		{&AllInputsUsed{}, nil, 0},
+		{&OneInputUnused{}, []string{"Nonce"}, 0},
+		{&OneHintOutputUnused{}, nil, 1},
 	}
 
 	for _, b := range builders {
@@ -61,15 +63,37 @@ func TestGnarkspect(t *testing.T) {
 				t.Errorf("%T (%s): compiled with gnark %s, but this module pins %s",
 					c.circuit, b.name, report.Gnark, pinnedGnark)
 			}
-			var got []string
-			for _, f := range report.Findings {
-				if f.Kind != analysis.KindPublic {
-					t.Errorf("%T (%s): %s reported as %s, want public", c.circuit, b.name, f.Name, f.Kind)
-				}
-				got = append(got, f.Name)
+			if !report.HintsChecked {
+				t.Errorf("%T (%s): the hints were not checked", c.circuit, b.name)
 			}
-			if fmt.Sprint(got) != fmt.Sprint(c.want) {
-				t.Errorf("%T (%s): reported %v, want %v", c.circuit, b.name, got, c.want)
+			var (
+				inputs []string
+				hints  int
+			)
+			for _, f := range report.Findings {
+				switch f.Check {
+				case analysis.CheckUnconstrainedInput:
+					if f.Kind != analysis.KindPublic {
+						t.Errorf("%T (%s): %s reported as %s, want public", c.circuit, b.name, f.Name, f.Kind)
+					}
+					inputs = append(inputs, f.Name)
+				case analysis.CheckUnusedHintOutput:
+					if f.Output != 1 {
+						t.Errorf("%T (%s): output %d of the hint reported, want the remainder, output 1", c.circuit, b.name, f.Output)
+					}
+					hints++
+				}
+			}
+			if fmt.Sprint(inputs) != fmt.Sprint(c.inputs) {
+				t.Errorf("%T (%s): reported inputs %v, want %v", c.circuit, b.name, inputs, c.inputs)
+			}
+			if hints != c.hints {
+				t.Errorf("%T (%s): reported %d hint outputs, want %d", c.circuit, b.name, hints, c.hints)
+			}
+			// Err is what a test in somebody else's module fails on. It is
+			// about inputs only.
+			if (report.Err() != nil) != (len(c.inputs) > 0) {
+				t.Errorf("%T (%s): Err() = %v", c.circuit, b.name, report.Err())
 			}
 		}
 	}

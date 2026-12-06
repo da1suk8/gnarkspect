@@ -16,8 +16,8 @@ import (
 // TestAnalyzeLoadedSystem covers a system that was written out and read back by
 // the same gnark, which is how a project that ships prebuilt circuits has them.
 // Everything Analyze relies on has to survive the trip: the commitment
-// container that gives the shape away, the committed wires, and the input
-// names.
+// container that gives the shape away, the committed wires, the input names,
+// and the hint instructions with the names of their functions.
 func TestAnalyzeLoadedSystem(t *testing.T) {
 	cases := []frontend.Circuit{
 		&circuits.UnconstrainedPublicInput{},
@@ -25,6 +25,10 @@ func TestAnalyzeLoadedSystem(t *testing.T) {
 		&circuits.FullyConstrained{},
 		&circuits.CommittedInput{},
 		&circuits.NoConstraints{},
+		&circuits.UnusedHintOutput{},
+		&circuits.UnusedHintOutputInLoop{},
+		&circuits.ChainedHints{},
+		&circuits.CommittedHintOutput{},
 	}
 	for _, b := range builders {
 		for _, circuit := range cases {

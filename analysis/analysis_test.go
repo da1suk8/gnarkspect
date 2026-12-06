@@ -2,6 +2,7 @@ package analysis_test
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,12 +39,31 @@ func analyze(t *testing.T, compile func(frontend.Circuit) (constraint.Constraint
 	return r
 }
 
-// names returns the reported input names, so assertions do not depend on wire
-// numbering, which differs between the two shapes.
+// names returns the names of the unconstrained inputs, so assertions do not
+// depend on wire numbering, which differs between the two shapes.
 func names(r *analysis.Report) []string {
 	out := make([]string, 0, len(r.Findings))
 	for _, f := range r.Findings {
-		out = append(out, f.Name)
+		if f.Check == analysis.CheckUnconstrainedInput {
+			out = append(out, f.Name)
+		}
+	}
+	return out
+}
+
+// unusedHints returns the unused hint outputs as "Function#output", with the
+// package path of the function cut off.
+func unusedHints(r *analysis.Report) []string {
+	var out []string
+	for _, f := range r.Findings {
+		if f.Check != analysis.CheckUnusedHintOutput {
+			continue
+		}
+		name := f.Name
+		if i := strings.LastIndex(name, "."); i >= 0 {
+			name = name[i+1:]
+		}
+		out = append(out, name+"#"+strconv.Itoa(f.Output))
 	}
 	return out
 }
@@ -64,17 +84,24 @@ func TestAnalyze(t *testing.T) {
 	cases := []struct {
 		name    string
 		circuit frontend.Circuit
-		want    []string
+		want    []string // unconstrained inputs
+		hints   []string // unused hint outputs
 	}{
-		{"unconstrained public input", &circuits.UnconstrainedPublicInput{}, []string{"Nonce"}},
-		{"unconstrained secret input", &circuits.UnconstrainedSecretInput{}, []string{"Unused"}},
-		{"fully constrained", &circuits.FullyConstrained{}, nil},
-		{"one added constraint is enough", &circuits.ConstrainedPublicInput{}, nil},
+		{"unconstrained public input", &circuits.UnconstrainedPublicInput{}, []string{"Nonce"}, nil},
+		{"unconstrained secret input", &circuits.UnconstrainedSecretInput{}, []string{"Unused"}, nil},
+		{"fully constrained", &circuits.FullyConstrained{}, nil, nil},
+		{"one added constraint is enough", &circuits.ConstrainedPublicInput{}, nil, nil},
 		// The three rules below are where a naive walk and upstream's
 		// CheckUnconstrainedWires could disagree.
-		{"hint input is not a constraint", &circuits.HintInputOnly{}, []string{"Unused"}},
-		{"constrained through a decomposition", &circuits.Decomposed{}, nil},
-		{"committed input is constrained", &circuits.CommittedInput{}, nil},
+		{"hint input is not a constraint", &circuits.HintInputOnly{}, []string{"Unused"}, nil},
+		{"constrained through a decomposition", &circuits.Decomposed{}, nil, nil},
+		{"committed input is constrained", &circuits.CommittedInput{}, nil, nil},
+		// Hint outputs.
+		{"hint output nobody reads", &circuits.UnusedHintOutput{}, nil, []string{"PairHint#1"}},
+		{"one added constraint reads it", &circuits.UsedHintOutputs{}, nil, nil},
+		{"hint output dropped on every call", &circuits.UnusedHintOutputInLoop{}, nil, []string{"PairHint#1", "PairHint#1", "PairHint#1"}},
+		{"hint output read by another hint", &circuits.ChainedHints{}, nil, nil},
+		{"committed hint output is read", &circuits.CommittedHintOutput{}, nil, nil},
 	}
 
 	for _, b := range builders {
@@ -86,9 +113,16 @@ func TestAnalyze(t *testing.T) {
 				if r.Shape != b.shape {
 					t.Errorf("Shape = %v, want %v", r.Shape, b.shape)
 				}
-				if got := names(r); !equal(got, tc.want) {
-					t.Errorf("findings = %v, want %v", got, tc.want)
+				if !r.HintsChecked {
+					t.Error("HintsChecked = false on a system gnark compiled")
 				}
+				if got := names(r); !equal(got, tc.want) {
+					t.Errorf("unconstrained inputs = %v, want %v", got, tc.want)
+				}
+				if got := unusedHints(r); !equal(got, tc.hints) {
+					t.Errorf("unused hint outputs = %v, want %v", got, tc.hints)
+				}
+				// Err is about inputs alone, as gnark's own check is.
 				if (r.Err() != nil) != (len(tc.want) > 0) {
 					t.Errorf("Err() = %v, want non-nil = %v", r.Err(), len(tc.want) > 0)
 				}
@@ -243,7 +277,7 @@ func TestReportLines(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("got %d lines, want a summary and one finding:\n%s", len(lines), r)
 	}
-	if want := "R1CS, 4 constraints, 3 public and 1 secret inputs: 1 unconstrained"; !strings.HasSuffix(lines[0], want) {
+	if want := "R1CS, 4 constraints, 3 public and 1 secret inputs: 1 unconstrained; no hints"; !strings.HasSuffix(lines[0], want) {
 		t.Errorf("summary = %q, want it to end with %q", lines[0], want)
 	}
 	if want := `unconstrained-input: public input "Nonce" (wire 3) appears in no constraint`; lines[1] != want {
@@ -253,6 +287,160 @@ func TestReportLines(t *testing.T) {
 	clean := analyze(t, builders[0].compile, &circuits.FullyConstrained{})
 	if got := strings.Count(clean.String(), "\n"); got != 1 {
 		t.Errorf("a clean circuit must print the summary line only, got:\n%s", clean)
+	}
+}
+
+// TestUnusedHintOutputLines pins how hint outputs are reported: counted in the
+// summary, one line for a single call, and one line for a hint that drops the
+// same output on every call of a loop.
+func TestUnusedHintOutputLines(t *testing.T) {
+	const (
+		head = `unused-hint-output: output 1 of hint "`
+		body = `circuits.PairHint" is read by no constraint and no other hint `
+	)
+
+	for _, b := range builders {
+		one := analyze(t, b.compile, &circuits.UnusedHintOutput{})
+		lines := strings.Split(strings.TrimRight(one.String(), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("%s: got %d lines, want a summary and one finding:\n%s", b.name, len(lines), one)
+		}
+		if want := ": 0 unconstrained; 2 hint outputs: 1 unused"; !strings.HasSuffix(lines[0], want) {
+			t.Errorf("%s: summary = %q, want it to end with %q", b.name, lines[0], want)
+		}
+		if want := body + "(wire " + strconv.Itoa(one.Findings[0].Wire) + ")"; !strings.HasPrefix(lines[1], head) || !strings.HasSuffix(lines[1], want) {
+			t.Errorf("%s: finding = %q, want %q...%q", b.name, lines[1], head, want)
+		}
+		if lines[1] != one.Findings[0].String() {
+			t.Errorf("%s: the report prints %q, the finding prints %q", b.name, lines[1], one.Findings[0])
+		}
+
+		loop := analyze(t, b.compile, &circuits.UnusedHintOutputInLoop{})
+		lines = strings.Split(strings.TrimRight(loop.String(), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("%s: got %d lines, want the three calls folded into one:\n%s", b.name, len(lines), loop)
+		}
+		if want := ": 0 unconstrained; 6 hint outputs: 3 unused"; !strings.HasSuffix(lines[0], want) {
+			t.Errorf("%s: summary = %q, want it to end with %q", b.name, lines[0], want)
+		}
+		// The wire named is the one of the first call.
+		if want := body + "in 3 calls (first at wire " + strconv.Itoa(loop.Findings[0].Wire) + ")"; !strings.HasPrefix(lines[1], head) || !strings.HasSuffix(lines[1], want) {
+			t.Errorf("%s: folded finding = %q, want %q...%q", b.name, lines[1], head, want)
+		}
+
+		used := analyze(t, b.compile, &circuits.UsedHintOutputs{})
+		if want := ": 0 unconstrained; 2 hint outputs: 0 unused\n"; !strings.HasSuffix(used.String(), want) {
+			t.Errorf("%s: a clean circuit with hints printed %q, want it to end with %q", b.name, used, want)
+		}
+
+		single := analyze(t, b.compile, &circuits.HintInputOnly{})
+		if want := ": 1 unconstrained; 1 hint output: 0 unused"; !strings.Contains(single.String(), want+"\n") {
+			t.Errorf("%s: report = %q, want the summary to end with %q", b.name, single, want)
+		}
+	}
+}
+
+// TestHintLinesFoldByCall builds the findings by hand to pin the folding: calls
+// of one hint that leave the same outputs unused share a line, a call that
+// leaves a different set gets its own, and lines keep the order of the first
+// call they stand for.
+func TestHintLinesFoldByCall(t *testing.T) {
+	// unused is output number output of a hint call whose outputs start at wire start.
+	unused := func(name string, start, output int) analysis.Finding {
+		return analysis.Finding{Check: analysis.CheckUnusedHintOutput, Kind: analysis.KindHintOutput, Wire: start + output, Name: name, Output: output}
+	}
+	r := &analysis.Report{HintsChecked: true, NbHintOutputs: 40, Findings: []analysis.Finding{
+		{Check: analysis.CheckUnconstrainedInput, Kind: analysis.KindPublic, Wire: 1, Name: "Nonce"},
+		unused("pkg.A", 10, 1), unused("pkg.A", 10, 2), // a call of A drops outputs 1 and 2
+		unused("pkg.B", 20, 0),                         // a call of B drops output 0
+		unused("pkg.A", 30, 1), unused("pkg.A", 30, 2), // A again, the same two
+		unused("pkg.A", 40, 2),               // A again, but only output 2
+		unused("", 50, 0), unused("", 51, 0), // two calls side by side, one output each
+	}}
+
+	want := strings.Join([]string{
+		`gnarkspect: gnark (unknown version), unknown, 0 constraints, 0 public and 0 secret inputs: 1 unconstrained; 40 hint outputs: 8 unused`,
+		`unconstrained-input: public input "Nonce" (wire 1) appears in no constraint`,
+		`unused-hint-output: outputs 1, 2 of hint "pkg.A" are read by no constraint and no other hint in 2 calls (first at wire 11)`,
+		`unused-hint-output: output 0 of hint "pkg.B" is read by no constraint and no other hint (wire 20)`,
+		`unused-hint-output: output 2 of hint "pkg.A" is read by no constraint and no other hint (wire 42)`,
+		`unused-hint-output: output 0 of hint <unnamed> is read by no constraint and no other hint in 2 calls (first at wire 50)`,
+	}, "\n") + "\n"
+	if got := r.String(); got != want {
+		t.Errorf("report:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// opaque is a compiled system behind a type that is not laid out the way gnark
+// lays one out. Its constraints can be walked; its instructions cannot be
+// reached.
+type opaque struct {
+	inner constraint.ConstraintSystem
+}
+
+func (o opaque) GetNbPublicVariables() int              { return o.inner.GetNbPublicVariables() }
+func (o opaque) GetNbSecretVariables() int              { return o.inner.GetNbSecretVariables() }
+func (o opaque) GetNbInternalVariables() int            { return o.inner.GetNbInternalVariables() }
+func (o opaque) GetNbConstraints() int                  { return o.inner.GetNbConstraints() }
+func (o opaque) VariableToString(id int) string         { return o.inner.VariableToString(id) }
+func (o opaque) GetCommitments() constraint.Commitments { return o.inner.GetCommitments() }
+func (o opaque) GetR1CIterator() constraint.R1CIterator {
+	return o.inner.(interface {
+		GetR1CIterator() constraint.R1CIterator
+	}).GetR1CIterator()
+}
+
+// TestHintsNotCheckedIsSaid: when the hints cannot be read, the inputs are
+// still checked, no hint is reported, and the report says so. Printing "0
+// unused" there would read as a clean result.
+func TestHintsNotCheckedIsSaid(t *testing.T) {
+	ccs, err := circuits.CompileR1CS(&circuits.UnusedHintOutput{})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	if direct := analyze(t, circuits.CompileR1CS, &circuits.UnusedHintOutput{}); len(unusedHints(direct)) != 1 {
+		t.Fatalf("the circuit has no unused hint output to hide: %v", direct.Findings)
+	}
+
+	r, err := analysis.Analyze(opaque{ccs})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if r.HintsChecked || r.NbHintOutputs != 0 || len(r.Findings) != 0 {
+		t.Errorf("HintsChecked=%v NbHintOutputs=%d Findings=%v, want false, 0 and none", r.HintsChecked, r.NbHintOutputs, r.Findings)
+	}
+	if want := ": 0 unconstrained; hints not checked\n"; !strings.HasSuffix(r.String(), want) {
+		t.Errorf("report = %q, want it to end with %q", r, want)
+	}
+
+	// The input check does not depend on reaching the hints.
+	ccs, err = circuits.CompileR1CS(&circuits.UnconstrainedPublicInput{})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	r, err = analysis.Analyze(opaque{ccs})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if got := names(r); !equal(got, []string{"Nonce"}) {
+		t.Errorf("unconstrained inputs = %v, want [Nonce]", got)
+	}
+}
+
+// TestErrIgnoresHintOutputs: Err stands in for gnark's compile error, which is
+// about inputs. A report holding only hint findings must not turn into one.
+func TestErrIgnoresHintOutputs(t *testing.T) {
+	r := &analysis.Report{HintsChecked: true, NbHintOutputs: 2, Findings: []analysis.Finding{
+		{Check: analysis.CheckUnusedHintOutput, Kind: analysis.KindHintOutput, Wire: 7, Name: "pkg.Hint", Output: 1},
+	}}
+	if err := r.Err(); err != nil {
+		t.Errorf("Err() = %v, want nil", err)
+	}
+
+	r.Findings = append(r.Findings, analysis.Finding{Check: analysis.CheckUnconstrainedInput, Kind: analysis.KindPublic, Wire: 1, Name: "Nonce"})
+	want := "1 unconstrained input(s):\n\tNonce (public, wire 1)"
+	if err := r.Err(); err == nil || err.Error() != want {
+		t.Errorf("Err() = %v, want %q", err, want)
 	}
 }
 

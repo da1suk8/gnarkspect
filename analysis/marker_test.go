@@ -64,8 +64,8 @@ func TestConstantTermCarriesNoWire(t *testing.T) {
 }
 
 func TestInternalWiresAreOutOfRange(t *testing.T) {
-	// Wire 5 is internal for a system with 2 inputs; marking it must not panic
-	// or corrupt the input slice.
+	// Wire 5 is past the end of a marker over 2 wires; marking it must not
+	// panic or touch the wires that are in range.
 	got := unmarked(2, func(m *marker) {
 		m.linearExpression(constraint.LinearExpression{term(constraint.CoeffIdOne, 5)})
 	})
@@ -164,8 +164,8 @@ func TestSparseR1CLinearTermsConstrainTheirWires(t *testing.T) {
 
 func TestGroth16CommitmentConstrainsCommittedInputs(t *testing.T) {
 	// Five inputs: wire 0 is the constant, 1 and 2 are public, 3 and 4 secret.
-	// The commitment covers one public and one secret input. Wire 9 is an
-	// internal wire and wire 7 an earlier commitment, both outside the inputs.
+	// The commitment covers one public and one secret input. Wires 7 and 9 are
+	// past the end of this marker and must be ignored.
 	got := unmarked(5, func(m *marker) {
 		m.groth16Commitments(constraint.Groth16Commitments{{
 			PublicAndCommitmentCommitted: []int{2, 7},
@@ -175,6 +175,19 @@ func TestGroth16CommitmentConstrainsCommittedInputs(t *testing.T) {
 		}})
 	})
 	assertUnmarked(t, got, 0, 1, 3)
+}
+
+func TestGroth16CommitmentReadsInternalWires(t *testing.T) {
+	// The marker Analyze uses covers every wire, so a committed internal wire,
+	// such as the output of a hint, is in range and counts as read.
+	m := newMarker(10)
+	m.groth16Commitments(constraint.Groth16Commitments{{PrivateCommitted: []int{9}}})
+	if !m.used(9) {
+		t.Error("a committed internal wire does not count as used")
+	}
+	if m.used(8) {
+		t.Error("a wire next to a committed one counts as used")
+	}
 }
 
 func TestGroth16CommitmentsAreAllVisited(t *testing.T) {

@@ -2,30 +2,57 @@ package analysis
 
 import "github.com/consensys/gnark/constraint"
 
-// marker records which input wires a constraint system actually references.
+// marker records which wires a constraint system actually references.
 //
 // It is deliberately separate from Analyze and takes plain constraint values
 // rather than a compiled system, so the per-shape rules below can be tested
 // against hand-built constraints instead of only against whatever shapes the
 // gnark frontend happens to emit.
-//
-// Reading a wire as the input of a hint is not one of the rules: a hint is
-// solved, not enforced, so it constrains nothing. The marker never sees hint
-// instructions at all, because the constraint iterators skip them.
 type marker struct {
-	// constrained is indexed by wire id and covers the input wires only:
-	// [0, nbPublic+nbSecret). Internal wires are out of range and ignored.
+	// constrained is indexed by wire id. Analyze sizes it to every wire of the
+	// system: the inputs first, then the internal wires, which is where the
+	// outputs of hints live. A wire id past the end is ignored.
 	constrained []bool
+	// readByHint is indexed the same way and records the wires some hint takes
+	// as input. That is not a constraint; see hintInput.
+	readByHint []bool
 }
 
-func newMarker(nbInputs int) *marker {
-	return &marker{constrained: make([]bool, nbInputs)}
+func newMarker(nbWires int) *marker {
+	return &marker{
+		constrained: make([]bool, nbWires),
+		readByHint:  make([]bool, nbWires),
+	}
 }
 
-// wire marks id as constrained if it is an input wire.
+// wire marks id as constrained if it is in range.
 func (m *marker) wire(id int) {
 	if id >= 0 && id < len(m.constrained) {
 		m.constrained[id] = true
+	}
+}
+
+// used reports whether anything reads the wire: a constraint, a Groth16
+// commitment, or a hint.
+func (m *marker) used(id int) bool {
+	return id >= 0 && id < len(m.constrained) && (m.constrained[id] || m.readByHint[id])
+}
+
+// hintInput records the wires a hint reads through one of its inputs.
+//
+// It does not mark them constrained. A hint is computed by the solver and
+// nothing in the proof enforces it, so an input that only feeds a hint is as
+// free as one that is never mentioned. The record is kept for the outputs of
+// other hints: one that feeds a further hint is in use, even when no
+// constraint mentions it.
+func (m *marker) hintInput(l constraint.LinearExpression) {
+	for _, t := range l {
+		if t.IsConstant() || t.CoeffID() == constraint.CoeffIdZero {
+			continue
+		}
+		if id := t.WireID(); id >= 0 && id < len(m.readByHint) {
+			m.readByHint[id] = true
+		}
 	}
 }
 
@@ -105,8 +132,8 @@ func (m *marker) sparseR1C(c constraint.SparseR1C) {
 //
 // Such a wire is bound by the commitment itself: the proof carries a Pedersen
 // commitment to it and the verifier checks that commitment, whether or not any
-// R1C mentions the wire. The lists also hold internal wires and the wires of
-// earlier commitments, which are out of range here and ignored.
+// R1C mentions the wire. The lists hold inputs, internal wires and the wires
+// of earlier commitments alike, and all of them are marked.
 func (m *marker) groth16Commitments(cs constraint.Groth16Commitments) {
 	for i := range cs {
 		for _, w := range cs[i].PublicAndCommitmentCommitted {

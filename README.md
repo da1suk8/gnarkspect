@@ -15,16 +15,26 @@ func (system *System) CheckUnconstrainedWires() error {
 }
 ```
 
-**Status: early.** `analysis.Analyze` reports declared inputs, public or secret,
-that appear in no constraint, for both R1CS (Groth16) and SparseR1CS (PLONK).
+**Status: early.** `analysis.Analyze` runs two checks, on both R1CS (Groth16)
+and SparseR1CS (PLONK):
+
+- **Unconstrained inputs.** Declared inputs, public or secret, that appear in
+  no constraint. For a public input this is a soundness defect: the verifier
+  accepts any value for it.
+- **Unused hint outputs.** Values a hint computed that no constraint and no
+  other hint reads. This is not a soundness defect in itself, but it is usually
+  a constraint somebody meant to write.
+
 It works on circuits in any Go module that pins gnark v0.9.0 to v0.16.5; the
-circuit is compiled by that module's own gnark. The same check is implemented
-upstream in
+circuit is compiled by that module's own gnark.
+
+The input check is implemented upstream in
 [Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827).
 gnarkspect follows its rules and is stricter in one place, described under
 [What counts as constrained](#what-counts-as-constrained). Apart from findings
-that come from that one rule, a finding here is a circuit that patch would
-refuse to compile.
+that come from that one rule, an unconstrained input reported here is a circuit
+that patch would refuse to compile. For hint outputs that patch logs a warning
+with a count; gnarkspect says which hint and which output.
 
 ## Checking a circuit in another module
 
@@ -86,7 +96,9 @@ func TestGnarkspect(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Print(report)
-	if len(report.Findings) > 0 {
+	// Err is non-nil when an input is unconstrained. Unused hint outputs are
+	// printed with the rest of the report but do not fail the test.
+	if report.Err() != nil {
 		t.Fail()
 	}
 }
@@ -115,10 +127,11 @@ rm path/to/package/gnarkspect_test.go
 
 ### What it prints
 
-One summary line, then one line for each unconstrained input:
+One summary line, then one line for each unconstrained input, then the unused
+hint outputs:
 
 ```
-gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
 unconstrained-input: public input "Amount" (wire 2) appears in no constraint
 unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
 ```
@@ -130,12 +143,32 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   gnark recorded for it: the path of the field in the circuit struct joined
   with underscores (`Proof.Path[2]` is `Proof_Path_2`), or the name in the
   field's `gnark:"..."` tag if it has one.
-- A circuit with nothing to report prints the summary line alone, ending in
-  `0 unconstrained`.
+- The summary ends with the hints: `no hints`, or how many wires hints write
+  to and how many of those nothing reads. `hints not checked` means the system
+  is not laid out the way gnark lays one out, so its hints could not be read;
+  the inputs were still checked.
+- A circuit with nothing to report prints the summary line alone.
 
 An unconstrained public input means the verifier accepts any value for it. An
 unconstrained secret input cannot be forged by a verifier, but the circuit does
 not say what its declaration says.
+
+A circuit that drops a value it took from a hint prints this (`example/`, on
+gnark v0.10.0):
+
+```
+gnarkspect: gnark v0.10.0, R1CS, 2 constraints, 2 public and 0 secret inputs: 0 unconstrained; 2 hint outputs: 1 unused
+unused-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" is read by no constraint and no other hint (wire 4)
+```
+
+Outputs are numbered from 0 in the order the hint returns them. A hint called
+many times would repeat the same line, so calls that leave the same outputs
+unused share one line, which says how many calls there are and where the first
+one is:
+
+```
+unused-hint-output: outputs 1, 2, 3, 4 of hint "github.com/consensys/gnark/std/math/emulated.mulHint" are read by no constraint and no other hint in 8 calls (first at wire 1639)
+```
 
 ### What counts as constrained
 
@@ -162,6 +195,47 @@ stricter:
 
 This is a structural check. It does not ask whether the constraints that
 mention a wire pin it to one value.
+
+### Unused hint outputs
+
+A hint is a Go function the prover runs outside the circuit. Nothing in a proof
+enforces what it returns, so the circuit has to constrain every value it takes
+from one. An output that nothing reads is a value the circuit asked for and
+then dropped.
+
+An output counts as read when one of these holds:
+
+- A constraint mentions it, by the rules above.
+- A Groth16 commitment includes it.
+- Another hint takes it as input. A chain of hints is fine as long as something
+  reads the end of it.
+
+This is the rule upstream uses for its warning. What a finding means depends on
+whose hint it is:
+
+- **A hint in your own code.** Look at the call: usually a constraint is
+  missing. `OneHintOutputUnused` in [`example/`](example) computes a quotient
+  and a remainder and forgets the remainder.
+- **A hint inside gnark** (the name starts with `github.com/consensys/gnark/`).
+  This is how the library is written, not something your circuit did. Circuits
+  built from gnark's native gadgets gave no finding on v0.16.5; non-native
+  arithmetic does. The line above is from ECDSA verification: `emulated.mulHint`
+  returns remainder limbs that gnark ignores on purpose when it uses the hint
+  for an equality check. The measurements are in
+  [docs/gnark-constraint-api.md](docs/gnark-constraint-api.md#hints).
+
+Because of the second case, `Report.Err()` is about inputs alone, and the test
+above fails only on those. To fail on hint outputs as well, test
+`len(report.Findings) > 0`.
+
+What this check does not cover:
+
+- An output that is read is not thereby constrained enough. Deciding that is
+  the harder problem this tool leaves alone.
+- Only hints made with `NewHint` are checked. gnark has other instructions the
+  solver computes without a constraint of their own (lookup tables, and batch
+  inversion from v0.15.0). Their outputs are not checked, and a hint
+  output that only they read would be reported as unread.
 
 ## Supported gnark versions
 

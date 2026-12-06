@@ -97,9 +97,9 @@ func assertGreaterEqual32(api frontend.API, a, b frontend.Variable) {
 | # | Check | Note |
 |---|-------|------|
 | 1 | Input wires (public and secret) present in no constraint | statically decidable; fills gnark's empty stub; must cover R1CS **and** SparseR1CS |
-| 2 | Hint outputs present in no constraint | same walk, different wire source |
+| 2 | Hint outputs present in no constraint | same walk, different wire source. **Implemented** (2026-12-07) as `unused-hint-output`; an output that another hint reads counts as used |
 | 3 | Comparison by subtraction whose operands are not range-checked | heuristic: correlate `ToBinary` / `AssertIsLessOrEqual` with wires feeding a subtraction |
-| 4 | `Select` conditions with no booleanity constraint | look for `b*(1-b) == 0` on the condition wire |
+| 4 | `Select` conditions with no booleanity constraint | look for `b*(1-b) == 0` on the condition wire. Low value, found 2026-12-07: `api.Select` calls `AssertIsBoolean` on its condition itself (read in v0.16.5 for both builders and in v0.9.0 for R1CS), so only hand-written selection can have this defect |
 | 5 | Witness wires not uniquely determined by the inputs | **out of scope** |
 
 Check 5 is what [gnark#649](https://github.com/Consensys-Incorporated/gnark/issues/649) ultimately wants — deciding whether one input

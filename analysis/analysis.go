@@ -1,21 +1,28 @@
 // Package analysis inspects a compiled gnark constraint system for
 // under-constrained wires.
 //
-// It works through the exported constraint-system API only, and only through
-// the part of it that has kept the same shape since gnark v0.9.0. That is what
-// lets one source tree be compiled into a module that pins any later gnark
-// release: the circuit is compiled by the gnark it was written for, and the
-// resulting system is handed to Analyze. See docs/gnark-versions.md.
+// It runs two checks. The first reports declared inputs that appear in no
+// constraint. The second reports values a hint computed that nothing reads.
+//
+// It works through exported names of the constraint package only, and only
+// through the part of them that has kept the same shape since gnark v0.9.0.
+// That is what lets one source tree be compiled into a module that pins any
+// later gnark release: the circuit is compiled by the gnark it was written for,
+// and the resulting system is handed to Analyze. See docs/gnark-versions.md.
+// The input check uses methods alone. The hint check needs two exported fields
+// that no method returns; see coreSystem.
 //
 // The rules for what counts as constrained follow
 // constraint.System.CheckUnconstrainedWires as implemented upstream in
 // Consensys-Incorporated/gnark#1827, with one exception where gnarkspect is
 // stricter: an R1C with a factor that is identically zero does not constrain
 // the other factor (see marker.r1c). Apart from findings that come from that
-// rule, a finding here is a circuit that patch would refuse to compile.
+// rule, an unconstrained input reported here is a circuit that patch would
+// refuse to compile. A hint output counts as read under the rule that patch
+// uses for its warning.
 //
-// Scope: this is a structural check. It reports wires that appear in no
-// constraint at all. It does not decide whether the constraints that do mention
+// Scope: both are structural checks. They report wires that appear in no
+// constraint at all. They do not decide whether the constraints that do mention
 // a wire pin it to a unique value; that is a different and much harder problem,
 // and is out of scope. See docs/motivation.md.
 package analysis
@@ -23,14 +30,25 @@ package analysis
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/consensys/gnark/constraint"
 )
 
-// CheckUnconstrainedInput is the identifier reported for a declared circuit
-// input that appears in no constraint.
-const CheckUnconstrainedInput = "unconstrained-input"
+const (
+	// CheckUnconstrainedInput is the identifier reported for a declared
+	// circuit input that appears in no constraint. For a public input that is
+	// a soundness defect: the verifier accepts any value for it.
+	CheckUnconstrainedInput = "unconstrained-input"
+
+	// CheckUnusedHintOutput is the identifier reported for a wire a hint
+	// produces that no constraint, no Groth16 commitment and no other hint
+	// reads. The value never reaches the statement, so this is not a soundness
+	// defect in itself. It is reported because a value computed outside the
+	// circuit and then dropped is usually a constraint somebody meant to write.
+	CheckUnusedHintOutput = "unused-hint-output"
+)
 
 // System is the part of a compiled constraint system that Analyze reads.
 //
@@ -86,37 +104,118 @@ type Kind uint8
 const (
 	KindPublic Kind = iota
 	KindSecret
+	KindHintOutput
 )
 
 func (k Kind) String() string {
-	if k == KindSecret {
+	switch k {
+	case KindSecret:
 		return "secret"
+	case KindHintOutput:
+		return "hint output"
+	default:
+		return "public"
 	}
-	return "public"
 }
 
-// A Finding is one under-constrained wire.
+// A Finding is one wire a check reports.
 type Finding struct {
 	Check string // which check produced this, e.g. CheckUnconstrainedInput
 	Kind  Kind
 	Wire  int // wire id in the constraint system
-	// Name is the name gnark recorded for the input: the path of the field in
-	// the circuit struct joined with underscores ("Proof_Path_3"), or the name
-	// given in the field's gnark tag. Empty if the system carries none.
+	// Name is, for an input, the name gnark recorded for it: the path of the
+	// field in the circuit struct joined with underscores ("Proof_Path_3"), or
+	// the name given in the field's gnark tag. For a hint output it is the
+	// name of the hint function, as gnark recorded it when the circuit called
+	// the hint. Empty if the system carries none.
 	Name string
+	// Output is, for a hint output, its position among the values the hint
+	// call returned, counting from 0. It is 0 for an input.
+	Output int
 }
 
-// unnamed is printed in place of the name of an input the system has no name
-// for.
+// unnamed is printed in place of a name the system does not carry.
 const unnamed = "<unnamed>"
+
+func (f Finding) quotedName() string {
+	if f.Name == "" {
+		return unnamed
+	}
+	return fmt.Sprintf("%q", f.Name)
+}
 
 // String is the one line a finding is reported as.
 func (f Finding) String() string {
-	name := unnamed
-	if f.Name != "" {
-		name = fmt.Sprintf("%q", f.Name)
+	if f.Check == CheckUnusedHintOutput {
+		return hintSite{name: f.Name, outputs: []int{f.Output}, calls: 1, wire: f.Wire}.String()
 	}
-	return fmt.Sprintf("%s: %s input %s (wire %d) appears in no constraint", f.Check, f.Kind, name, f.Wire)
+	return fmt.Sprintf("%s: %s input %s (wire %d) appears in no constraint", f.Check, f.Kind, f.quotedName(), f.Wire)
+}
+
+// A hintSite is what one line about hints reports: a hint function, and a set
+// of outputs that some of its calls leave unused.
+type hintSite struct {
+	name    string
+	outputs []int // the outputs one call leaves unused, in order
+	calls   int   // how many calls leave exactly those unused
+	wire    int   // the first such wire of the first such call
+}
+
+func (s hintSite) String() string {
+	subject, verb := "output", "is"
+	if len(s.outputs) > 1 {
+		subject, verb = "outputs", "are"
+	}
+	list := make([]string, len(s.outputs))
+	for i, o := range s.outputs {
+		list[i] = strconv.Itoa(o)
+	}
+	where := fmt.Sprintf("(wire %d)", s.wire)
+	if len(s.outputs) > 1 || s.calls > 1 {
+		where = fmt.Sprintf("(first at wire %d)", s.wire)
+	}
+	if s.calls > 1 {
+		where = fmt.Sprintf("in %d calls %s", s.calls, where)
+	}
+	return fmt.Sprintf("%s: %s %s of hint %s %s read by no constraint and no other hint %s",
+		CheckUnusedHintOutput, subject, strings.Join(list, ", "), Finding{Name: s.name}.quotedName(), verb, where)
+}
+
+// hintSites folds the hint findings into the lines they are reported as. A
+// hint in a loop, or inside a gadget used many times, drops the same outputs
+// on every call; those calls become one line that says how many there are.
+func (r *Report) hintSites() []hintSite {
+	var (
+		sites []hintSite
+		index = map[string]int{} // hint name and unused outputs, to position in sites
+	)
+	for i := 0; i < len(r.Findings); {
+		f := r.Findings[i]
+		if f.Check != CheckUnusedHintOutput {
+			i++
+			continue
+		}
+		// Findings of one call are consecutive, and share the wire the call's
+		// first output was written to.
+		start := f.Wire - f.Output
+		site := hintSite{name: f.Name, calls: 1, wire: f.Wire}
+		key := f.Name
+		for ; i < len(r.Findings); i++ {
+			g := r.Findings[i]
+			if g.Check != CheckUnusedHintOutput || g.Name != f.Name || g.Wire-g.Output != start {
+				break
+			}
+			site.outputs = append(site.outputs, g.Output)
+			key += "\x00" + strconv.Itoa(g.Output)
+		}
+		if at, ok := index[key]; ok {
+			sites[at].calls++
+			continue
+		}
+		index[key] = len(sites)
+		sites = append(sites, site)
+	}
+	return sites
 }
 
 // A Report is the result of analysing one constraint system.
@@ -134,16 +233,54 @@ type Report struct {
 	NbPublic   int
 	NbSecret   int
 	NbInternal int
-	Findings   []Finding
+	// HintsChecked says whether the hints of the system could be read. When it
+	// is false no finding is about a hint, and that means nothing: the system
+	// is not built the way gnark builds one, and its hints were not looked at.
+	HintsChecked bool
+	// NbHintOutputs counts the wires hints write to. It is 0 when HintsChecked
+	// is false.
+	NbHintOutputs int
+	// Findings holds the unconstrained inputs in wire order, then the unused
+	// hint outputs in the order the circuit called the hints. Check tells the
+	// two apart.
+	Findings []Finding
 }
 
-// String is a summary line followed by one line per finding.
+// count returns how many findings a check produced.
+func (r *Report) count(check string) int {
+	n := 0
+	for _, f := range r.Findings {
+		if f.Check == check {
+			n++
+		}
+	}
+	return n
+}
+
+// String is a summary line, then one line per unconstrained input, then the
+// unused hint outputs, folded as hintSites describes.
 func (r *Report) String() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "gnarkspect: gnark %s, %s, %d constraints, %d public and %d secret inputs: %d unconstrained\n",
-		orUnknown(r.Gnark), r.Shape, r.NbConstraints, r.NbPublic, r.NbSecret, len(r.Findings))
+	fmt.Fprintf(&b, "gnarkspect: gnark %s, %s, %d constraints, %d public and %d secret inputs: %d unconstrained; ",
+		orUnknown(r.Gnark), r.Shape, r.NbConstraints, r.NbPublic, r.NbSecret, r.count(CheckUnconstrainedInput))
+	switch {
+	case !r.HintsChecked:
+		b.WriteString("hints not checked\n")
+	case r.NbHintOutputs == 0:
+		b.WriteString("no hints\n")
+	case r.NbHintOutputs == 1:
+		fmt.Fprintf(&b, "1 hint output: %d unused\n", r.count(CheckUnusedHintOutput))
+	default:
+		fmt.Fprintf(&b, "%d hint outputs: %d unused\n", r.NbHintOutputs, r.count(CheckUnusedHintOutput))
+	}
 	for _, f := range r.Findings {
-		b.WriteString(f.String())
+		if f.Check != CheckUnusedHintOutput {
+			b.WriteString(f.String())
+			b.WriteByte('\n')
+		}
+	}
+	for _, s := range r.hintSites() {
+		b.WriteString(s.String())
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -156,16 +293,21 @@ func orUnknown(s string) string {
 	return s
 }
 
-// Err returns an error listing the findings, or nil if there are none. It
-// mirrors what gnark's CheckUnconstrainedWires returns, so the same result can
-// be surfaced either as a report or as a compile error.
+// Err returns an error listing the unconstrained inputs, or nil if there are
+// none. It mirrors what gnark's CheckUnconstrainedWires returns, so the same
+// result can be surfaced either as a report or as a compile error. Like that
+// function, it does not fail on an unused hint output.
 func (r *Report) Err() error {
-	if len(r.Findings) == 0 {
+	n := r.count(CheckUnconstrainedInput)
+	if n == 0 {
 		return nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d unconstrained input(s):", len(r.Findings))
+	fmt.Fprintf(&b, "%d unconstrained input(s):", n)
 	for _, f := range r.Findings {
+		if f.Check != CheckUnconstrainedInput {
+			continue
+		}
 		name := f.Name
 		if name == "" {
 			name = unnamed
@@ -176,14 +318,16 @@ func (r *Report) Err() error {
 }
 
 // Analyze walks every constraint in cs and reports declared inputs that none of
-// them reference.
+// them reference. It then walks the hints and reports the outputs that nothing
+// reads.
 //
 // It returns an error only when cs is not a system it knows how to walk; an
 // unconstrained input is a finding in the report, not an error.
 func Analyze(cs System) (*Report, error) {
 	nbPublic := cs.GetNbPublicVariables()
 	nbSecret := cs.GetNbSecretVariables()
-	m := newMarker(nbPublic + nbSecret)
+	nbInternal := cs.GetNbInternalVariables()
+	m := newMarker(nbPublic + nbSecret + nbInternal)
 
 	// The shape is read off the commitment container, which gnark allocates
 	// from the system type when the builder creates the system, before any
@@ -246,7 +390,7 @@ func Analyze(cs System) (*Report, error) {
 		NbConstraints: cs.GetNbConstraints(),
 		NbPublic:      nbPublic - first,
 		NbSecret:      nbSecret,
-		NbInternal:    cs.GetNbInternalVariables(),
+		NbInternal:    nbInternal,
 	}
 	for wire := first; wire < nbPublic+nbSecret; wire++ {
 		if m.constrained[wire] {
@@ -262,6 +406,30 @@ func Analyze(cs System) (*Report, error) {
 			Wire:  wire,
 			Name:  cs.VariableToString(wire),
 		})
+	}
+
+	// Hints come after the constraints on purpose: whether an output is used
+	// depends on every constraint and every other hint, wherever in the
+	// circuit they are.
+	sys := coreSystem(cs)
+	if sys == nil {
+		return r, nil
+	}
+	r.HintsChecked = true
+	for _, call := range hintCalls(sys, m) {
+		r.NbHintOutputs += int(call.end - call.start)
+		for wire := call.start; wire < call.end; wire++ {
+			if m.used(int(wire)) {
+				continue
+			}
+			r.Findings = append(r.Findings, Finding{
+				Check:  CheckUnusedHintOutput,
+				Kind:   KindHintOutput,
+				Wire:   int(wire),
+				Name:   sys.MHintsDependencies[call.id],
+				Output: int(wire - call.start),
+			})
+		}
 	}
 	return r, nil
 }

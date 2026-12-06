@@ -143,10 +143,71 @@ across literally.
 
 `System.MHints` — which the commented-out checks in gnark use — no longer
 exists. Hints are now instructions whose blueprint implements
-`constraint.BlueprintHint`; the output wires come from `DecompressHint`.
-`System.Blueprints` is not exposed through `ConstraintSystemGeneric`, so hint
-analysis needs a different entry point than input analysis. Deferred until
-check 2.
+`constraint.BlueprintHint`. `DecompressHint` fills a `HintMapping` with the id
+of the hint function, the hint's inputs as linear expressions, and the range of
+wires its outputs were written to. `System.MHintsDependencies` maps the id to
+the function's name.
+
+### Reaching them from outside the package
+
+Telling which instruction is a hint needs `System.Instructions` and
+`System.Blueprints`. Both are exported fields, but no method of the compiled
+system returns the blueprints, so the iterators used for constraints have no
+counterpart here.
+
+What `frontend.Compile` returns is a pointer to an unexported struct that
+embeds `constraint.System` by value (`constraint/bn254/system.go`, and the same
+template for every other curve). gnarkspect looks that embedded field up by
+name, once, through `reflect`, and gets a typed `*constraint.System`. Everything
+after that is ordinary field access, compiled against each gnark release:
+`Instructions`, `Blueprints`, `PackedInstruction.BlueprintID` and `.Unpack`,
+`BlueprintHint`, `HintMapping`, `MHintsDependencies`. All of them have the same
+shape from v0.9.0 to v0.16.5.
+
+A system wrapped in some other type fails that lookup. The input check does not
+depend on it; the report then says `hints not checked` instead of counting
+hints.
+
+The hint instructions and the function names survive `WriteTo` and `ReadFrom`
+by the same gnark.
+
+### What counts as a hint
+
+Only `BlueprintHint` instructions, which is what `NewHint` produces. gnark has
+other instructions that create wires without adding a constraint and are not a
+`BlueprintHint`: `BlueprintLookupHint` (already in v0.9.0) and
+`BlueprintBatchInverse` (from v0.15.0). gnarkspect does not check their outputs
+and does not see what they read.
+
+### What gnark's own gadgets leave unused
+
+Measured on v0.16.5 with nine circuits, each compiled with both builders. A
+wire is unused when no constraint, no Groth16 commitment and no other hint
+reads it.
+
+| Circuit uses | Hint outputs (R1CS / SCS) | Unused |
+|---|---|---|
+| `api.ToBinary`, `IsZero`, `Cmp`, `AssertIsLessOrEqual`, `Div`, `Select` | 1810 / 1810 | 0 |
+| `std/math/bits`: `ToBinary`, `ToTernary` | 225 / 225 | 0 |
+| `std/math/cmp`: `IsLess`, `BoundedComparator.AssertIsLess` | 794 / 794 | 0 |
+| `std/rangecheck` | 24 / 31 | 0 |
+| `std/lookup/logderivlookup` | 18 / 17 | 0 |
+| `std/selector`: `Mux` | 2 / 2 | 0 |
+| `std/hash/sha2`: SHA-256 of 32 bytes | 153375 / 284702 | 0 |
+| `std/math/emulated`: one `Mul`, `Add`, `AssertIsEqual` on secp256k1 | 408 / 471 | 4 |
+| `std/signature/ecdsa`: verify on secp256k1 | 124768 / 135871 | 40 |
+
+The unused ones are all in non-native arithmetic:
+
+- `emulated.mulHint`, outputs 1 to 4, in one call of the small circuit and in 8
+  calls of ECDSA. These are the remainder limbs. gnark asks the hint for them
+  every time and ignores them when the multiplication is an equality check,
+  where the remainder is taken to be zero (`std/math/emulated/field_mul.go`,
+  the `isMulMod` branch).
+- `sw_emulated.rationalReconstructExt`, outputs 6, 7, 10, 11, 14, 15, 18 and
+  19, in one call of ECDSA. Why these are dropped was not looked into.
+
+Older releases were not measured.
 
 ## Commitments
 

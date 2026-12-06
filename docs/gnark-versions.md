@@ -31,8 +31,15 @@ Everything `analysis` uses, and whether v0.8.x already has it in this form:
 | `SparseR1C{XA, XB, XC, QL, QR, QO, QM, QC}` | no |
 | `GetCommitments() Commitments`, `Groth16Commitments`, `PlonkCommitments` | no |
 | `Groth16Commitment.PublicAndCommitmentCommitted`, `.PrivateCommitted` | no |
+| `System.Instructions`, `System.Blueprints`, `PackedInstruction.Unpack` | no |
+| `BlueprintHint.DecompressHint`, `HintMapping` | no |
+| `System.MHintsDependencies` | yes, keyed by another type |
 
-All of it is present, unchanged, from v0.9.0 to v0.16.5.
+All of it is present, unchanged, from v0.9.0 to v0.16.5. The last three rows
+are what the hint check reads. They are fields of `constraint.System` rather
+than methods of the compiled system, and
+[gnark-constraint-api.md](gnark-constraint-api.md#hints) says how gnarkspect
+gets to them.
 
 v0.9.0 is the release that replaced the stored constraint slices with
 instructions and blueprints (`System.Instructions`, `System.Blueprints`,
@@ -160,6 +167,9 @@ version is read from the path the compiler found gnark's source at.
   constraints at all, such as hints, to be skipped. A circuit with millions of
   those in a row and no constraint between them would still overflow; none is
   known.
+- The hint check finds the `constraint.System` inside a compiled system by
+  the name of the embedded field. A system that is not laid out that way gets
+  its inputs checked and its report says `hints not checked`.
 - A gnark fork that changes the constraint types is outside what was tested.
   The report names the fork (`example.com/fork/gnark@v…`) when one is in use.
 - Releases after v0.16.5 are untested. If a later one ships
