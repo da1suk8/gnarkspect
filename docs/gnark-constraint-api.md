@@ -76,12 +76,19 @@ even for a PLONK system.
 
 What actually discriminates is the blueprint attached to each instruction:
 `GetR1Cs()` keeps only `BlueprintR1C` instructions, `GetSparseR1Cs()` only
-`BlueprintSparseR1C` ones. So the safe move is to run **both** iterators and let
-the wrong one yield nothing. That is what gnarkspect does, and it is also why
-the R1CS/SparseR1CS coverage requirement costs almost nothing.
+`BlueprintSparseR1C` ones, and the iterators do the same. Running **both**
+iterators and letting the wrong one yield nothing looks like the easy way out,
+and gnarkspect did that at first. It does not scale: `Next` skips an
+instruction of the other kind by calling itself, so the wrong iterator recurses
+once per instruction, and a 12-million-constraint system overflows the stack.
 
 `System.Type` (`SystemUnknown | SystemR1CS | SystemSparseR1CS`) is an exported
-struct field but is not reachable through `ConstraintSystemGeneric`.
+struct field but is not reachable through `ConstraintSystemGeneric`. What is
+reachable is `GetCommitments()`: `NewSystem` allocates the commitment container
+from the system type (`NewCommitments(t)`), so its dynamic type is
+`Groth16Commitments` for R1CS and `PlonkCommitments` for SparseR1CS, even when
+the circuit commits to nothing and has no constraints. gnarkspect reads the
+shape from that and uses only the matching iterator.
 
 ## Constraint shapes
 
@@ -141,7 +148,22 @@ exists. Hints are now instructions whose blueprint implements
 analysis needs a different entry point than input analysis. Deferred until
 check 2.
 
+## Commitments
+
+`GetCommitments()` returns `Groth16Commitments` or `PlonkCommitments`.
+
+In Groth16 a committed wire need not appear in any R1C. `Commit(x)` on the
+builder (`frontend.Committer`) records `x` in
+`Groth16Commitment.PrivateCommitted` (or `PublicAndCommitmentCommitted` for
+public wires and earlier commitments) and the proof carries a Pedersen
+commitment to it. Such a wire counts as constrained. The lists also hold
+internal wires, which are not inputs.
+
+In PLONK the builder emits one constraint per committed wire, with a non-zero
+`QL`, so the ordinary walk already marks it.
+
 ## Version pinning
 
-gnark v0.16.3 requires Go >= 1.25.7. `go get` will bump the toolchain line in
-`go.mod` on its own.
+These notes were taken on v0.16.3. Everything gnarkspect relies on is the same
+from v0.9.0 to v0.16.5, and `go.mod` pins v0.9.0; see
+[gnark-versions.md](gnark-versions.md) for what differs between releases.

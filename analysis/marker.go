@@ -8,6 +8,10 @@ import "github.com/consensys/gnark/constraint"
 // rather than a compiled system, so the per-shape rules below can be tested
 // against hand-built constraints instead of only against whatever shapes the
 // gnark frontend happens to emit.
+//
+// Reading a wire as the input of a hint is not one of the rules: a hint is
+// solved, not enforced, so it constrains nothing. The marker never sees hint
+// instructions at all, because the constraint iterators skip them.
 type marker struct {
 	// constrained is indexed by wire id and covers the input wires only:
 	// [0, nbPublic+nbSecret). Internal wires are out of range and ignored.
@@ -18,16 +22,16 @@ func newMarker(nbInputs int) *marker {
 	return &marker{constrained: make([]bool, nbInputs)}
 }
 
-// wire marks vid as constrained if it is an input wire.
-func (m *marker) wire(vid uint32) {
-	if int(vid) < len(m.constrained) {
-		m.constrained[vid] = true
+// wire marks id as constrained if it is an input wire.
+func (m *marker) wire(id int) {
+	if id >= 0 && id < len(m.constrained) {
+		m.constrained[id] = true
 	}
 }
 
 // term marks the wire a term references, unless the term cannot constrain one.
 func (m *marker) term(t constraint.Term) {
-	// A constant term carries no wire; WireID would return math.MaxUint32.
+	// A constant term carries no wire; its VID is math.MaxUint32.
 	if t.IsConstant() {
 		return
 	}
@@ -35,7 +39,7 @@ func (m *marker) term(t constraint.Term) {
 	if t.CoeffID() == constraint.CoeffIdZero {
 		return
 	}
-	m.wire(t.VID)
+	m.wire(t.WireID())
 }
 
 func (m *marker) linearExpression(l constraint.LinearExpression) {
@@ -63,6 +67,11 @@ func isZero(l constraint.LinearExpression) bool {
 // R when L is zero. gnark's frontend is not known to emit such a constraint,
 // but marking through one would be a false negative in the direction that
 // matters, so the check is cheap insurance.
+//
+// This is the one rule where gnarkspect is stricter than upstream's
+// CheckUnconstrainedWires, which marks L, R and O independently of each other.
+// It marks a subset of what upstream marks, so it can add a finding but never
+// hide one.
 func (m *marker) r1c(c constraint.R1C) {
 	if !isZero(c.R) {
 		m.linearExpression(c.L)
@@ -82,12 +91,29 @@ func (m *marker) r1c(c constraint.R1C) {
 // so a multiplication constrains both even though qL and qR are zero.
 func (m *marker) sparseR1C(c constraint.SparseR1C) {
 	if c.QL != constraint.CoeffIdZero || c.QM != constraint.CoeffIdZero {
-		m.wire(c.XA)
+		m.wire(int(c.XA))
 	}
 	if c.QR != constraint.CoeffIdZero || c.QM != constraint.CoeffIdZero {
-		m.wire(c.XB)
+		m.wire(int(c.XB))
 	}
 	if c.QO != constraint.CoeffIdZero {
-		m.wire(c.XC)
+		m.wire(int(c.XC))
+	}
+}
+
+// groth16Commitments marks the wires a Groth16 commitment covers.
+//
+// Such a wire is bound by the commitment itself: the proof carries a Pedersen
+// commitment to it and the verifier checks that commitment, whether or not any
+// R1C mentions the wire. The lists also hold internal wires and the wires of
+// earlier commitments, which are out of range here and ignored.
+func (m *marker) groth16Commitments(cs constraint.Groth16Commitments) {
+	for i := range cs {
+		for _, w := range cs[i].PublicAndCommitmentCommitted {
+			m.wire(w)
+		}
+		for _, w := range cs[i].PrivateCommitted {
+			m.wire(w)
+		}
 	}
 }

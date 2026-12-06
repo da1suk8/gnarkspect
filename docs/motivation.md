@@ -47,7 +47,9 @@ appearing in no constraint has all three identically zero, so `IC[i+1]` is the
 point at infinity. Changing `pub[i]` leaves `vk_x` unchanged, and the proof
 verifies against *every* value of that input.
 
-Confirmed on gnark v0.16.3 by `internal/evidence`. `UnconstrainedPublicInput`
+Confirmed on gnark v0.16.3 by `internal/evidence`, and since then on every
+release from v0.9.0 to v0.16.5 (`scripts/test-gnark-versions.sh`).
+`UnconstrainedPublicInput`
 declares three public inputs and references two; it compiles to 4 constraints
 with no warning and no error. A proof made with `Nonce=111` then verifies
 against `Nonce=0`, `222` and `999999`. Adding one `api.AssertIsDifferent(Nonce, 0)`

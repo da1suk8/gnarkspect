@@ -7,7 +7,12 @@
 // behaviour to exactly one missing constraint.
 package circuits
 
-import "github.com/consensys/gnark/frontend"
+import (
+	"errors"
+	"math/big"
+
+	"github.com/consensys/gnark/frontend"
+)
 
 // UnconstrainedPublicInput is the minimal shape of a bug found in a real
 // circuit: a public input that exists to bind a proof to one session, which
@@ -88,3 +93,67 @@ type NoConstraints struct {
 }
 
 func (c *NoConstraints) Define(api frontend.API) error { return nil }
+
+// IdentityHint copies its input to its output. The fixtures below are only
+// ever compiled, so it is never run and does not need registering.
+func IdentityHint(_ *big.Int, inputs, outputs []*big.Int) error {
+	outputs[0].Set(inputs[0])
+	return nil
+}
+
+// HintInputOnly feeds Unused to a hint and constrains the hint's output. A hint
+// is computed by the solver and enforced by nothing, so reading a wire as hint
+// input does not constrain it: Unused is as free as if it were never mentioned.
+type HintInputOnly struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+	Unused   frontend.Variable `gnark:",secret"`
+}
+
+func (c *HintInputOnly) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	out, err := api.Compiler().NewHint(IdentityHint, 1, c.Unused)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(out[0], 0)
+	return nil
+}
+
+// Decomposed reaches Value only through api.ToBinary, which is a hint plus the
+// constraints that tie the bits back to the wire. It is the counterpart of
+// HintInputOnly: feeding a hint must not hide the constraints that follow.
+type Decomposed struct {
+	Value frontend.Variable `gnark:",public"`
+	Low   frontend.Variable `gnark:",public"`
+}
+
+func (c *Decomposed) Define(api frontend.API) error {
+	bits := api.ToBinary(c.Value, 8)
+	api.AssertIsEqual(bits[0], c.Low)
+	return nil
+}
+
+// CommittedInput reaches Salt only through a commitment. In Groth16 no R1C
+// mentions Salt, yet it is bound: the proof commits to it and the verifier
+// checks that commitment. In PLONK the builder ties each committed wire to the
+// commitment with a constraint of its own.
+type CommittedInput struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+	Salt     frontend.Variable `gnark:",secret"`
+}
+
+func (c *CommittedInput) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	committer, ok := api.(frontend.Committer)
+	if !ok {
+		return errors.New("builder does not support commitments")
+	}
+	commitment, err := committer.Commit(c.Salt)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(commitment, 0)
+	return nil
+}

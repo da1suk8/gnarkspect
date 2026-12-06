@@ -4,8 +4,9 @@
 // These tests run a real Groth16 setup, prove and verify. They are the reason
 // to trust the analyzer's findings: each one shows that removing a single
 // constraint lets a forged public input pass verification, and that adding it
-// back stops that. They pin the behaviour of the gnark version in go.mod, so a
-// failure here means gnark changed, not that gnarkspect did.
+// back stops that. They pin the behaviour of whichever gnark the build selects,
+// so a failure here means gnark changed, not that gnarkspect did.
+// scripts/test-gnark-versions.sh runs them against every supported release.
 package evidence
 
 import (
@@ -15,7 +16,6 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16"
 	"github.com/consensys/gnark/frontend"
-	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/da1suk8/gnarkspect/internal/circuits"
 )
 
@@ -28,14 +28,14 @@ const (
 	nonce    = 111
 )
 
-// TestUnconstrainedPublicInputIsFree is the whole premise of this project: on
-// gnark v0.16.3 a public input that appears in no constraint is accepted at
-// any value, and the compiler says nothing about it.
+// TestUnconstrainedPublicInputIsFree is the whole premise of this project: from
+// gnark v0.9.0 to at least v0.16.5 a public input that appears in no constraint
+// is accepted at any value, and the compiler says nothing about it.
 //
 // The tampered-Square case is the control. Without it a passing test would
 // only prove that the harness never detects tampering at all.
 func TestUnconstrainedPublicInputIsFree(t *testing.T) {
-	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &circuits.UnconstrainedPublicInput{})
+	ccs, err := circuits.CompileR1CS(&circuits.UnconstrainedPublicInput{})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestUnconstrainedPublicInputIsFree(t *testing.T) {
 // It shows the fix is a fix, and that the tampering above was not being
 // stopped by something else in the pipeline.
 func TestConstrainedPublicInputIsBound(t *testing.T) {
-	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &circuits.ConstrainedPublicInput{})
+	ccs, err := circuits.CompileR1CS(&circuits.ConstrainedPublicInput{})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}

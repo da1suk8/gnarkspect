@@ -83,12 +83,28 @@ func TestR1CConstrainsBothOperandsAndOutput(t *testing.T) {
 	assertUnmarked(t, got)
 }
 
+// The two tests below pin the one rule where gnarkspect is stricter than
+// upstream's CheckUnconstrainedWires, which would mark the non-zero factor.
+
 func TestR1CWithZeroFactorDoesNotConstrainTheOther(t *testing.T) {
 	// L ⋅ 0 == O degenerates to 0 == O and says nothing about L.
 	got := unmarked(3, func(m *marker) {
 		m.r1c(constraint.R1C{
 			L: constraint.LinearExpression{term(constraint.CoeffIdOne, 0)},
 			R: constraint.LinearExpression{term(constraint.CoeffIdZero, 1)},
+			O: constraint.LinearExpression{term(constraint.CoeffIdOne, 2)},
+		})
+	})
+	assertUnmarked(t, got, 0, 1)
+}
+
+func TestR1CWithZeroLeftFactorDoesNotConstrainTheRight(t *testing.T) {
+	// The mirror image, with the zero factor written as an empty expression:
+	// 0 ⋅ R == O says nothing about R.
+	got := unmarked(3, func(m *marker) {
+		m.r1c(constraint.R1C{
+			L: constraint.LinearExpression{},
+			R: constraint.LinearExpression{term(constraint.CoeffIdOne, 1)},
 			O: constraint.LinearExpression{term(constraint.CoeffIdOne, 2)},
 		})
 	})
@@ -106,6 +122,20 @@ func TestSparseR1CMultiplicationConstrainsBothFactors(t *testing.T) {
 		})
 	})
 	assertUnmarked(t, got, 0, 1, 2)
+}
+
+func TestSparseR1CMultiplicationConstrainsDistinctFactors(t *testing.T) {
+	// The same shape with two different wires. In the test above XA and XB are
+	// one wire, so either factor's QM check marks it and a missing check on the
+	// other goes unnoticed. Here each wire depends on its own.
+	got := unmarked(4, func(m *marker) {
+		m.sparseR1C(constraint.SparseR1C{
+			XA: 1, XB: 2, XC: 3,
+			QL: constraint.CoeffIdZero, QR: constraint.CoeffIdZero,
+			QO: constraint.CoeffIdMinusOne, QM: constraint.CoeffIdOne,
+		})
+	})
+	assertUnmarked(t, got, 0)
 }
 
 func TestSparseR1CUnusedSlotDoesNotConstrainWireZero(t *testing.T) {
@@ -130,4 +160,37 @@ func TestSparseR1CLinearTermsConstrainTheirWires(t *testing.T) {
 		})
 	})
 	assertUnmarked(t, got, 0)
+}
+
+func TestGroth16CommitmentConstrainsCommittedInputs(t *testing.T) {
+	// Five inputs: wire 0 is the constant, 1 and 2 are public, 3 and 4 secret.
+	// The commitment covers one public and one secret input. Wire 9 is an
+	// internal wire and wire 7 an earlier commitment, both outside the inputs.
+	got := unmarked(5, func(m *marker) {
+		m.groth16Commitments(constraint.Groth16Commitments{{
+			PublicAndCommitmentCommitted: []int{2, 7},
+			PrivateCommitted:             []int{4, 9},
+			CommitmentIndex:              10,
+			NbPublicCommitted:            1,
+		}})
+	})
+	assertUnmarked(t, got, 0, 1, 3)
+}
+
+func TestGroth16CommitmentsAreAllVisited(t *testing.T) {
+	got := unmarked(4, func(m *marker) {
+		m.groth16Commitments(constraint.Groth16Commitments{
+			{PrivateCommitted: []int{1}},
+			{PrivateCommitted: []int{3}},
+		})
+	})
+	assertUnmarked(t, got, 0, 2)
+}
+
+func TestNoGroth16CommitmentMarksNothing(t *testing.T) {
+	got := unmarked(2, func(m *marker) {
+		m.groth16Commitments(nil)
+		m.groth16Commitments(constraint.Groth16Commitments{})
+	})
+	assertUnmarked(t, got, 0, 1)
 }
