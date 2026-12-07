@@ -21,8 +21,13 @@
 //   - -overlay makes the go command see the generated test file inside each
 //     package directory without the file existing there.
 //
+// The unused outputs of gnark's own hints are counted and not listed, unless
+// -gnark-hints is given. -allow names a file of findings that are accepted as
+// they are; see allow.go.
+//
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
-// when a circuit could not be checked.
+// when a circuit could not be checked or the allow file has an entry that
+// matches nothing.
 package main
 
 import (
@@ -43,6 +48,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 )
@@ -71,6 +77,9 @@ type options struct {
 	lib      string
 	verbose  bool
 	patterns []string
+
+	allow      string // file of accepted findings
+	gnarkHints bool   // list the unused outputs of gnark's own hints
 }
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
@@ -93,6 +102,12 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		})
 	fs.StringVar(&o.builder, "builder", "r1cs", "constraint system to compile to: r1cs (Groth16) or scs (PLONK)")
 	fs.StringVar(&o.curve, "curve", "bn254", "curve whose scalar field the circuit is compiled over, as gnark-crypto\nnames it: bn254, bls12-381, bw6-761, ...")
+	fs.StringVar(&o.allow, "allow", "", "`file` of findings to accept as they are, written in the lines of a report:\n"+
+		"\"# package\", \"== circuit\", then the finding lines, copied from the output.\n"+
+		"They are counted and no longer listed, and do not change the exit status.\n"+
+		"An entry that matches nothing is an error.")
+	fs.BoolVar(&o.gnarkHints, "gnark-hints", false, "list the unused outputs of gnark's own hints as well. By default they are\n"+
+		"only counted: nothing in the circuit can be changed about them.")
 	fs.StringVar(&o.lib, "lib", "", "gnarkspect to check with: a directory or a version.\nDefault: the one this command was built from.")
 	fs.BoolVar(&o.verbose, "x", false, "print the go commands as they are run")
 	if err := fs.Parse(args); err != nil {
@@ -132,6 +147,7 @@ type target struct {
 	testFile   string // the generated test, in the temporary directory
 	shownAs    string // the name the go command sees it under, in the package
 	reportFile string // what the test writes for the command to print
+	staleFile  string // the allow entries that matched nothing, by number
 	statusFile string // clean, findings or error
 }
 
@@ -147,6 +163,17 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	}
 	g := &goTool{stderr: stderr, verbose: o.verbose}
 
+	var allowed []*allowEntry
+	if o.allow != "" {
+		data, err := os.ReadFile(o.allow)
+		if err != nil {
+			return 0, fmt.Errorf("-allow: %v", err)
+		}
+		if allowed, err = parseAllow(o.allow, data); err != nil {
+			return 0, err
+		}
+	}
+
 	pkgs, err := g.listPackages(o.patterns)
 	if err != nil {
 		return 0, err
@@ -155,6 +182,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	assignAllowed(allowed, pkgs, targets, len(o.circuits) == 0)
 
 	tmp, err := os.MkdirTemp("", "gnarkspect-")
 	if err != nil {
@@ -183,6 +211,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		}
 		t.testFile = filepath.Join(dir, generatedName)
 		t.reportFile = filepath.Join(dir, "report.txt")
+		t.staleFile = filepath.Join(dir, "stale.txt")
 		t.statusFile = filepath.Join(dir, "status.txt")
 		t.shownAs = filepath.Join(t.pkg.Dir, generatedName)
 		if _, err := os.Stat(t.shownAs); err == nil {
@@ -193,7 +222,9 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Curve:      curve,
 			Builder:    o.builder,
 			Circuits:   t.circuits,
+			GnarkHints: o.gnarkHints,
 			ReportFile: t.reportFile,
+			StaleFile:  t.staleFile,
 			StatusFile: t.statusFile,
 		})
 		if err != nil {
@@ -256,6 +287,18 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			return 0, err
 		}
 		stdout.Write(report)
+		stale, err := os.ReadFile(t.staleFile)
+		if err != nil {
+			return 0, err
+		}
+		for _, field := range strings.Fields(string(stale)) {
+			id, err := strconv.Atoi(field)
+			if err != nil || id < 0 || id >= len(allowed) {
+				return 0, fmt.Errorf("the generated test of %s named allow entry %q", t.pkg.ImportPath, field)
+			}
+			e := allowed[id]
+			e.stale = fmt.Sprintf("%s in %s has no finding %s", e.circuit, e.pkg, e.finding())
+		}
 		switch strings.TrimSpace(string(status)) {
 		case "clean":
 		case "findings":
@@ -287,6 +330,14 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			hint = "\nA -circuit expression is compiled inside the package and has to give a frontend.Circuit there."
 		}
 		return 0, fmt.Errorf("go test: %v, in %s%s", testErr, strings.Join(notRun, ", "), hint)
+	}
+	// An entry that stands for nothing is an error and not a note: left in
+	// the file, it would hide the finding the day it comes back.
+	for _, e := range allowed {
+		if e.stale != "" {
+			fmt.Fprintf(stderr, "%s:%d: %s; delete the line\n", o.allow, e.line, e.stale)
+			code = exitError
+		}
 	}
 	return code, nil
 }
@@ -365,6 +416,18 @@ func curveID(name string) (string, error) {
 type circuit struct {
 	Label string
 	Expr  string
+
+	// Allowed holds the findings the allow file accepts for this circuit.
+	Allowed []allowedFinding
+}
+
+// allowedFinding is an allow entry as the generated test is given it. ID is
+// the entry's number, which the test hands back if the entry matches nothing.
+type allowedFinding struct {
+	ID     int
+	Check  string
+	Name   string
+	Output int
 }
 
 var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_]*$`)
@@ -444,17 +507,21 @@ type testData struct {
 	Builder  string
 	Circuits []circuit
 
+	// GnarkHints has the report list the unused outputs of gnark's own hints.
+	GnarkHints bool
+
 	// Where the test leaves its results. They are written into the source
 	// rather than passed in the environment because one go test runs the
 	// tests of several packages, all with the same environment.
 	ReportFile string
+	StaleFile  string
 	StatusFile string
 }
 
 // The generated file lives in the package under test, so every name it
-// declares can collide with one of the package's own. Its two functions and
-// its imports have names no package would use. frontend is the exception and
-// keeps its name, so that a -circuit expression can say frontend.Variable.
+// declares can collide with one of the package's own. Its functions, its type
+// and its imports have names no package would use. frontend is the exception
+// and keeps its name, so that a -circuit expression can say frontend.Variable.
 //
 // The builder is passed straight to frontend.Compile because from gnark v0.13
 // on it is a generic function, and that is the one place its type argument is
@@ -476,10 +543,17 @@ import (
 	gnarkspectLib "` + libModule + `"
 )
 
+// gnarkspectAllowed is a finding the allow file accepts, with the number of the
+// entry it comes from.
+type gnarkspectAllowed struct {
+	id      int
+	finding gnarkspectLib.Finding
+}
+
 func ` + testName + `(t *gnarkspectTesting.T) {
-	var out gnarkspectStrings.Builder
+	var out, stale gnarkspectStrings.Builder
 	failed, found := false, false
-	check := func(label string, circuit func() frontend.Circuit) {
+	check := func(label string, allowed []gnarkspectAllowed, circuit func() frontend.Circuit) {
 		gnarkspectFmt.Fprintf(&out, "== %s\n", label)
 		defer func() {
 			if r := recover(); r != nil {
@@ -509,12 +583,29 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			failed = true
 			return
 		}
-		gnarkspectFmt.Fprint(&out, report)
+		// The library makes the keys, so the command never has to know how
+		// one is spelled. An entry that matches nothing goes back by number.
+		keys := make([]string, len(allowed))
+		for i, a := range allowed {
+			keys[i] = a.finding.Key()
+		}
+		unmatched := map[string]bool{}
+		for _, key := range report.Allow(keys...) {
+			unmatched[key] = true
+		}
+		for i, a := range allowed {
+			if unmatched[keys[i]] {
+				gnarkspectFmt.Fprintln(&stale, a.id)
+			}
+		}
+		gnarkspectFmt.Fprint(&out, report.{{if .GnarkHints}}Verbose{{else}}String{{end}}())
 		if report.Err() != nil {
 			found = true
 		}
 	}
-{{range .Circuits}}	check({{printf "%q" .Label}}, func() frontend.Circuit { return {{.Expr}} })
+{{range .Circuits}}	check({{printf "%q" .Label}}, {{if .Allowed}}[]gnarkspectAllowed{
+{{range .Allowed}}		{ {{.ID}}, gnarkspectLib.Finding{Check: {{printf "%q" .Check}}, Name: {{printf "%q" .Name}}, Output: {{.Output}}} },
+{{end}}	}{{else}}nil{{end}}, func() frontend.Circuit { return {{.Expr}} })
 {{end}}
 	status := "clean"
 	if found {
@@ -524,6 +615,9 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		status = "error"
 	}
 	if err := gnarkspectOS.WriteFile({{printf "%q" .ReportFile}}, []byte(out.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := gnarkspectOS.WriteFile({{printf "%q" .StaleFile}}, []byte(stale.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Written last: its presence tells the command that the report is whole.

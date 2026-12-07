@@ -15,7 +15,8 @@
 # files of example/ are copied into the throwaway module and run there too,
 # because they are what people copy into modules on other gnark versions.
 # Last, cmd/gnarkspect is run on the throwaway module, whose circuits are now
-# the ones of example/.
+# the ones of example/: once as it is first tried, and once with its own
+# report as the list of findings to accept.
 #
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
@@ -49,8 +50,11 @@ cli="$tmp/gnarkspect"
 # way it is first tried. Checked are the exit status, the lines that depend on
 # the circuits, and that the command left go.mod and go.sum alone and no file
 # of its own behind.
+#
+# The report is then handed back with -allow, as the list of findings to
+# accept. That run has to count them, list none and exit with 0.
 check_cli() {
-	local want=$1 before after out status
+	local want=$1 before after out status allow="$tmp/allow.txt"
 	before=$(cat go.mod go.sum | cksum)
 	out=$("$cli" 2>&1) && status=0 || status=$?
 	after=$(cat go.mod go.sum | cksum)
@@ -62,6 +66,19 @@ check_cli() {
 		! grep -q '^unconstrained-input: public input "Nonce" (wire 2) appears in no constraint$' <<<"$out" ||
 		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+
+	printf '%s\n' "$out" >"$allow"
+	out=$("$cli" -allow "$allow" 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 0 ] ||
+		[ "$before" != "$after" ] ||
+		! grep -q ': 0 unconstrained, 1 allowed; ' <<<"$out" ||
+		! grep -q ' hint outputs: 0 unused, 1 allowed$' <<<"$out" ||
+		grep -q -e '^unconstrained-input: ' -e '^unused-hint-output: ' <<<"$out"; then
+		echo "cmd/gnarkspect -allow: exit status $status (want 0), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
 		return 1
 	fi

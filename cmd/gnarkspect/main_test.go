@@ -99,17 +99,22 @@ func (*Generic[T]) Define(api fe.API) error { return nil }
 }
 
 func TestRenderTest(t *testing.T) {
-	src, err := renderTest(testData{
+	data := testData{
 		Package: "zk",
 		Curve:   "BLS12_381",
 		Builder: "scs",
 		Circuits: []circuit{
 			{Label: "Transfer", Expr: "&Transfer{}"},
-			{Label: `New("a")`, Expr: `New("a")`},
+			{Label: `New("a")`, Expr: `New("a")`, Allowed: []allowedFinding{
+				{ID: 4, Check: checkInput, Name: `odd"name`},
+				{ID: 7, Check: checkHint, Name: "example.org/zk.pair", Output: 2},
+			}},
 		},
 		ReportFile: `/tmp/a "b"/report.txt`,
+		StaleFile:  "/tmp/stale.txt",
 		StatusFile: "/tmp/status.txt",
-	})
+	}
+	src, err := renderTest(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,13 +122,82 @@ func TestRenderTest(t *testing.T) {
 		"package zk\n",
 		`"github.com/consensys/gnark/frontend/cs/scs"`,
 		"gnarkspectECC.BLS12_381.ScalarField()",
-		`check("Transfer", func() frontend.Circuit { return &Transfer{} })`,
-		`check("New(\"a\")", func() frontend.Circuit { return New("a") })`,
+		`check("Transfer", nil, func() frontend.Circuit { return &Transfer{} })`,
+		`check("New(\"a\")", []gnarkspectAllowed{`,
+		`{4, gnarkspectLib.Finding{Check: "unconstrained-input", Name: "odd\"name", Output: 0}},`,
+		`{7, gnarkspectLib.Finding{Check: "unused-hint-output", Name: "example.org/zk.pair", Output: 2}},`,
+		`}, func() frontend.Circuit { return New("a") })`,
+		`gnarkspectFmt.Fprint(&out, report.String())`,
 		`gnarkspectOS.WriteFile("/tmp/a \"b\"/report.txt", `,
+		`gnarkspectOS.WriteFile("/tmp/stale.txt", `,
 		`gnarkspectOS.WriteFile("/tmp/status.txt", `,
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("generated test lacks %q", want)
+		}
+	}
+
+	data.GnarkHints = true
+	if src, err = renderTest(data); err != nil {
+		t.Fatal(err)
+	}
+	if want := `gnarkspectFmt.Fprint(&out, report.Verbose())`; !strings.Contains(string(src), want) {
+		t.Errorf("with -gnark-hints the generated test lacks %q", want)
+	}
+}
+
+// TestParseAllow: an allow file is the lines of a report. What a line says
+// past the name is not read, so an entry survives the wire ids moving.
+func TestParseAllow(t *testing.T) {
+	const file = `// Accepted on 2026-12-07.
+# example.org/zk/circuit
+== Transfer
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
+unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+unconstrained-input: "Proof_Path_2"   bound by the caller
+
+== NewMerkle(3)
+error: something a report can say
+unused-hint-output: output 1 of hint "example.org/zk/circuit.divMod" is read by no constraint and no other hint (wire 4)
+# example.org/zk/other
+== Wide
+unused-hint-output: outputs 1, 2, 10 of hint "example.org/zk/other.split" are read by no constraint and no other hint in 8 calls (first at wire 1639)
+`
+	got, err := parseAllow("allow.txt", []byte(strings.ReplaceAll(file, "\n", "\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []allowEntry{
+		{line: 5, pkg: "example.org/zk/circuit", circuit: "Transfer", check: checkInput, name: "Amount"},
+		{line: 6, pkg: "example.org/zk/circuit", circuit: "Transfer", check: checkInput, name: "Proof_Path_2"},
+		{line: 10, pkg: "example.org/zk/circuit", circuit: "NewMerkle(3)", check: checkHint, name: "example.org/zk/circuit.divMod", output: 1},
+		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 1},
+		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 2},
+		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 10},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d entries, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if *got[i] != want[i] {
+			t.Errorf("entry %d = %+v, want %+v", i, *got[i], want[i])
+		}
+	}
+
+	for _, tc := range []struct{ file, want string }{
+		{"== Transfer\n", `allow.txt:1: a "== circuit" line has to come under a "# package" line`},
+		{"# p\nunconstrained-input: \"A\"\n", `allow.txt:2: a finding has to come under a "# package" line and a "== circuit" line`},
+		// A new package starts without a circuit.
+		{"# p\n== C\n# q\nunconstrained-input: \"A\"\n", "allow.txt:4: a finding has to come under"},
+		{"# p\n== C\nunconstrained-input: secret input <unnamed> (wire 4) appears in no constraint\n", "allow.txt:3: no quoted name"},
+		{"# p\n== C\nunconstrained-input: \"A\n", "allow.txt:3: the name in"},
+		{"# p\n== C\nunused-hint-output: \"p.h\"\n", `allow.txt:3: want "output N of hint"`},
+		{"# p\n== C\nunused-hint-output: output one of hint \"p.h\"\n", `allow.txt:3: want "output N of hint"`},
+		{"# p\n== C\nunconstrained-inputs: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
+		{"Amount\n", "allow.txt:1: not a line of a gnarkspect report"},
+	} {
+		if _, err := parseAllow("allow.txt", []byte(tc.file)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("parseAllow(%q) = %v, want an error with %q", tc.file, err, tc.want)
 		}
 	}
 }
@@ -210,6 +284,65 @@ func (c *Cube) Define(api frontend.API) error {
 }
 `)
 
+	write(t, filepath.Join(dir, "hints", "hints.go"), `package hints
+
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
+)
+
+func pair(_ *big.Int, in, out []*big.Int) error {
+	out[0].Set(in[0])
+	out[1].Set(in[0])
+	return nil
+}
+
+// Dropper drops what one of gnark's own hints returns, and the second output
+// of its own hint.
+type Dropper struct {
+	Square   frontend.Variable `+"`gnark:\",public\"`"+`
+	Preimage frontend.Variable
+}
+
+func (c *Dropper) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	if _, err := api.Compiler().NewHint(solver.InvZeroHint, 1, c.Preimage); err != nil {
+		return err
+	}
+	out, err := api.Compiler().NewHint(pair, 2, c.Preimage)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(out[0], 0)
+	return nil
+}
+`)
+
+	// The allow files are kept outside the module, so that the module can be
+	// compared with what it was before the first run.
+	allowDir := t.TempDir()
+	accepted := filepath.Join(allowDir, "accepted.txt")
+	write(t, accepted, `// Nonce is bound by the contract that calls the verifier.
+# example.org/target/zk
+== Session
+unconstrained-input: public input "Nonce" (wire 99) appears in no constraint
+
+# example.org/target/hints
+== Dropper
+unused-hint-output: output 1 of hint "example.org/target/hints.pair"
+`)
+	stale := filepath.Join(allowDir, "stale.txt")
+	write(t, stale, `# example.org/target/deep/cube
+== Cube
+unconstrained-input: secret input "In" (wire 2) appears in no constraint
+== Old
+unconstrained-input: public input "X" (wire 1) appears in no constraint
+`)
+	malformed := filepath.Join(allowDir, "malformed.txt")
+	write(t, malformed, "# example.org/target/zk\nSession: Nonce\n")
+
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +360,7 @@ func (c *Cube) Define(api frontend.API) error {
 		stdout     []string // each has to appear
 		stderr     string   // has to appear, when not empty
 		notStdouts []string // none may appear
+		notStderrs []string // none may appear
 	}{
 		{
 			name: "no arguments: every package below the current directory",
@@ -286,7 +420,7 @@ func (c *Cube) Define(api frontend.API) error {
 			name:   "a circuit named without saying which package",
 			args:   []string{"-circuit", "Session"},
 			code:   exitError,
-			stderr: "-circuit names circuits of one package, and ./... matches 3",
+			stderr: "-circuit names circuits of one package, and ./... matches 4",
 		},
 		{
 			name:   "a curve gnark-crypto does not have",
@@ -312,6 +446,77 @@ func (c *Cube) Define(api frontend.API) error {
 			code:   exitError,
 			stderr: "github.com/consensys/gnark/frontend is not in the module of the current directory",
 		},
+		{
+			// A hint output nothing reads is reported, and does not change
+			// the exit status. One of gnark's own hints is only counted.
+			name: "gnark's own hints are counted, not listed",
+			args: []string{"./hints"},
+			code: exitClean,
+			stdout: []string{
+				"# example.org/target/hints\n== Dropper\n",
+				": 0 unconstrained; 3 hint outputs: 1 unused, 1 unused in gnark's own hints\n",
+				`unused-hint-output: output 1 of hint "example.org/target/hints.pair" is read by no constraint and no other hint`,
+			},
+			notStdouts: []string{"InvZeroHint"},
+		},
+		{
+			name: "gnark's own hints, listed on request",
+			args: []string{"-gnark-hints", "./hints"},
+			code: exitClean,
+			stdout: []string{
+				": 0 unconstrained; 3 hint outputs: 1 unused, 1 unused in gnark's own hints\n",
+				`unused-hint-output: output 0 of hint "github.com/consensys/gnark/constraint/solver.InvZeroHint" is read by no constraint and no other hint`,
+				`of hint "example.org/target/hints.pair"`,
+			},
+		},
+		{
+			// The entries about the other package are not looked at.
+			name:       "an accepted input no longer fails the run",
+			args:       []string{"-allow", accepted, "-circuit", "Session", "./zk"},
+			code:       exitClean,
+			stdout:     []string{"== Session\n", ": 0 unconstrained, 1 allowed; no hints\n"},
+			notStdouts: []string{"unconstrained-input:"},
+			notStderrs: []string{"accepted.txt"},
+		},
+		{
+			name:       "an accepted hint output is counted",
+			args:       []string{"-allow", accepted, "./hints"},
+			code:       exitClean,
+			stdout:     []string{": 0 unconstrained; 3 hint outputs: 0 unused, 1 allowed, 1 unused in gnark's own hints\n"},
+			notStdouts: []string{"unused-hint-output:"},
+			notStderrs: []string{"accepted.txt"},
+		},
+		{
+			// Without the file this run is clean. An entry left behind would
+			// hide its finding the day it comes back, so it is an error.
+			name:   "an entry that matches nothing",
+			args:   []string{"-allow", stale, "./deep/..."},
+			code:   exitError,
+			stdout: []string{"# example.org/target/deep/cube\n== Cube\n", "0 unconstrained; no hints\n"},
+			stderr: stale + `:3: Cube in example.org/target/deep/cube has no finding unconstrained-input: "In"; delete the line` + "\n" +
+				stale + ":5: example.org/target/deep/cube has no circuit Old; delete the line\n",
+		},
+		{
+			// With -circuit the run is of a part of the package, so the
+			// circuits it does not name are not missed.
+			name:       "a circuit the run does not name",
+			args:       []string{"-allow", stale, "-circuit", "Cube", "./deep/cube"},
+			code:       exitError,
+			stderr:     stale + ":3: Cube in example.org/target/deep/cube has no finding",
+			notStderrs: []string{"no circuit Old"},
+		},
+		{
+			name:   "an allow file that is not a report",
+			args:   []string{"-allow", malformed, "./zk"},
+			code:   exitError,
+			stderr: malformed + `:2: not a line of a gnarkspect report: "Session: Nonce"`,
+		},
+		{
+			name:   "an allow file that is not there",
+			args:   []string{"-allow", filepath.Join(allowDir, "missing.txt"), "./zk"},
+			code:   exitError,
+			stderr: "-allow: open ",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -332,6 +537,11 @@ func (c *Cube) Define(api frontend.API) error {
 			if tc.stderr != "" && !strings.Contains(stderr.String(), tc.stderr) {
 				t.Errorf("stderr lacks %q", tc.stderr)
 			}
+			for _, unwanted := range tc.notStderrs {
+				if strings.Contains(stderr.String(), unwanted) {
+					t.Errorf("stderr has %q", unwanted)
+				}
+			}
 			if t.Failed() {
 				t.Logf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 			}
@@ -340,6 +550,32 @@ func (c *Cube) Define(api frontend.API) error {
 			}
 		})
 	}
+
+	// A report is its own allow file: saved and handed back, it accepts every
+	// finding it lists, the outputs of gnark's own hints included.
+	t.Run("a report handed back with -allow", func(t *testing.T) {
+		var first, stderr bytes.Buffer
+		if code := run([]string{"-gnark-hints", "./hints", "./deep/..."}, &first, &stderr); code != exitClean {
+			t.Fatalf("exit status %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitClean, first.String(), stderr.String())
+		}
+		saved := filepath.Join(allowDir, "report.txt")
+		write(t, saved, first.String())
+
+		var second bytes.Buffer
+		stderr.Reset()
+		if code := run([]string{"-allow", saved, "-gnark-hints", "./hints", "./deep/..."}, &second, &stderr); code != exitClean {
+			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
+		}
+		if want := ": 0 unconstrained; 3 hint outputs: 0 unused, 2 allowed\n"; !strings.Contains(second.String(), want) {
+			t.Errorf("stdout lacks %q:\n%s", want, second.String())
+		}
+		if strings.Contains(second.String(), "unused-hint-output:") {
+			t.Errorf("an accepted finding is still listed:\n%s", second.String())
+		}
+		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+			t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
+		}
+	})
 
 	// The go command reports downloads on stderr while it works. This is what
 	// a first run looks like, when the module cache has nothing yet.

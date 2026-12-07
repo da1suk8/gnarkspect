@@ -1,0 +1,168 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// An allow file lists the findings that are accepted as they are. It is
+// written in the lines of a report, so that an entry is made by copying:
+//
+//	# example.org/zkapp/circuit
+//	== Transfer
+//	unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+//
+// A "# " line names a package and a "== " line a circuit in it; the finding
+// lines under them are the entries. What identifies a finding is its check,
+// the quoted name and, for a hint, the output numbers. The rest of the line is
+// not read, because it holds wire ids, which move when a circuit changes; a
+// reason can be written there. Blank lines and lines starting with "//" are
+// skipped, and so are the summary and error lines of a report, so that a whole
+// report can be pasted in.
+
+// The identifiers of the two checks, as the library prints them. The command
+// does not import the library, which would link a gnark into it.
+const (
+	checkInput = "unconstrained-input"
+	checkHint  = "unused-hint-output"
+)
+
+// allowEntry is one accepted finding: an input, or one output of a hint.
+type allowEntry struct {
+	line    int
+	pkg     string // import path
+	circuit string // the label the report prints after "== "
+	check   string
+	name    string
+	output  int // of a hint
+
+	// stale says why the entry stands for nothing, once a run has shown that
+	// it does.
+	stale string
+}
+
+func (e *allowEntry) finding() string {
+	if e.check == checkHint {
+		return fmt.Sprintf("%s: output %d of hint %q", e.check, e.output, e.name)
+	}
+	return fmt.Sprintf("%s: %q", e.check, e.name)
+}
+
+// parseAllow reads an allow file. file is its name, for the messages.
+func parseAllow(file string, data []byte) ([]*allowEntry, error) {
+	var (
+		entries      []*allowEntry
+		pkg, circuit string
+	)
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		fail := func(format string, args ...interface{}) error {
+			return fmt.Errorf("%s:%d: %s", file, i+1, fmt.Sprintf(format, args...))
+		}
+		switch {
+		case line == "", strings.HasPrefix(line, "//"),
+			strings.HasPrefix(line, "gnarkspect: "), strings.HasPrefix(line, "error: "):
+		case strings.HasPrefix(line, "# "):
+			pkg, circuit = strings.TrimSpace(line[2:]), ""
+		case strings.HasPrefix(line, "== "):
+			if pkg == "" {
+				return nil, fail(`a "== circuit" line has to come under a "# package" line`)
+			}
+			circuit = strings.TrimSpace(line[3:])
+		case strings.HasPrefix(line, checkInput+": "), strings.HasPrefix(line, checkHint+": "):
+			if circuit == "" {
+				return nil, fail(`a finding has to come under a "# package" line and a "== circuit" line`)
+			}
+			check, rest, _ := strings.Cut(line, ": ")
+			name, err := quotedName(rest)
+			if err != nil {
+				return nil, fail("%v", err)
+			}
+			outputs := []int{0}
+			if check == checkHint {
+				if outputs, err = hintOutputs(rest); err != nil {
+					return nil, fail("%v", err)
+				}
+			}
+			for _, o := range outputs {
+				entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, check: check, name: name, output: o})
+			}
+		default:
+			return nil, fail("not a line of a gnarkspect report: %q", line)
+		}
+	}
+	return entries, nil
+}
+
+// quotedName returns the first quoted string of a finding line, which is the
+// name of the input or of the hint.
+func quotedName(s string) (string, error) {
+	at := strings.IndexByte(s, '"')
+	if at < 0 {
+		return "", fmt.Errorf("no quoted name in %q; a finding without a name cannot be allowed", s)
+	}
+	quoted, err := strconv.QuotedPrefix(s[at:])
+	if err != nil {
+		return "", fmt.Errorf("the name in %q is not a quoted string", s)
+	}
+	return strconv.Unquote(quoted)
+}
+
+// hintOutputs returns the output numbers of a line about a hint, which starts
+// "output 1 of hint" or "outputs 1, 2 of hint".
+func hintOutputs(s string) ([]int, error) {
+	want := fmt.Errorf(`want "output N of hint" or "outputs N, M of hint" before the name, in %q`, s)
+	list, _, found := strings.Cut(s, " of hint ")
+	if !found || !strings.HasPrefix(list, "output") {
+		return nil, want
+	}
+	list = strings.TrimPrefix(strings.TrimPrefix(list, "output"), "s")
+	var outputs []int
+	for _, field := range strings.Split(list, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(field))
+		if err != nil || n < 0 {
+			return nil, want
+		}
+		outputs = append(outputs, n)
+	}
+	return outputs, nil
+}
+
+// assignAllowed hands each entry to the circuit it is about. An entry about a
+// package this run does not check is left alone: the run may be of a part of
+// the module. An entry about a circuit that is not there is stale, but only
+// when the circuits were looked up; with -circuit the run is of a part of the
+// package.
+func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target, lookedUp bool) {
+	inRun := map[string]bool{}
+	for _, p := range listed {
+		inRun[p.ImportPath] = true
+	}
+	byPkg := map[string]*target{}
+	for _, t := range targets {
+		byPkg[t.pkg.ImportPath] = t
+	}
+	for id, e := range entries {
+		if !inRun[e.pkg] {
+			continue
+		}
+		at := -1
+		if t := byPkg[e.pkg]; t != nil {
+			for i := range t.circuits {
+				if t.circuits[i].Label == e.circuit {
+					at = i
+					break
+				}
+			}
+		}
+		if at < 0 {
+			if lookedUp {
+				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
+			}
+			continue
+		}
+		c := &byPkg[e.pkg].circuits[at]
+		c.Allowed = append(c.Allowed, allowedFinding{ID: id, Check: e.check, Name: e.name, Output: e.output})
+	}
+}
