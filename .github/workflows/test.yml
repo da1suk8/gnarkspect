@@ -1,0 +1,62 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The gnark that go.mod pins, which is the oldest one supported.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: go vet
+        run: go vet ./... && (cd example && go vet ./...)
+      - name: go test
+        run: go test ./...
+
+  # Every other supported gnark release, one job each. See
+  # scripts/test-gnark-versions.sh for what a run does.
+  gnark:
+    name: gnark ${{ matrix.gnark }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gnark:
+          - v0.9.0
+          - v0.9.1
+          - v0.10.0
+          - v0.11.0
+          - v0.12.0
+          - v0.13.0
+          - v0.14.0
+          - v0.15.0
+          - v0.16.0
+          - v0.16.1
+          - v0.16.2
+          - v0.16.3
+          - v0.16.4
+          - v0.16.5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+      # Newer gnark releases need a newer Go than the one installed above. The
+      # go command fetches it, as long as it is allowed to.
+      - name: test
+        run: GOTOOLCHAIN=auto scripts/test-gnark-versions.sh ${{ matrix.gnark }}
