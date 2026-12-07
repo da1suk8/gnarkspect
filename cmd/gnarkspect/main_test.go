@@ -107,6 +107,8 @@ func TestRenderTest(t *testing.T) {
 			{Label: "Transfer", Expr: "&Transfer{}"},
 			{Label: `New("a")`, Expr: `New("a")`},
 		},
+		ReportFile: `/tmp/a "b"/report.txt`,
+		StatusFile: "/tmp/status.txt",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +119,8 @@ func TestRenderTest(t *testing.T) {
 		"gnarkspectECC.BLS12_381.ScalarField()",
 		`check("Transfer", func() frontend.Circuit { return &Transfer{} })`,
 		`check("New(\"a\")", func() frontend.Circuit { return New("a") })`,
+		`gnarkspectOS.WriteFile("/tmp/a \"b\"/report.txt", `,
+		`gnarkspectOS.WriteFile("/tmp/status.txt", `,
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("generated test lacks %q", want)
@@ -190,6 +194,21 @@ func (c *Product) Define(api frontend.API) error {
 `)
 
 	write(t, filepath.Join(dir, "plain", "plain.go"), "package plain\n\nfunc Double(x int) int { return 2 * x }\n")
+	write(t, filepath.Join(dir, "deep", "cube", "cube.go"), `package cube
+
+import "github.com/consensys/gnark/frontend"
+
+// Cube uses both of its inputs.
+type Cube struct {
+	Out frontend.Variable `+"`gnark:\",public\"`"+`
+	In  frontend.Variable
+}
+
+func (c *Cube) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.In, c.In, c.In), c.Out)
+	return nil
+}
+`)
 
 	wd, err := os.Getwd()
 	if err != nil {
@@ -210,22 +229,38 @@ func (c *Product) Define(api frontend.API) error {
 		notStdouts []string // none may appear
 	}{
 		{
-			name: "every circuit in the package, from its zero value",
-			args: []string{"./zk"},
+			name: "no arguments: every package below the current directory",
+			args: nil,
 			// Product's zero value has no factors: that is an error, and an
 			// error outranks the finding in Session.
 			code: exitError,
 			stdout: []string{
-				"== Product\nerror: Factors: empty []frontend.Variable.",
+				"# example.org/target/deep/cube\n== Cube\ngnarkspect: gnark v0.9.0, R1CS, ",
+				"# example.org/target/zk\n== Product\nerror: Factors: empty []frontend.Variable.",
 				"== Session\ngnarkspect: gnark v0.9.0, R1CS, ",
 				`unconstrained-input: public input "Nonce" (wire 2) appears in no constraint`,
 			},
+			// A package without circuits is passed over.
+			notStdouts: []string{"example.org/target/plain"},
+		},
+		{
+			name:       "one package, with nothing to report",
+			args:       []string{"./deep/..."},
+			code:       exitClean,
+			stdout:     []string{"# example.org/target/deep/cube\n== Cube\n", "0 unconstrained"},
+			notStdouts: []string{"example.org/target/zk", "error:", "unconstrained-input"},
+		},
+		{
+			name:   "two packages, named",
+			args:   []string{"./zk", "./deep/cube"},
+			code:   exitError,
+			stdout: []string{"# example.org/target/zk\n", "# example.org/target/deep/cube\n"},
 		},
 		{
 			name:   "one circuit, named",
 			args:   []string{"-circuit", "Session", "./zk"},
 			code:   exitFindings,
-			stdout: []string{"== Session\n", `public input "Nonce"`},
+			stdout: []string{"# example.org/target/zk\n== Session\n", `public input "Nonce"`},
 		},
 		{
 			name:       "a circuit sized by an expression, with nothing to report",
@@ -244,7 +279,14 @@ func (c *Product) Define(api frontend.API) error {
 			name:   "a name the package does not have",
 			args:   []string{"-circuit", "Missing", "./zk"},
 			code:   exitError,
+			stdout: []string{"# example.org/target/zk\nerror: the generated test did not run\n"},
 			stderr: "undefined: Missing",
+		},
+		{
+			name:   "a circuit named without saying which package",
+			args:   []string{"-circuit", "Session"},
+			code:   exitError,
+			stderr: "-circuit names circuits of one package, and ./... matches 3",
 		},
 		{
 			name:   "a curve gnark-crypto does not have",
@@ -265,10 +307,10 @@ func (c *Product) Define(api frontend.API) error {
 			stderr: "go list",
 		},
 		{
-			name:   "two packages",
-			args:   []string{"./..."},
+			name:   "a package of another module",
+			args:   []string{"github.com/consensys/gnark/frontend"},
 			code:   exitError,
-			stderr: "matches 2 packages",
+			stderr: "github.com/consensys/gnark/frontend is not in the module of the current directory",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

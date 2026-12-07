@@ -44,18 +44,20 @@ trap 'rm -rf "$tmp"' EXIT
 cli="$tmp/gnarkspect"
 (cd "$root" && go build -o "$cli" ./cmd/gnarkspect)
 
-# check_cli <gnark version> runs the command on the package in the current
-# directory, which has to hold the circuits of example/. It checks the exit
-# status, the three lines that depend on the circuits, and that the command
-# left go.mod and go.sum alone and no file of its own behind.
+# check_cli <gnark version> runs the command in the current directory, whose
+# package has to hold the circuits of example/. It is given no arguments, the
+# way it is first tried. Checked are the exit status, the lines that depend on
+# the circuits, and that the command left go.mod and go.sum alone and no file
+# of its own behind.
 check_cli() {
 	local want=$1 before after out status
 	before=$(cat go.mod go.sum | cksum)
-	out=$("$cli" . 2>&1) && status=0 || status=$?
+	out=$("$cli" 2>&1) && status=0 || status=$?
 	after=$(cat go.mod go.sum | cksum)
 	if [ "$status" -ne 1 ] ||
 		[ "$before" != "$after" ] ||
 		[ -e gnarkspect_generated_test.go ] ||
+		! grep -q "^# $(go list .)\$" <<<"$out" ||
 		! grep -q "^gnarkspect: gnark $want, R1CS, " <<<"$out" ||
 		! grep -q '^unconstrained-input: public input "Nonce" (wire 2) appears in no constraint$' <<<"$out" ||
 		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out"; then

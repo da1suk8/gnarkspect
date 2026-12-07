@@ -1,13 +1,14 @@
-// Command gnarkspect checks the circuits of one Go package and leaves the
-// module they are in untouched.
+// Command gnarkspect checks the circuits of Go packages and leaves the module
+// they are in untouched.
 //
 // Run it from inside the module that defines the circuits:
 //
-//	gnarkspect [flags] [package]
+//	gnarkspect [flags] [packages]
 //
-// The package defaults to the current directory. Without -circuit, every type
-// in the package that has a Define(frontend.API) error method is compiled from
-// its zero value and checked.
+// The packages default to ./..., every package below the current directory.
+// In each, every type that has a Define(frontend.API) error method is compiled
+// from its zero value and checked; a package without such a type is passed
+// over. -circuit names the circuits of one package instead.
 //
 // The circuits have to be compiled by the module's own gnark, so this command
 // cannot do the work itself: it is built against a gnark of its own, or none.
@@ -17,7 +18,7 @@
 //   - -modfile points the go command at a copy of go.mod, kept in a temporary
 //     directory, to which gnarkspect has been added. The module's go.mod and
 //     go.sum are read and never written.
-//   - -overlay makes the go command see the generated test file inside the
+//   - -overlay makes the go command see the generated test file inside each
 //     package directory without the file existing there.
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
@@ -69,7 +70,7 @@ type options struct {
 	curve    string
 	lib      string
 	verbose  bool
-	pkg      string
+	patterns []string
 }
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
@@ -77,14 +78,15 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs := flag.NewFlagSet("gnarkspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: gnarkspect [flags] [package]\n\n"+
-			"Checks the circuits of one package of the module in the current directory.\n"+
-			"The module is not modified.\n\n")
+		fmt.Fprint(stderr, "usage: gnarkspect [flags] [packages]\n\n"+
+			"Checks the circuits of the packages named; by default ./..., every package\n"+
+			"below the current directory. The module they are in is not modified.\n\n")
 		fs.PrintDefaults()
 	}
 	fs.Func("circuit", "circuit to check: a type name (`Transfer`) or a Go expression giving a\n"+
 		"frontend.Circuit, written as it would be inside the package (\"NewTransfer(8)\").\n"+
-		"May be repeated. Default: every type with a Define(frontend.API) error method.",
+		"May be repeated. Needs exactly one package.\n"+
+		"Default: every type with a Define(frontend.API) error method.",
 		func(s string) error {
 			o.circuits = append(o.circuits, s)
 			return nil
@@ -96,13 +98,9 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	switch fs.NArg() {
-	case 0:
-		o.pkg = "."
-	case 1:
-		o.pkg = fs.Arg(0)
-	default:
-		return nil, fmt.Errorf("one package at a time, got %d: %s", fs.NArg(), strings.Join(fs.Args(), " "))
+	o.patterns = fs.Args()
+	if len(o.patterns) == 0 {
+		o.patterns = []string{"./..."}
 	}
 	if o.builder != "r1cs" && o.builder != "scs" {
 		return nil, fmt.Errorf("-builder must be r1cs or scs, not %q", o.builder)
@@ -126,8 +124,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// check does the work of one invocation. An error means nothing could be
-// checked; otherwise the returned exit status says what the reports contain.
+// target is one package with circuits to check.
+type target struct {
+	pkg      *listedPackage
+	circuits []circuit
+
+	testFile   string // the generated test, in the temporary directory
+	shownAs    string // the name the go command sees it under, in the package
+	reportFile string // what the test writes for the command to print
+	statusFile string // clean, findings or error
+}
+
+const generatedName = "gnarkspect_generated_test.go"
+
+// check does the work of one invocation. An error means the run did not get
+// as far as a report for every package; otherwise the returned exit status
+// says what the reports contain.
 func check(o *options, stdout, stderr io.Writer) (int, error) {
 	curve, err := curveID(o.curve)
 	if err != nil {
@@ -135,28 +147,13 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	}
 	g := &goTool{stderr: stderr, verbose: o.verbose}
 
-	pkg, err := g.listPackage(o.pkg)
+	pkgs, err := g.listPackages(o.patterns)
 	if err != nil {
 		return 0, err
 	}
-
-	var circuits []circuit
-	if len(o.circuits) == 0 {
-		names, err := discover(pkg.Dir, pkg.GoFiles)
-		if err != nil {
-			return 0, err
-		}
-		if len(names) == 0 {
-			return 0, fmt.Errorf("no type in %s has a Define(frontend.API) error method; name the circuit with -circuit", pkg.ImportPath)
-		}
-		o.circuits = names
-	}
-	for _, s := range o.circuits {
-		c, err := newCircuit(s)
-		if err != nil {
-			return 0, err
-		}
-		circuits = append(circuits, c)
+	targets, err := chooseTargets(pkgs, o)
+	if err != nil {
+		return 0, err
 	}
 
 	tmp, err := os.MkdirTemp("", "gnarkspect-")
@@ -169,26 +166,46 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("this module does not use gnark\n%v", err)
 	}
-	modfile, err := prepareModfile(g, tmp, pkg.Module.GoMod, o.lib)
+	modfile, err := prepareModfile(g, tmp, targets[0].pkg.Module.GoMod, o.lib)
 	if err != nil {
 		return 0, err
 	}
 
-	src, err := renderTest(testData{Package: pkg.Name, Curve: curve, Builder: o.builder, Circuits: circuits})
-	if err != nil {
-		return 0, err
+	// One generated test for each package, each shown to the go command inside
+	// its package. The name is long and specific so that it is not one a
+	// package already has.
+	replace := map[string]string{}
+	var importPaths []string
+	for i, t := range targets {
+		dir := filepath.Join(tmp, fmt.Sprintf("pkg%d", i))
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return 0, err
+		}
+		t.testFile = filepath.Join(dir, generatedName)
+		t.reportFile = filepath.Join(dir, "report.txt")
+		t.statusFile = filepath.Join(dir, "status.txt")
+		t.shownAs = filepath.Join(t.pkg.Dir, generatedName)
+		if _, err := os.Stat(t.shownAs); err == nil {
+			return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", t.shownAs)
+		}
+		src, err := renderTest(testData{
+			Package:    t.pkg.Name,
+			Curve:      curve,
+			Builder:    o.builder,
+			Circuits:   t.circuits,
+			ReportFile: t.reportFile,
+			StatusFile: t.statusFile,
+		})
+		if err != nil {
+			return 0, err
+		}
+		if err := os.WriteFile(t.testFile, src, 0o644); err != nil {
+			return 0, err
+		}
+		replace[t.shownAs] = t.testFile
+		importPaths = append(importPaths, t.pkg.ImportPath)
 	}
-	testFile := filepath.Join(tmp, "gnarkspect_generated_test.go")
-	if err := os.WriteFile(testFile, src, 0o644); err != nil {
-		return 0, err
-	}
-	// The file is shown to the go command under this name. The name is long
-	// and specific so that it is not one the package already has.
-	shownAs := filepath.Join(pkg.Dir, "gnarkspect_generated_test.go")
-	if _, err := os.Stat(shownAs); err == nil {
-		return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", shownAs)
-	}
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {shownAs: testFile}})
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
 		return 0, err
 	}
@@ -196,6 +213,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		return 0, err
 	}
+	goFlags := []string{"-modfile=" + modfile, "-mod=mod", "-overlay=" + overlayFile}
 
 	// gnarkspect asks for gnark v0.9.0, so a module on an older gnark would be
 	// moved to it, and the report would be about a circuit compiled by a gnark
@@ -204,8 +222,8 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	// The versions are settled when the go command loads the packages, not
 	// when the requirement is added to go.mod: asked for one module's version
 	// before that, it answers from the go.mod line. So the packages are
-	// loaded first, test file included.
-	if out, err := g.run(nil, "list", "-modfile="+modfile, "-mod=mod", "-overlay="+overlayFile, "-test", "-deps", pkg.ImportPath); err != nil {
+	// loaded first, test files included.
+	if out, err := g.run(nil, concat([]string{"list"}, goFlags, []string{"-test", "-deps"}, importPaths)...); err != nil {
 		return 0, fmt.Errorf("go list: %v\n%s", err, out.all())
 	}
 	gnarkAfter, err := gnarkVersion(g, modfile)
@@ -216,25 +234,45 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		return 0, fmt.Errorf("this module uses gnark %s, and adding gnarkspect would move it to %s; gnarkspect supports gnark v0.9.0 and later", gnarkBefore, gnarkAfter)
 	}
 
-	reportFile := filepath.Join(tmp, "report.txt")
-	statusFile := filepath.Join(tmp, "status.txt")
-	out, testErr := g.run([]string{
-		"GNARKSPECT_REPORT=" + reportFile,
-		"GNARKSPECT_STATUS=" + statusFile,
-	}, "test",
-		"-modfile="+modfile, "-mod=mod", "-overlay="+overlayFile,
-		// vet would report on the module's own code, which is not what was asked.
-		"-vet=off",
-		"-count=1", "-timeout=0",
-		"-run=^"+testName+"$",
-		pkg.ImportPath)
+	// One go test for all the packages: it builds them together and runs them
+	// side by side. vet is off because it would report on the module's own
+	// code, which is not what was asked.
+	out, testErr := g.run(nil, concat([]string{"test"}, goFlags,
+		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + testName + "$"}, importPaths)...)
 
-	status, statusErr := os.ReadFile(statusFile)
-	if statusErr != nil {
-		// The test never got to its last line: it did not build, or it died.
-		// The go command names the file by where it really is; show the name
-		// it stands in for, which says more than a path that is about to go.
-		shown := strings.ReplaceAll(out.all(), testFile, filepath.Base(shownAs))
+	code := exitClean
+	var notRun []string
+	for _, t := range targets {
+		fmt.Fprintf(stdout, "# %s\n", t.pkg.ImportPath)
+		status, err := os.ReadFile(t.statusFile)
+		if err != nil {
+			// The test never got to its last line: it did not build, or it died.
+			fmt.Fprintln(stdout, "error: the generated test did not run")
+			notRun = append(notRun, t.pkg.ImportPath)
+			continue
+		}
+		report, err := os.ReadFile(t.reportFile)
+		if err != nil {
+			return 0, err
+		}
+		stdout.Write(report)
+		switch strings.TrimSpace(string(status)) {
+		case "clean":
+		case "findings":
+			if code == exitClean {
+				code = exitFindings
+			}
+		default:
+			code = exitError
+		}
+	}
+	if len(notRun) > 0 {
+		// The go command names each generated file by where it really is; show
+		// the name it stands in for, which says which package it belongs to.
+		shown := out.all()
+		for _, t := range targets {
+			shown = strings.ReplaceAll(shown, t.testFile, t.shownAs)
+		}
 		fmt.Fprint(stderr, shown)
 		// Newer compilers name the package by its alias in the file, older
 		// ones by its own name.
@@ -244,22 +282,70 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		if testErr == nil {
 			testErr = errors.New("the generated test did not run")
 		}
-		return 0, fmt.Errorf("go test: %v\nA -circuit expression is compiled inside package %s (%s) and has to give a frontend.Circuit there.", testErr, pkg.Name, pkg.ImportPath)
+		hint := ""
+		if len(o.circuits) > 0 {
+			hint = "\nA -circuit expression is compiled inside the package and has to give a frontend.Circuit there."
+		}
+		return 0, fmt.Errorf("go test: %v, in %s%s", testErr, strings.Join(notRun, ", "), hint)
 	}
-	report, err := os.ReadFile(reportFile)
-	if err != nil {
-		return 0, err
-	}
-	stdout.Write(report)
+	return code, nil
+}
 
-	switch strings.TrimSpace(string(status)) {
-	case "clean":
-		return exitClean, nil
-	case "findings":
-		return exitFindings, nil
-	default:
-		return exitError, nil
+// chooseTargets decides what to check in which package. With -circuit it is
+// those circuits, in the one package named. Without, it is every circuit type
+// of every package that has one; the others are passed over, so that ./... can
+// be pointed at a whole module.
+func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
+	if len(o.circuits) > 0 {
+		if len(pkgs) != 1 {
+			return nil, fmt.Errorf("-circuit names circuits of one package, and %s matches %d", strings.Join(o.patterns, " "), len(pkgs))
+		}
+		t := &target{pkg: pkgs[0]}
+		for _, s := range o.circuits {
+			c, err := newCircuit(s)
+			if err != nil {
+				return nil, err
+			}
+			t.circuits = append(t.circuits, c)
+		}
+		return []*target{t}, nil
 	}
+
+	var targets []*target
+	for _, p := range pkgs {
+		names, err := discover(p.Dir, p.GoFiles)
+		if err != nil {
+			return nil, err
+		}
+		if len(names) == 0 {
+			continue
+		}
+		t := &target{pkg: p}
+		for _, name := range names {
+			c, err := newCircuit(name)
+			if err != nil {
+				return nil, err
+			}
+			t.circuits = append(t.circuits, c)
+		}
+		targets = append(targets, t)
+	}
+	if len(targets) == 0 {
+		where := pkgs[0].ImportPath
+		if len(pkgs) > 1 {
+			where = fmt.Sprintf("the %d packages matching %s", len(pkgs), strings.Join(o.patterns, " "))
+		}
+		return nil, fmt.Errorf("no type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be named with -circuit", where)
+	}
+	return targets, nil
+}
+
+func concat(parts ...[]string) []string {
+	var all []string
+	for _, p := range parts {
+		all = append(all, p...)
+	}
+	return all
 }
 
 // curveID turns the name given on the command line into the identifier of an
@@ -357,6 +443,12 @@ type testData struct {
 	Curve    string
 	Builder  string
 	Circuits []circuit
+
+	// Where the test leaves its results. They are written into the source
+	// rather than passed in the environment because one go test runs the
+	// tests of several packages, all with the same environment.
+	ReportFile string
+	StatusFile string
 }
 
 // The generated file lives in the package under test, so every name it
@@ -431,11 +523,11 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	if failed {
 		status = "error"
 	}
-	if err := gnarkspectOS.WriteFile(gnarkspectOS.Getenv("GNARKSPECT_REPORT"), []byte(out.String()), 0o644); err != nil {
+	if err := gnarkspectOS.WriteFile({{printf "%q" .ReportFile}}, []byte(out.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Written last: its presence tells the command that the report is whole.
-	if err := gnarkspectOS.WriteFile(gnarkspectOS.Getenv("GNARKSPECT_STATUS"), []byte(status), 0o644); err != nil {
+	if err := gnarkspectOS.WriteFile({{printf "%q" .StatusFile}}, []byte(status), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -629,14 +721,18 @@ type listedPackage struct {
 	GoFiles    []string
 	Module     *struct {
 		Path  string
+		Main  bool
 		GoMod string
 	}
 }
 
-func (g *goTool) listPackage(pattern string) (*listedPackage, error) {
-	out, err := g.run(nil, "list", "-json", pattern)
+// listPackages resolves the patterns to packages, which all have to be in the
+// module the command is run in: its go.mod is the one that gets copied.
+func (g *goTool) listPackages(patterns []string) ([]*listedPackage, error) {
+	named := strings.Join(patterns, " ")
+	out, err := g.run(nil, append([]string{"list", "-json"}, patterns...)...)
 	if err != nil {
-		return nil, fmt.Errorf("go list %s: %v\n%s", pattern, err, out.all())
+		return nil, fmt.Errorf("go list %s: %v\n%s", named, err, out.all())
 	}
 	var pkgs []*listedPackage
 	dec := json.NewDecoder(strings.NewReader(out.stdout))
@@ -645,16 +741,15 @@ func (g *goTool) listPackage(pattern string) (*listedPackage, error) {
 		if err := dec.Decode(p); err == io.EOF {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("go list %s: %v", pattern, err)
+			return nil, fmt.Errorf("go list %s: %v", named, err)
+		}
+		if p.Module == nil || !p.Module.Main || p.Module.GoMod == "" {
+			return nil, fmt.Errorf("%s is not in the module of the current directory", p.ImportPath)
 		}
 		pkgs = append(pkgs, p)
 	}
-	if len(pkgs) != 1 {
-		return nil, fmt.Errorf("%s matches %d packages; gnarkspect checks one at a time", pattern, len(pkgs))
+	if len(pkgs) == 0 {
+		return nil, fmt.Errorf("%s matches no packages\n%s", named, out.stderr)
 	}
-	p := pkgs[0]
-	if p.Module == nil || p.Module.GoMod == "" {
-		return nil, fmt.Errorf("%s is not in a module", p.ImportPath)
-	}
-	return p, nil
+	return pkgs, nil
 }

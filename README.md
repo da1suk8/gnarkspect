@@ -54,21 +54,25 @@ pins:
 ```bash
 cd /path/to/their/module                   # the directory that holds their go.mod
 
-go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest ./path/to/package
+go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
 ```
 
-The command finds every type in the package that has a
-`Define(frontend.API) error` method, compiles each from its zero value, and
-prints a report for each:
+The command goes through every package below the current directory. In each,
+it finds the types that have a `Define(frontend.API) error` method, compiles
+each from its zero value, and prints a report for it. A package without such a
+type is passed over.
 
 ```
+# example.org/zkapp/circuit
 == Transfer
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
 unconstrained-input: public input "Amount" (wire 2) appears in no constraint
 unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
 ```
 
-The lines under each `==` are described in [What it prints](#what-it-prints).
+`#` names the package and `==` the circuit. The lines under them are described
+in [What it prints](#what-it-prints). To check less than the whole module, name
+the packages, as for `go test`: `./circuit`, `./zk/...`.
 
 Nothing in the module is written to: not `go.mod`, not `go.sum`, and no file is
 added. The command writes the test file of the [next section](#with-a-test-file)
@@ -82,35 +86,40 @@ slice without complaint and declares no input for it. The command reports that
 as an error instead of a report on the wrong circuit:
 
 ```
+# example.org/zkapp/merkle
 == Merkle
 error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Give -circuit an expression that sizes it.
 ```
 
-Name the circuit with `-circuit` then. It takes a type name, or any Go
-expression that gives a `frontend.Circuit` inside that package:
+Name the circuit with `-circuit` then, and the package it is in. `-circuit`
+takes a type name, or any Go expression that gives a `frontend.Circuit` inside
+that package:
 
 ```bash
-go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3)' ./path/to/package
+go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3)' ./merkle
 ```
 
 | Flag | |
 |---|---|
-| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Default: every type with a `Define` method. |
+| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package. Default: every type with a `Define` method. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 
 The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
 a circuit could not be checked. `go run` turns every failure into 1; install
-the command to get the status itself:
+the command to get the status itself, and a shorter line to type:
 
 ```bash
 go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
 ```
 
+```bash
+gnarkspect
+```
+
 What the command does not do yet:
 
-- It checks one package at a time.
-- It looks for circuits in the package's non-test files. A circuit defined in a
+- It looks for circuits in a package's non-test files. A circuit defined in a
   `_test.go` file has to be named with `-circuit`.
 - It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
   inside one. A module that only builds inside its workspace needs the test
@@ -214,8 +223,8 @@ rm path/to/package/gnarkspect_test.go
 ### What it prints
 
 One summary line, then one line for each unconstrained input, then the unused
-hint outputs. The command prints the same lines under a `== ` line that names
-the circuit:
+hint outputs. The command prints the same lines under a `# ` line that names
+the package and a `== ` line that names the circuit:
 
 ```
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
