@@ -1,0 +1,660 @@
+// Command gnarkspect checks the circuits of one Go package and leaves the
+// module they are in untouched.
+//
+// Run it from inside the module that defines the circuits:
+//
+//	gnarkspect [flags] [package]
+//
+// The package defaults to the current directory. Without -circuit, every type
+// in the package that has a Define(frontend.API) error method is compiled from
+// its zero value and checked.
+//
+// The circuits have to be compiled by the module's own gnark, so this command
+// cannot do the work itself: it is built against a gnark of its own, or none.
+// It writes the test file the README describes, and runs it with `go test`.
+// Two flags of the go command keep the module as it was:
+//
+//   - -modfile points the go command at a copy of go.mod, kept in a temporary
+//     directory, to which gnarkspect has been added. The module's go.mod and
+//     go.sum are read and never written.
+//   - -overlay makes the go command see the generated test file inside the
+//     package directory without the file existing there.
+//
+// The exit status is 0 when no input is unconstrained, 1 when one is, and 2
+// when a circuit could not be checked.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"text/template"
+)
+
+const (
+	libModule   = "github.com/da1suk8/gnarkspect"
+	gnarkModule = "github.com/consensys/gnark"
+
+	// A directory replacement needs a require line to hang on; this is the
+	// version the go command itself writes for one.
+	placeholderVersion = "v0.0.0-00010101000000-000000000000"
+
+	exitClean    = 0
+	exitFindings = 1
+	exitError    = 2
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+type options struct {
+	circuits []string
+	builder  string
+	curve    string
+	lib      string
+	verbose  bool
+	pkg      string
+}
+
+func parseFlags(args []string, stderr io.Writer) (*options, error) {
+	o := &options{}
+	fs := flag.NewFlagSet("gnarkspect", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "usage: gnarkspect [flags] [package]\n\n"+
+			"Checks the circuits of one package of the module in the current directory.\n"+
+			"The module is not modified.\n\n")
+		fs.PrintDefaults()
+	}
+	fs.Func("circuit", "circuit to check: a type name (`Transfer`) or a Go expression giving a\n"+
+		"frontend.Circuit, written as it would be inside the package (\"NewTransfer(8)\").\n"+
+		"May be repeated. Default: every type with a Define(frontend.API) error method.",
+		func(s string) error {
+			o.circuits = append(o.circuits, s)
+			return nil
+		})
+	fs.StringVar(&o.builder, "builder", "r1cs", "constraint system to compile to: r1cs (Groth16) or scs (PLONK)")
+	fs.StringVar(&o.curve, "curve", "bn254", "curve whose scalar field the circuit is compiled over, as gnark-crypto\nnames it: bn254, bls12-381, bw6-761, ...")
+	fs.StringVar(&o.lib, "lib", "", "gnarkspect to check with: a directory or a version.\nDefault: the one this command was built from.")
+	fs.BoolVar(&o.verbose, "x", false, "print the go commands as they are run")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	switch fs.NArg() {
+	case 0:
+		o.pkg = "."
+	case 1:
+		o.pkg = fs.Arg(0)
+	default:
+		return nil, fmt.Errorf("one package at a time, got %d: %s", fs.NArg(), strings.Join(fs.Args(), " "))
+	}
+	if o.builder != "r1cs" && o.builder != "scs" {
+		return nil, fmt.Errorf("-builder must be r1cs or scs, not %q", o.builder)
+	}
+	return o, nil
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	o, err := parseFlags(args, stderr)
+	if err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stderr, "gnarkspect: %v\n", err)
+		}
+		return exitError
+	}
+	code, err := check(o, stdout, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "gnarkspect: %v\n", err)
+		return exitError
+	}
+	return code
+}
+
+// check does the work of one invocation. An error means nothing could be
+// checked; otherwise the returned exit status says what the reports contain.
+func check(o *options, stdout, stderr io.Writer) (int, error) {
+	curve, err := curveID(o.curve)
+	if err != nil {
+		return 0, err
+	}
+	g := &goTool{stderr: stderr, verbose: o.verbose}
+
+	pkg, err := g.listPackage(o.pkg)
+	if err != nil {
+		return 0, err
+	}
+
+	var circuits []circuit
+	if len(o.circuits) == 0 {
+		names, err := discover(pkg.Dir, pkg.GoFiles)
+		if err != nil {
+			return 0, err
+		}
+		if len(names) == 0 {
+			return 0, fmt.Errorf("no type in %s has a Define(frontend.API) error method; name the circuit with -circuit", pkg.ImportPath)
+		}
+		o.circuits = names
+	}
+	for _, s := range o.circuits {
+		c, err := newCircuit(s)
+		if err != nil {
+			return 0, err
+		}
+		circuits = append(circuits, c)
+	}
+
+	tmp, err := os.MkdirTemp("", "gnarkspect-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(tmp)
+
+	gnarkBefore, err := gnarkVersion(g, "")
+	if err != nil {
+		return 0, fmt.Errorf("this module does not use gnark\n%v", err)
+	}
+	modfile, err := prepareModfile(g, tmp, pkg.Module.GoMod, o.lib)
+	if err != nil {
+		return 0, err
+	}
+
+	src, err := renderTest(testData{Package: pkg.Name, Curve: curve, Builder: o.builder, Circuits: circuits})
+	if err != nil {
+		return 0, err
+	}
+	testFile := filepath.Join(tmp, "gnarkspect_generated_test.go")
+	if err := os.WriteFile(testFile, src, 0o644); err != nil {
+		return 0, err
+	}
+	// The file is shown to the go command under this name. The name is long
+	// and specific so that it is not one the package already has.
+	shownAs := filepath.Join(pkg.Dir, "gnarkspect_generated_test.go")
+	if _, err := os.Stat(shownAs); err == nil {
+		return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", shownAs)
+	}
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {shownAs: testFile}})
+	if err != nil {
+		return 0, err
+	}
+	overlayFile := filepath.Join(tmp, "overlay.json")
+	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
+		return 0, err
+	}
+
+	// gnarkspect asks for gnark v0.9.0, so a module on an older gnark would be
+	// moved to it, and the report would be about a circuit compiled by a gnark
+	// the module does not use. Refuse instead.
+	//
+	// The versions are settled when the go command loads the packages, not
+	// when the requirement is added to go.mod: asked for one module's version
+	// before that, it answers from the go.mod line. So the packages are
+	// loaded first, test file included.
+	if out, err := g.run(nil, "list", "-modfile="+modfile, "-mod=mod", "-overlay="+overlayFile, "-test", "-deps", pkg.ImportPath); err != nil {
+		return 0, fmt.Errorf("go list: %v\n%s", err, out.all())
+	}
+	gnarkAfter, err := gnarkVersion(g, modfile)
+	if err != nil {
+		return 0, err
+	}
+	if gnarkAfter != gnarkBefore {
+		return 0, fmt.Errorf("this module uses gnark %s, and adding gnarkspect would move it to %s; gnarkspect supports gnark v0.9.0 and later", gnarkBefore, gnarkAfter)
+	}
+
+	reportFile := filepath.Join(tmp, "report.txt")
+	statusFile := filepath.Join(tmp, "status.txt")
+	out, testErr := g.run([]string{
+		"GNARKSPECT_REPORT=" + reportFile,
+		"GNARKSPECT_STATUS=" + statusFile,
+	}, "test",
+		"-modfile="+modfile, "-mod=mod", "-overlay="+overlayFile,
+		// vet would report on the module's own code, which is not what was asked.
+		"-vet=off",
+		"-count=1", "-timeout=0",
+		"-run=^"+testName+"$",
+		pkg.ImportPath)
+
+	status, statusErr := os.ReadFile(statusFile)
+	if statusErr != nil {
+		// The test never got to its last line: it did not build, or it died.
+		// The go command names the file by where it really is; show the name
+		// it stands in for, which says more than a path that is about to go.
+		shown := strings.ReplaceAll(out.all(), testFile, filepath.Base(shownAs))
+		fmt.Fprint(stderr, shown)
+		// Newer compilers name the package by its alias in the file, older
+		// ones by its own name.
+		if strings.Contains(shown, "undefined: gnarkspectECC."+curve) || strings.Contains(shown, "undefined: ecc."+curve) {
+			return 0, fmt.Errorf("-curve %s: the gnark-crypto this module uses has no ecc.%s", o.curve, curve)
+		}
+		if testErr == nil {
+			testErr = errors.New("the generated test did not run")
+		}
+		return 0, fmt.Errorf("go test: %v\nA -circuit expression is compiled inside package %s (%s) and has to give a frontend.Circuit there.", testErr, pkg.Name, pkg.ImportPath)
+	}
+	report, err := os.ReadFile(reportFile)
+	if err != nil {
+		return 0, err
+	}
+	stdout.Write(report)
+
+	switch strings.TrimSpace(string(status)) {
+	case "clean":
+		return exitClean, nil
+	case "findings":
+		return exitFindings, nil
+	default:
+		return exitError, nil
+	}
+}
+
+// curveID turns the name given on the command line into the identifier of an
+// ecc.ID constant: bls12-381 is ecc.BLS12_381. Which curves exist depends on
+// the gnark-crypto the module pins, so the name is not checked against a list;
+// one that module does not have fails to compile, with the name in the error.
+func curveID(name string) (string, error) {
+	id := strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+	if !regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`).MatchString(id) {
+		return "", fmt.Errorf("-curve %q is not a curve name", name)
+	}
+	return id, nil
+}
+
+// circuit is one thing to check: a label for the report and the expression
+// that makes the frontend.Circuit.
+type circuit struct {
+	Label string
+	Expr  string
+}
+
+var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_]*$`)
+
+func newCircuit(s string) (circuit, error) {
+	s = strings.TrimSpace(s)
+	if identifier.MatchString(s) {
+		return circuit{Label: s, Expr: "&" + s + "{}"}, nil
+	}
+	if _, err := parser.ParseExpr(s); err != nil {
+		return circuit{}, fmt.Errorf("-circuit %q is not a Go expression: %v", s, err)
+	}
+	return circuit{Label: s, Expr: s}, nil
+}
+
+// discover returns the names of the types in the package that have a method
+//
+//	Define(api frontend.API) error
+//
+// which is what makes a type a frontend.Circuit. The match is on the syntax:
+// one parameter whose type is written pkg.API, one result written error.
+// Generic types are left out, since there is no telling what to instantiate
+// them with.
+func discover(dir string, files []string) ([]string, error) {
+	fset := token.NewFileSet()
+	seen := map[string]bool{}
+	for _, name := range files {
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || len(fn.Recv.List) != 1 || fn.Name.Name != "Define" {
+				continue
+			}
+			if !isDefineSignature(fn.Type) {
+				continue
+			}
+			recv := fn.Recv.List[0].Type
+			if star, ok := recv.(*ast.StarExpr); ok {
+				recv = star.X
+			}
+			if id, ok := recv.(*ast.Ident); ok {
+				seen[id.Name] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func isDefineSignature(t *ast.FuncType) bool {
+	if t.Params == nil || len(t.Params.List) != 1 || len(t.Params.List[0].Names) > 1 {
+		return false
+	}
+	sel, ok := t.Params.List[0].Type.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "API" {
+		return false
+	}
+	if t.Results == nil || len(t.Results.List) != 1 || len(t.Results.List[0].Names) > 1 {
+		return false
+	}
+	res, ok := t.Results.List[0].Type.(*ast.Ident)
+	return ok && res.Name == "error"
+}
+
+const testName = "TestGnarkspectGenerated"
+
+type testData struct {
+	Package  string
+	Curve    string
+	Builder  string
+	Circuits []circuit
+}
+
+// The generated file lives in the package under test, so every name it
+// declares can collide with one of the package's own. Its two functions and
+// its imports have names no package would use. frontend is the exception and
+// keeps its name, so that a -circuit expression can say frontend.Variable.
+//
+// The builder is passed straight to frontend.Compile because from gnark v0.13
+// on it is a generic function, and that is the one place its type argument is
+// inferred.
+var testTemplate = template.Must(template.New("test").Parse(`// Code generated by gnarkspect. DO NOT EDIT.
+
+package {{.Package}}
+
+import (
+	gnarkspectFmt "fmt"
+	gnarkspectOS "os"
+	gnarkspectReflect "reflect"
+	gnarkspectStrings "strings"
+	gnarkspectTesting "testing"
+
+	gnarkspectECC "github.com/consensys/gnark-crypto/ecc"
+	"github.com/consensys/gnark/frontend"
+	gnarkspectBuilder "github.com/consensys/gnark/frontend/cs/{{.Builder}}"
+	gnarkspectLib "` + libModule + `"
+)
+
+func ` + testName + `(t *gnarkspectTesting.T) {
+	var out gnarkspectStrings.Builder
+	failed, found := false, false
+	check := func(label string, circuit func() frontend.Circuit) {
+		gnarkspectFmt.Fprintf(&out, "== %s\n", label)
+		defer func() {
+			if r := recover(); r != nil {
+				gnarkspectFmt.Fprintf(&out, "error: %v\n", r)
+				failed = true
+			}
+		}()
+		c := circuit()
+		ccs, err := frontend.Compile(gnarkspectECC.{{.Curve}}.ScalarField(), gnarkspectBuilder.NewBuilder, c)
+		if err != nil {
+			gnarkspectFmt.Fprintf(&out, "error: compile: %v\n", err)
+			failed = true
+			return
+		}
+		// Looked at after Compile, which is when gnark has sized the fields
+		// it sizes itself.
+		var empty []string
+		gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
+		if len(empty) > 0 {
+			gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Give -circuit an expression that sizes it.\n", gnarkspectStrings.Join(empty, ", "))
+			failed = true
+			return
+		}
+		report, err := gnarkspectLib.Analyze(ccs)
+		if err != nil {
+			gnarkspectFmt.Fprintf(&out, "error: %v\n", err)
+			failed = true
+			return
+		}
+		gnarkspectFmt.Fprint(&out, report)
+		if report.Err() != nil {
+			found = true
+		}
+	}
+{{range .Circuits}}	check({{printf "%q" .Label}}, func() frontend.Circuit { return {{.Expr}} })
+{{end}}
+	status := "clean"
+	if found {
+		status = "findings"
+	}
+	if failed {
+		status = "error"
+	}
+	if err := gnarkspectOS.WriteFile(gnarkspectOS.Getenv("GNARKSPECT_REPORT"), []byte(out.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Written last: its presence tells the command that the report is whole.
+	if err := gnarkspectOS.WriteFile(gnarkspectOS.Getenv("GNARKSPECT_STATUS"), []byte(status), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// gnarkspectEmptySlices collects the paths of the empty []frontend.Variable
+// fields of a circuit. gnark compiles such a circuit without complaint and
+// declares no input for the slice.
+func gnarkspectEmptySlices(v gnarkspectReflect.Value, path string, depth int, found *[]string) {
+	if depth > 32 {
+		return
+	}
+	switch v.Kind() {
+	case gnarkspectReflect.Ptr:
+		if !v.IsNil() {
+			gnarkspectEmptySlices(v.Elem(), path, depth+1, found)
+		}
+	case gnarkspectReflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			f := v.Type().Field(i)
+			if f.PkgPath != "" {
+				continue // unexported: gnark does not look at it either
+			}
+			name := f.Name
+			if path != "" {
+				name = path + "." + name
+			}
+			gnarkspectEmptySlices(v.Field(i), name, depth+1, found)
+		}
+	case gnarkspectReflect.Slice, gnarkspectReflect.Array:
+		if v.Type() == gnarkspectReflect.TypeOf([]frontend.Variable(nil)) {
+			if v.Len() == 0 {
+				*found = append(*found, path)
+			}
+			return
+		}
+		for i := 0; i < v.Len(); i++ {
+			gnarkspectEmptySlices(v.Index(i), gnarkspectFmt.Sprintf("%s[%d]", path, i), depth+1, found)
+		}
+	}
+}
+`))
+
+func renderTest(d testData) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := testTemplate.Execute(&buf, d); err != nil {
+		return nil, err
+	}
+	src, err := format.Source(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("generated test does not parse: %v", err)
+	}
+	return src, nil
+}
+
+// prepareModfile copies the module's go.mod and go.sum into dir, adds
+// gnarkspect to the copy and returns the copy's path.
+func prepareModfile(g *goTool, dir, gomod, lib string) (string, error) {
+	modfile := filepath.Join(dir, "go.mod")
+	if err := copyFile(gomod, modfile); err != nil {
+		return "", err
+	}
+	// The go command takes the name of the go.sum that goes with -modfile
+	// from the name of the modfile.
+	sum := strings.TrimSuffix(gomod, ".mod") + ".sum"
+	if err := copyFile(sum, filepath.Join(dir, "go.sum")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	libDir, libVersion := locateLib(lib)
+	switch {
+	case libDir != "":
+		if out, err := g.run(nil, "mod", "edit",
+			"-require="+libModule+"@"+placeholderVersion,
+			"-replace="+libModule+"="+libDir,
+			modfile); err != nil {
+			return "", fmt.Errorf("go mod edit: %v\n%s", err, out.all())
+		}
+	case libVersion != "":
+		if out, err := g.run(nil, "get", "-modfile="+modfile, libModule+"@"+libVersion); err != nil {
+			return "", fmt.Errorf("go get %s@%s: %v\n%s", libModule, libVersion, err, out.all())
+		}
+	default:
+		return "", errors.New("cannot tell which gnarkspect this command was built from; pass -lib with a directory or a version")
+	}
+	return modfile, nil
+}
+
+// gnarkVersion returns the gnark the module resolves to, with what it is
+// replaced by if it is. An empty modfile means the module's own go.mod.
+func gnarkVersion(g *goTool, modfile string) (string, error) {
+	args := []string{"list", "-m", "-f", "{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}"}
+	if modfile != "" {
+		args = append(args, "-modfile="+modfile, "-mod=mod")
+	}
+	out, err := g.run(nil, append(args, gnarkModule)...)
+	if err != nil {
+		return "", fmt.Errorf("go list -m %s: %v\n%s", gnarkModule, err, out.all())
+	}
+	return strings.TrimSpace(out.stdout), nil
+}
+
+// locateLib says where the gnarkspect library is to come from: a directory,
+// or failing that a version to download.
+//
+// The default is the source this command was built from, which is on disk
+// both in a checkout and in the module cache, where `go run pkg@version` and
+// `go install pkg@version` build from. Using it means the library and the
+// command are the same code, and nothing is downloaded. A binary built with
+// -trimpath does not know where its source was, and falls back to its version.
+func locateLib(flagValue string) (dir, version string) {
+	if flagValue != "" {
+		if abs, err := filepath.Abs(flagValue); err == nil && isLibModule(abs) {
+			return abs, ""
+		}
+		return "", flagValue
+	}
+	if _, file, _, ok := runtime.Caller(0); ok {
+		// file is <module root>/cmd/gnarkspect/main.go
+		root := filepath.Dir(filepath.Dir(filepath.Dir(file)))
+		if isLibModule(root) {
+			return root, ""
+		}
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		v := info.Main.Version
+		// "(devel)" and versions marked +dirty name nothing that can be fetched.
+		if info.Main.Path == libModule && strings.HasPrefix(v, "v") && !strings.Contains(v, "+") {
+			return "", v
+		}
+	}
+	return "", ""
+}
+
+func isLibModule(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "module" {
+			return fields[1] == libModule
+		}
+	}
+	return false
+}
+
+func copyFile(from, to string) error {
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(to, data, 0o644)
+}
+
+// goTool runs the go command in the current directory, which is inside the
+// module being checked, so the toolchain that module asks for is the one used.
+type goTool struct {
+	stderr  io.Writer
+	verbose bool
+}
+
+// output is what a go command printed. The two streams are kept apart because
+// the go command reports its downloads on stderr, in the middle of anything.
+type output struct {
+	stdout, stderr string
+}
+
+// all is for showing to a person.
+func (o output) all() string { return o.stdout + o.stderr }
+
+func (g *goTool) run(env []string, args ...string) (output, error) {
+	if g.verbose {
+		fmt.Fprintf(g.stderr, "%s go %s\n", strings.Join(env, " "), strings.Join(args, " "))
+	}
+	cmd := exec.Command("go", args...)
+	// -modfile cannot be combined with a workspace. A module that only builds
+	// inside its workspace will fail here, with the go command's own message.
+	cmd.Env = append(append(os.Environ(), "GOWORK=off"), env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return output{stdout.String(), stderr.String()}, err
+}
+
+// listedPackage is the part of `go list -json` this command reads.
+type listedPackage struct {
+	Dir        string
+	ImportPath string
+	Name       string
+	GoFiles    []string
+	Module     *struct {
+		Path  string
+		GoMod string
+	}
+}
+
+func (g *goTool) listPackage(pattern string) (*listedPackage, error) {
+	out, err := g.run(nil, "list", "-json", pattern)
+	if err != nil {
+		return nil, fmt.Errorf("go list %s: %v\n%s", pattern, err, out.all())
+	}
+	var pkgs []*listedPackage
+	dec := json.NewDecoder(strings.NewReader(out.stdout))
+	for {
+		p := &listedPackage{}
+		if err := dec.Decode(p); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("go list %s: %v", pattern, err)
+		}
+		pkgs = append(pkgs, p)
+	}
+	if len(pkgs) != 1 {
+		return nil, fmt.Errorf("%s matches %d packages; gnarkspect checks one at a time", pattern, len(pkgs))
+	}
+	p := pkgs[0]
+	if p.Module == nil || p.Module.GoMod == "" {
+		return nil, fmt.Errorf("%s is not in a module", p.ImportPath)
+	}
+	return p, nil
+}
