@@ -41,9 +41,88 @@ with a count; gnarkspect says which hint and which output.
 
 ## Checking a circuit in another module
 
-gnarkspect is a library you call from one test file added to the module that
-defines the circuit. There is no separate binary. The test file goes inside
-that module for two reasons:
+There are two ways, and both compile the circuit with the gnark its module
+pins:
+
+- [One command](#with-one-command), which changes nothing in the module. Use it
+  for a first look.
+- [A test file](#with-a-test-file) kept in the module. Use it for a circuit
+  that takes some setting up, or to keep the check running in CI.
+
+### With one command
+
+```bash
+cd /path/to/their/module                   # the directory that holds their go.mod
+
+go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest ./path/to/package
+```
+
+The command finds every type in the package that has a
+`Define(frontend.API) error` method, compiles each from its zero value, and
+prints a report for each:
+
+```
+== Transfer
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
+unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+```
+
+The lines under each `==` are described in [What it prints](#what-it-prints).
+
+Nothing in the module is written to: not `go.mod`, not `go.sum`, and no file is
+added. The command writes the test file of the [next section](#with-a-test-file)
+into a temporary directory and has the go command read it from there, together
+with a copy of `go.mod` that has gnarkspect in it (`go test -overlay -modfile`).
+It stops if adding gnarkspect would move the module's gnark.
+
+The zero value is not always the circuit you run. A circuit with a
+`[]frontend.Variable` field has to be sized first; gnark compiles the empty
+slice without complaint and declares no input for it. The command reports that
+as an error instead of a report on the wrong circuit:
+
+```
+== Merkle
+error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Give -circuit an expression that sizes it.
+```
+
+Name the circuit with `-circuit` then. It takes a type name, or any Go
+expression that gives a `frontend.Circuit` inside that package:
+
+```bash
+go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3)' ./path/to/package
+```
+
+| Flag | |
+|---|---|
+| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Default: every type with a `Define` method. |
+| `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
+| `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
+
+The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
+a circuit could not be checked. `go run` turns every failure into 1; install
+the command to get the status itself:
+
+```bash
+go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
+```
+
+What the command does not do yet:
+
+- It checks one package at a time.
+- It looks for circuits in the package's non-test files. A circuit defined in a
+  `_test.go` file has to be named with `-circuit`.
+- It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
+  inside one. A module that only builds inside its workspace needs the test
+  file below.
+- It compiles with default options: no build tags, no `frontend.CompileOption`.
+
+### With a test file
+
+gnarkspect is a library, and the command above only writes and runs a test that
+calls it. The same test, added to the module by hand, can compile the circuit
+exactly the way the project does and can stay there. It goes inside the module
+for two reasons:
 
 - The circuit is then compiled with exactly the gnark and the other dependency
   versions that module pins, including its `replace` directives, which Go
@@ -135,7 +214,8 @@ rm path/to/package/gnarkspect_test.go
 ### What it prints
 
 One summary line, then one line for each unconstrained input, then the unused
-hint outputs:
+hint outputs. The command prints the same lines under a `== ` line that names
+the circuit:
 
 ```
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
@@ -258,7 +338,7 @@ in [docs/gnark-versions.md](docs/gnark-versions.md).
 
 ```bash
 go test ./...                      # against the gnark in go.mod, the oldest supported
-scripts/test-gnark-versions.sh     # the same tests against every supported gnark, plus example/
+scripts/test-gnark-versions.sh     # the same tests and the command against every supported gnark, plus example/
 ```
 
 CI runs both on every push, with one job for each gnark release.
