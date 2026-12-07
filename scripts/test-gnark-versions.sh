@@ -14,6 +14,12 @@
 # checks that depending on gnarkspect does not move the gnark version. The
 # files of example/ are copied into the throwaway module and run there too,
 # because they are what people copy into modules on other gnark versions.
+# Last, cmd/gnarkspect is run on the throwaway module, whose circuits are now
+# the ones of example/.
+#
+# After the versions that are supported comes one that is not: on a module
+# pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
+# there would move the module to v0.9.0.
 #
 # Nothing in this repository is written to. A release may need a newer Go than
 # the one installed; the go command fetches it (GOTOOLCHAIN=auto). The first run
@@ -32,6 +38,33 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+
+# The command is built once, from this checkout. What changes from one run to
+# the next is the module it is pointed at.
+cli="$tmp/gnarkspect"
+(cd "$root" && go build -o "$cli" ./cmd/gnarkspect)
+
+# check_cli <gnark version> runs the command on the package in the current
+# directory, which has to hold the circuits of example/. It checks the exit
+# status, the three lines that depend on the circuits, and that the command
+# left go.mod and go.sum alone and no file of its own behind.
+check_cli() {
+	local want=$1 before after out status
+	before=$(cat go.mod go.sum | cksum)
+	out=$("$cli" . 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 1 ] ||
+		[ "$before" != "$after" ] ||
+		[ -e gnarkspect_generated_test.go ] ||
+		! grep -q "^gnarkspect: gnark $want, R1CS, " <<<"$out" ||
+		! grep -q '^unconstrained-input: public input "Nonce" (wire 2) appears in no constraint$' <<<"$out" ||
+		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out"; then
+		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+	printf 'ok  \tcmd/gnarkspect on a module pinning gnark %s\n' "$want"
+}
 
 failed=()
 for v in "${versions[@]}"; do
@@ -60,7 +93,8 @@ MOD
 			cp "$root"/example/*.go . &&
 			sed -i.bak "s/pinnedGnark = \"[^\"]*\"/pinnedGnark = \"$v\"/" gnarkspect_test.go &&
 			rm gnarkspect_test.go.bak &&
-			GNARKSPECT_WANT_GNARK="$v" go test -count=1 . "$module/..."
+			GNARKSPECT_WANT_GNARK="$v" go test -count=1 . "$module/..." &&
+			check_cli "$v"
 	); then
 		:
 	else
@@ -69,12 +103,58 @@ MOD
 done
 
 echo "=== example module (pins its own gnark)"
-if ! (cd "$root/example" && go test -count=1 ./...); then
+if ! (
+	cd "$root/example" &&
+		go test -count=1 ./... &&
+		check_cli "$(go list -m -f '{{.Version}}' github.com/consensys/gnark)"
+); then
 	failed+=("example")
+fi
+
+echo "=== gnark v0.8.1 (not supported: the command has to refuse)"
+dir="$tmp/unsupported"
+mkdir -p "$dir"
+cat >"$dir/go.mod" <<MOD
+module gnarkspect.invalid/unsupported
+
+go 1.19
+MOD
+cat >"$dir/circuit.go" <<GO
+package unsupported
+
+import "github.com/consensys/gnark/frontend"
+
+type Square struct {
+	X frontend.Variable \`gnark:",public"\`
+	Y frontend.Variable
+}
+
+func (c *Square) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Y, c.Y), c.X)
+	return nil
+}
+GO
+if ! (
+	cd "$dir" &&
+		go get github.com/consensys/gnark@v0.8.1 &&
+		go mod tidy &&
+		before=$(cat go.mod go.sum | cksum) &&
+		{ out=$("$cli" . 2>&1) && status=0 || status=$?; } &&
+		after=$(cat go.mod go.sum | cksum) &&
+		if [ "$status" -ne 2 ] || [ "$before" != "$after" ] ||
+			! grep -q 'uses gnark v0.8.1, and adding gnarkspect would move it to v0.9.0' <<<"$out"; then
+			echo "cmd/gnarkspect: exit status $status (want 2), or its output or the module is not as expected:" >&2
+			echo "$out" >&2
+			false
+		else
+			printf 'ok  \tcmd/gnarkspect refuses a module pinning gnark v0.8.1\n'
+		fi
+); then
+	failed+=("unsupported")
 fi
 
 if [ ${#failed[@]} -ne 0 ]; then
 	echo "FAILED: ${failed[*]}"
 	exit 1
 fi
-echo "all passed: ${versions[*]} example"
+echo "all passed: ${versions[*]} example unsupported"
