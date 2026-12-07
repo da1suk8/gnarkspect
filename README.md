@@ -104,10 +104,13 @@ go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3
 | `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package. Default: every type with a `Define` method. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
+| `-allow` | A file of findings to accept as they are. See [Accepting a finding](#accepting-a-finding). |
+| `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](#unused-hint-outputs). |
 
 The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
-a circuit could not be checked. `go run` turns every failure into 1; install
-the command to get the status itself, and a shorter line to type:
+a circuit could not be checked or the `-allow` file has an entry that matches
+nothing. `go run` turns every failure into 1; install the command to get the
+status itself, and a shorter line to type:
 
 ```bash
 go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
@@ -116,6 +119,49 @@ go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
 ```bash
 gnarkspect
 ```
+
+#### Accepting a finding
+
+Some findings are meant: an input that the contract calling the verifier binds,
+for one. So that such a finding does not fail every run, copy its line from the
+report into a file, under the `#` and `==` lines it was printed under:
+
+```
+// Amount is bound by the contract that calls the verifier.
+# example.org/zkapp/circuit
+== Transfer
+unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+```
+
+and name the file with `-allow`:
+
+```bash
+gnarkspect -allow gnarkspect.allow
+```
+
+```
+# example.org/zkapp/circuit
+== Transfer
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 1 unconstrained, 1 allowed; no hints
+unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+```
+
+- An accepted finding is counted in the summary and no longer listed, and it
+  does not change the exit status.
+- A finding is recognised by its check, the name in quotes and, for a hint, the
+  output numbers. The rest of the line is not read, since wire ids move when
+  the circuit changes. A reason can go there, or on a line of its own that
+  starts with `//`. A whole report can be saved as the file: its other lines
+  are skipped.
+- An entry that matches nothing is an error, with exit status 2. Left in the
+  file, it would hide its finding the day that comes back:
+
+  ```
+  gnarkspect.allow:4: Transfer in example.org/zkapp/circuit has no finding unconstrained-input: "Amount"; delete the line
+  ```
+
+- Entries about a package the run does not check are not looked at, so one
+  file serves a run on `./...` and a run on one package.
 
 What the command does not do yet:
 
@@ -199,6 +245,19 @@ func TestGnarkspect(t *testing.T) {
 }
 ```
 
+To accept a finding in the test, name it by its key before looking at `Err`.
+`Allow` returns the keys that matched nothing:
+
+```go
+	// Nonce is bound by the contract that calls the verifier.
+	if stale := report.Allow("unconstrained-input:Nonce"); len(stale) > 0 {
+		t.Errorf("allowed, but not reported: %v", stale)
+	}
+```
+
+The key of an input is `unconstrained-input:<name>`, the key of a hint output
+`unused-hint-output:<hint>#<output>`; `Finding.Key` returns it.
+
 If the project has its own function that returns the compiled constraint
 system, call that instead of `frontend.Compile`. A system the project wrote to
 disk and reads back with `ReadFrom` works as well.
@@ -243,6 +302,8 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   to and how many of those nothing reads. `hints not checked` means the system
   is not laid out the way gnark lays one out, so its hints could not be read;
   the inputs were still checked.
+- `, 1 allowed` after either count is a finding that was
+  [accepted](#accepting-a-finding). It is counted and not listed.
 - A circuit with nothing to report prints the summary line alone.
 
 An unconstrained public input means the verifier accepts any value for it. An
@@ -260,7 +321,18 @@ unused-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divM
 Outputs are numbered from 0 in the order the hint returns them. A hint called
 many times would repeat the same line, so calls that leave the same outputs
 unused share one line, which says how many calls there are and where the first
-one is:
+one is.
+
+The unused outputs of gnark's own hints are counted in the summary and not
+listed, because nothing in the circuit can be changed about them. A product in
+a non-native field (`emulated.Field.Mul`, on gnark v0.14.0) prints one line:
+
+```
+gnarkspect: gnark v0.14.0, R1CS, 390 constraints, 0 public and 12 secret inputs: 0 unconstrained; 332 hint outputs: 0 unused, 4 unused in gnark's own hints
+```
+
+`-gnark-hints` lists them as well; in a test, print `report.Verbose()`. This
+line is from ECDSA verification:
 
 ```
 unused-hint-output: outputs 1, 2, 3, 4 of hint "github.com/consensys/gnark/std/math/emulated.mulHint" are read by no constraint and no other hint in 8 calls (first at wire 1639)
@@ -312,17 +384,23 @@ whose hint it is:
 - **A hint in your own code.** Look at the call: usually a constraint is
   missing. `OneHintOutputUnused` in [`example/`](example) computes a quotient
   and a remainder and forgets the remainder.
-- **A hint inside gnark** (the name starts with `github.com/consensys/gnark/`).
-  This is how the library is written, not something your circuit did. Circuits
-  built from gnark's native gadgets gave no finding on v0.16.5; non-native
-  arithmetic does. The line above is from ECDSA verification: `emulated.mulHint`
-  returns remainder limbs that gnark ignores on purpose when it uses the hint
-  for an equality check. The measurements are in
+- **A hint of gnark's own** (the name starts with `github.com/consensys/gnark/`).
+  This is how the library is written, not something your circuit did, so the
+  report counts these and lists them only on request. Circuits built from
+  gnark's native gadgets gave no finding on v0.16.5; non-native arithmetic
+  does. The line above is from ECDSA verification: `emulated.mulHint` returns
+  remainder limbs that gnark ignores on purpose when it uses the hint for an
+  equality check. The measurements are in
   [docs/gnark-constraint-api.md](docs/gnark-constraint-api.md#hints).
 
+  One case is not told apart: a circuit that itself calls a hint function gnark
+  exports (`solver.InvZeroHint`, for one) and drops what it returns. A compiled
+  system does not record where a hint was called from, so that call is counted
+  with gnark's own.
+
 Because of the second case, `Report.Err()` is about inputs alone, and the test
-above fails only on those. To fail on hint outputs as well, test
-`len(report.Findings) > 0`.
+above fails only on those. To fail on the outputs of your own hints as well,
+fail on any finding in `report.Findings` whose `InGnark()` is false.
 
 What this check does not cover:
 
