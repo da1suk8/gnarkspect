@@ -11,6 +11,7 @@ import (
 	"errors"
 	"math/big"
 
+	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
 )
 
@@ -137,6 +138,30 @@ type UnusedHintOutput struct {
 
 func (c *UnusedHintOutput) Define(api frontend.API) error {
 	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	out, err := api.Compiler().NewHint(PairHint, 2, c.Preimage)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(out[0], 0)
+	return nil
+}
+
+// GnarkHintOutputUnused drops the output of one of gnark's own hint functions,
+// and the second output of PairHint. gnark's gadgets leave outputs of their
+// hints unused from inside the library; calling such a function directly is
+// the smallest way to get the same finding on every supported release. The
+// circuit has one finding about a hint of gnark's and one about a hint of its
+// own, so a test can tell the two apart.
+type GnarkHintOutputUnused struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *GnarkHintOutputUnused) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	if _, err := api.Compiler().NewHint(solver.InvZeroHint, 1, c.Preimage); err != nil {
+		return err
+	}
 	out, err := api.Compiler().NewHint(PairHint, 2, c.Preimage)
 	if err != nil {
 		return err

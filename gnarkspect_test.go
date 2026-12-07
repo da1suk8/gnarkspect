@@ -371,6 +371,50 @@ func TestHintLinesFoldByCall(t *testing.T) {
 	}
 }
 
+// TestGnarkOwnHintsAreCountedNotListed: an output that one of gnark's own hints
+// leaves unused is a finding like any other, but the report only counts it,
+// because nothing in the circuit can be changed about it. Verbose lists it.
+func TestGnarkOwnHintsAreCountedNotListed(t *testing.T) {
+	const own = `of hint "github.com/consensys/gnark/constraint/solver.InvZeroHint" is read by no constraint and no other hint`
+
+	for _, b := range builders {
+		r := analyze(t, b.compile, &circuits.GnarkHintOutputUnused{})
+		if got := unusedHints(r); !equal(got, []string{"InvZeroHint#0", "PairHint#1"}) {
+			t.Fatalf("%s: unused hint outputs = %v, want [InvZeroHint#0 PairHint#1]", b.name, got)
+		}
+		if !r.Findings[0].InGnark() || r.Findings[1].InGnark() {
+			t.Errorf("%s: InGnark = %v, %v; want true, false", b.name, r.Findings[0].InGnark(), r.Findings[1].InGnark())
+		}
+
+		lines := strings.Split(strings.TrimRight(r.String(), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("%s: got %d lines, want a summary and the circuit's own hint:\n%s", b.name, len(lines), r)
+		}
+		if want := ": 0 unconstrained; 3 hint outputs: 1 unused, 1 unused in gnark's own hints"; !strings.HasSuffix(lines[0], want) {
+			t.Errorf("%s: summary = %q, want it to end with %q", b.name, lines[0], want)
+		}
+		if !strings.Contains(lines[1], `circuits.PairHint"`) {
+			t.Errorf("%s: the line listed is %q, want the one about PairHint", b.name, lines[1])
+		}
+
+		verbose := strings.Split(strings.TrimRight(r.Verbose(), "\n"), "\n")
+		if len(verbose) != 3 || verbose[0] != lines[0] || !strings.Contains(verbose[1], own) || verbose[2] != lines[1] {
+			t.Errorf("%s: Verbose printed:\n%s\nwant the same summary, then the line about InvZeroHint, then the one about PairHint", b.name, r.Verbose())
+		}
+	}
+
+	// An input is never gnark's, whatever it is called.
+	input := gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Name: "github.com/consensys/gnark/std.X"}
+	if input.InGnark() {
+		t.Error("an input counts as one of gnark's own hints")
+	}
+	// gnark-crypto is another module.
+	other := gnarkspect.Finding{Check: gnarkspect.CheckUnusedHintOutput, Name: "github.com/consensys/gnark-crypto/ecc.hint"}
+	if other.InGnark() {
+		t.Error("a hint declared in gnark-crypto counts as one of gnark's own")
+	}
+}
+
 // opaque is a compiled system behind a type that is not laid out the way gnark
 // lays one out. Its constraints can be walked; its instructions cannot be
 // reached.

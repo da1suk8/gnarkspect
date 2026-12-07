@@ -134,6 +134,22 @@ type Finding struct {
 	Output int
 }
 
+// gnarkPackages is what the name of a hint function starts with when the
+// function is declared in the gnark module. A fork put in place with a replace
+// directive keeps these import paths.
+const gnarkPackages = "github.com/consensys/gnark/"
+
+// InGnark reports whether the finding is about one of gnark's own hints: a
+// hint function declared in a package of the gnark module. gnark's gadgets
+// call those on the circuit's behalf, and an output they leave unused is how
+// the library is written, not something the circuit did.
+//
+// A circuit can call some of those functions itself. A compiled system does
+// not record where a hint was called from, so such a call is not told apart.
+func (f Finding) InGnark() bool {
+	return f.Check == CheckUnusedHintOutput && strings.HasPrefix(f.Name, gnarkPackages)
+}
+
 // unnamed is printed in place of a name the system does not carry.
 const unnamed = "<unnamed>"
 
@@ -184,14 +200,15 @@ func (s hintSite) String() string {
 // hintSites folds the hint findings into the lines they are reported as. A
 // hint in a loop, or inside a gadget used many times, drops the same outputs
 // on every call; those calls become one line that says how many there are.
-func (r *Report) hintSites() []hintSite {
+// The findings about gnark's own hints are left out unless gnarkToo is set.
+func (r *Report) hintSites(gnarkToo bool) []hintSite {
 	var (
 		sites []hintSite
 		index = map[string]int{} // hint name and unused outputs, to position in sites
 	)
 	for i := 0; i < len(r.Findings); {
 		f := r.Findings[i]
-		if f.Check != CheckUnusedHintOutput {
+		if f.Check != CheckUnusedHintOutput || (f.InGnark() && !gnarkToo) {
 			i++
 			continue
 		}
@@ -246,10 +263,10 @@ type Report struct {
 	Findings []Finding
 }
 
-// count returns how many findings a check produced.
-func (r *Report) count(check string) int {
+// count returns how many of the findings a check produced.
+func count(findings []Finding, check string) int {
 	n := 0
-	for _, f := range r.Findings {
+	for _, f := range findings {
 		if f.Check == check {
 			n++
 		}
@@ -259,27 +276,49 @@ func (r *Report) count(check string) int {
 
 // String is a summary line, then one line per unconstrained input, then the
 // unused hint outputs, folded as hintSites describes.
-func (r *Report) String() string {
+//
+// The unused outputs of gnark's own hints are counted in the summary and not
+// listed: there is nothing in the circuit to change about them. Verbose lists
+// them.
+func (r *Report) String() string { return r.format(false) }
+
+// Verbose is String with the unused outputs of gnark's own hints listed too.
+func (r *Report) Verbose() string { return r.format(true) }
+
+func (r *Report) format(gnarkToo bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "gnarkspect: gnark %s, %s, %d constraints, %d public and %d secret inputs: %d unconstrained; ",
-		orUnknown(r.Gnark), r.Shape, r.NbConstraints, r.NbPublic, r.NbSecret, r.count(CheckUnconstrainedInput))
+	fmt.Fprintf(&b, "gnarkspect: gnark %s, %s, %d constraints, %d public and %d secret inputs: %d unconstrained",
+		orUnknown(r.Gnark), r.Shape, r.NbConstraints, r.NbPublic, r.NbSecret, count(r.Findings, CheckUnconstrainedInput))
+	b.WriteString("; ")
 	switch {
 	case !r.HintsChecked:
-		b.WriteString("hints not checked\n")
+		b.WriteString("hints not checked")
 	case r.NbHintOutputs == 0:
-		b.WriteString("no hints\n")
-	case r.NbHintOutputs == 1:
-		fmt.Fprintf(&b, "1 hint output: %d unused\n", r.count(CheckUnusedHintOutput))
+		b.WriteString("no hints")
 	default:
-		fmt.Fprintf(&b, "%d hint outputs: %d unused\n", r.NbHintOutputs, r.count(CheckUnusedHintOutput))
+		inGnark := 0
+		for _, f := range r.Findings {
+			if f.InGnark() {
+				inGnark++
+			}
+		}
+		outputs := "outputs"
+		if r.NbHintOutputs == 1 {
+			outputs = "output"
+		}
+		fmt.Fprintf(&b, "%d hint %s: %d unused", r.NbHintOutputs, outputs, count(r.Findings, CheckUnusedHintOutput)-inGnark)
+		if inGnark > 0 {
+			fmt.Fprintf(&b, ", %d unused in gnark's own hints", inGnark)
+		}
 	}
+	b.WriteByte('\n')
 	for _, f := range r.Findings {
 		if f.Check != CheckUnusedHintOutput {
 			b.WriteString(f.String())
 			b.WriteByte('\n')
 		}
 	}
-	for _, s := range r.hintSites() {
+	for _, s := range r.hintSites(gnarkToo) {
 		b.WriteString(s.String())
 		b.WriteByte('\n')
 	}
@@ -298,7 +337,7 @@ func orUnknown(s string) string {
 // result can be surfaced either as a report or as a compile error. Like that
 // function, it does not fail on an unused hint output.
 func (r *Report) Err() error {
-	n := r.count(CheckUnconstrainedInput)
+	n := count(r.Findings, CheckUnconstrainedInput)
 	if n == 0 {
 		return nil
 	}
