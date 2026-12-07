@@ -1,8 +1,11 @@
 # gnarkspect
 
+[![test](https://github.com/da1suk8/gnarkspect/actions/workflows/test.yml/badge.svg)](https://github.com/da1suk8/gnarkspect/actions/workflows/test.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/da1suk8/gnarkspect.svg)](https://pkg.go.dev/github.com/da1suk8/gnarkspect)
+
 A static analyzer for [gnark](https://github.com/Consensys-Incorporated/gnark) constraint
-systems. It walks a compiled constraint system and reports **under-constrained**
-wires — places where the circuit accepts values it was meant to reject.
+systems. It walks a compiled constraint system and reports declared inputs that
+appear in no constraint, and hint outputs that nothing reads.
 
 gnark calls `CheckUnconstrainedWires()` after every compile and ships an option
 to bypass it, but from v0.9.0 on the implementation is empty:
@@ -51,23 +54,27 @@ that module for two reasons:
 The steps below were run against a scratch module pinning gnark v0.14.0.
 [`example/`](example) is a module pinning v0.10.0 where they are already done.
 
-**1. Add gnarkspect to the module.** This repository is private, so point the
-module at a local checkout:
+**1. Add gnarkspect to the module.**
 
 ```bash
-GNARKSPECT=$HOME/dev/projects/gnarkspect   # where this repository is checked out
 cd /path/to/their/module                   # the directory that holds their go.mod
 
 go list -m github.com/consensys/gnark      # note the version
-go mod edit -replace github.com/da1suk8/gnarkspect=$GNARKSPECT
 go get github.com/da1suk8/gnarkspect
 go list -m github.com/consensys/gnark      # must print the same version
 ```
 
-This adds a `require` and a `replace` line to their `go.mod`. gnarkspect asks
-for gnark v0.9.0 and Go 1.19, which any module using a supported gnark already
-meets or exceeds, so their gnark stays where it was. The second `go list`
-confirms it, and so does every report (see below).
+This adds a `require` line to their `go.mod`. gnarkspect asks for gnark v0.9.0
+and Go 1.19, which any module using a supported gnark already meets or exceeds,
+so their gnark stays where it was. The second `go list` confirms it, and so
+does every report (see below).
+
+To use a local checkout of gnarkspect instead of a published version, point the
+module at it before the `go get`:
+
+```bash
+go mod edit -replace github.com/da1suk8/gnarkspect=/path/to/gnarkspect
+```
 
 **2. Add one test file** next to the circuit, in the circuit's package, as
 `gnarkspect_test.go`:
@@ -254,8 +261,14 @@ go test ./...                      # against the gnark in go.mod, the oldest sup
 scripts/test-gnark-versions.sh     # the same tests against every supported gnark, plus example/
 ```
 
+CI runs both on every push, with one job for each gnark release.
+
 - [docs/motivation.md](docs/motivation.md) — why this project exists.
 - [docs/gnark-constraint-api.md](docs/gnark-constraint-api.md) — notes on the
   gnark API the implementation is built on.
 - [docs/gnark-versions.md](docs/gnark-versions.md) — what differs between gnark
   releases and how gnarkspect stays compatible with all of them.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
