@@ -150,6 +150,21 @@ func (f Finding) InGnark() bool {
 	return f.Check == CheckUnusedHintOutput && strings.HasPrefix(f.Name, gnarkPackages)
 }
 
+// Key names what a finding is about, apart from where in the system it is:
+// "unconstrained-input:Amount" for an input, and
+// "unused-hint-output:example.org/zk.divMod#1" for output 1 of a hint. Wire
+// ids are left out because they move whenever the circuit changes. It is what
+// Report.Allow takes. A finding the system carries no name for has no key.
+func (f Finding) Key() string {
+	if f.Name == "" {
+		return ""
+	}
+	if f.Check == CheckUnusedHintOutput {
+		return f.Check + ":" + f.Name + "#" + strconv.Itoa(f.Output)
+	}
+	return f.Check + ":" + f.Name
+}
+
 // unnamed is printed in place of a name the system does not carry.
 const unnamed = "<unnamed>"
 
@@ -261,6 +276,9 @@ type Report struct {
 	// hint outputs in the order the circuit called the hints. Check tells the
 	// two apart.
 	Findings []Finding
+	// Allowed holds the findings Allow has set aside, in the same order. They
+	// are counted in the summary line and otherwise left out.
+	Allowed []Finding
 }
 
 // count returns how many of the findings a check produced.
@@ -279,7 +297,8 @@ func count(findings []Finding, check string) int {
 //
 // The unused outputs of gnark's own hints are counted in the summary and not
 // listed: there is nothing in the circuit to change about them. Verbose lists
-// them.
+// them. Findings set aside with Allow are counted as well, and listed by
+// neither.
 func (r *Report) String() string { return r.format(false) }
 
 // Verbose is String with the unused outputs of gnark's own hints listed too.
@@ -289,6 +308,9 @@ func (r *Report) format(gnarkToo bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "gnarkspect: gnark %s, %s, %d constraints, %d public and %d secret inputs: %d unconstrained",
 		orUnknown(r.Gnark), r.Shape, r.NbConstraints, r.NbPublic, r.NbSecret, count(r.Findings, CheckUnconstrainedInput))
+	if n := count(r.Allowed, CheckUnconstrainedInput); n > 0 {
+		fmt.Fprintf(&b, ", %d allowed", n)
+	}
 	b.WriteString("; ")
 	switch {
 	case !r.HintsChecked:
@@ -307,6 +329,9 @@ func (r *Report) format(gnarkToo bool) string {
 			outputs = "output"
 		}
 		fmt.Fprintf(&b, "%d hint %s: %d unused", r.NbHintOutputs, outputs, count(r.Findings, CheckUnusedHintOutput)-inGnark)
+		if n := count(r.Allowed, CheckUnusedHintOutput); n > 0 {
+			fmt.Fprintf(&b, ", %d allowed", n)
+		}
 		if inGnark > 0 {
 			fmt.Fprintf(&b, ", %d unused in gnark's own hints", inGnark)
 		}
@@ -323,6 +348,41 @@ func (r *Report) format(gnarkToo bool) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// Allow sets aside the findings the caller accepts as they are. A key is what
+// Finding.Key returns. The findings that have one of the keys move from
+// Findings to Allowed: Err no longer sees them, and String counts them instead
+// of listing them. The key of a hint output stands for that output in every
+// call of the hint that leaves it unused.
+//
+// Allow returns the keys that matched no finding, in the order given. A list
+// of accepted findings kept next to a circuit should fail on those: an entry
+// that outlives the finding it was written for hides that finding when it
+// comes back.
+func (r *Report) Allow(keys ...string) (unmatched []string) {
+	matched := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		matched[k] = false
+	}
+	var kept []Finding
+	for _, f := range r.Findings {
+		k := f.Key()
+		if _, ok := matched[k]; ok && k != "" {
+			matched[k] = true
+			r.Allowed = append(r.Allowed, f)
+			continue
+		}
+		kept = append(kept, f)
+	}
+	r.Findings = kept
+	for _, k := range keys {
+		if hit, ok := matched[k]; ok && !hit {
+			unmatched = append(unmatched, k)
+			delete(matched, k) // a key given twice is reported once
+		}
+	}
+	return unmatched
 }
 
 func orUnknown(s string) string {

@@ -415,6 +415,89 @@ func TestGnarkOwnHintsAreCountedNotListed(t *testing.T) {
 	}
 }
 
+// TestFindingKey pins the keys Allow takes. They leave the wire out on
+// purpose: a list of accepted findings has to survive an edit that moves it.
+func TestFindingKey(t *testing.T) {
+	cases := []struct {
+		f    gnarkspect.Finding
+		want string
+	}{
+		{gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 3, Name: "Nonce"}, "unconstrained-input:Nonce"},
+		{gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindSecret, Wire: 9, Name: "Proof_Path_2"}, "unconstrained-input:Proof_Path_2"},
+		{gnarkspect.Finding{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 42, Name: "example.org/zk.divMod", Output: 1}, "unused-hint-output:example.org/zk.divMod#1"},
+		{gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Wire: 4}, ""},
+		{gnarkspect.Finding{Check: gnarkspect.CheckUnusedHintOutput, Wire: 4, Output: 2}, ""},
+	}
+	for _, tc := range cases {
+		if got := tc.f.Key(); got != tc.want {
+			t.Errorf("Key(%+v) = %q, want %q", tc.f, got, tc.want)
+		}
+	}
+}
+
+// TestAllow: an accepted finding leaves Findings and Err, stays visible as a
+// count, and a key that matches nothing comes back.
+func TestAllow(t *testing.T) {
+	for _, b := range builders {
+		r := analyze(t, b.compile, &circuits.UnconstrainedPublicInput{})
+		unmatched := r.Allow("unconstrained-input:Nonce", "unconstrained-input:Gone", "unconstrained-input:Gone")
+		if !equal(unmatched, []string{"unconstrained-input:Gone"}) {
+			t.Errorf("%s: unmatched = %v, want the key that names no finding, once", b.name, unmatched)
+		}
+		if len(r.Findings) != 0 || len(r.Allowed) != 1 || r.Allowed[0].Name != "Nonce" {
+			t.Errorf("%s: Findings = %v, Allowed = %v; want none, and Nonce", b.name, r.Findings, r.Allowed)
+		}
+		if err := r.Err(); err != nil {
+			t.Errorf("%s: Err() = %v after the only finding was allowed", b.name, err)
+		}
+		if want := ": 0 unconstrained, 1 allowed; no hints\n"; !strings.HasSuffix(r.String(), want) || strings.Count(r.String(), "\n") != 1 {
+			t.Errorf("%s: report = %q, want one line ending with %q", b.name, r, want)
+		}
+
+		// The key of a hint output covers every call that drops it.
+		loop := analyze(t, b.compile, &circuits.UnusedHintOutputInLoop{})
+		key := loop.Findings[0].Key()
+		if !strings.HasSuffix(key, "circuits.PairHint#1") {
+			t.Fatalf("%s: key = %q, want it to end with circuits.PairHint#1", b.name, key)
+		}
+		if unmatched := loop.Allow(key); len(unmatched) != 0 {
+			t.Errorf("%s: unmatched = %v, want none", b.name, unmatched)
+		}
+		if len(loop.Findings) != 0 || len(loop.Allowed) != 3 {
+			t.Errorf("%s: Findings = %v, Allowed = %v; want none, and the three calls", b.name, loop.Findings, loop.Allowed)
+		}
+		if want := ": 0 unconstrained; 6 hint outputs: 0 unused, 3 allowed\n"; !strings.HasSuffix(loop.String(), want) {
+			t.Errorf("%s: report = %q, want it to end with %q", b.name, loop, want)
+		}
+		// Nothing is left for the same key to match.
+		if unmatched := loop.Allow(key); !equal(unmatched, []string{key}) {
+			t.Errorf("%s: a second Allow returned %v, want the key", b.name, unmatched)
+		}
+	}
+
+	// Only the findings named are set aside, and the others keep their order.
+	r := &gnarkspect.Report{HintsChecked: true, NbHintOutputs: 40, Findings: []gnarkspect.Finding{
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 1, Name: "Nonce"},
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindSecret, Wire: 4}, // no name, so no key
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindSecret, Wire: 5, Name: "Salt"},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 11, Name: "pkg.A", Output: 1},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 12, Name: "pkg.A", Output: 2},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 20, Name: "github.com/consensys/gnark/std/math/emulated.mulHint", Output: 0},
+	}}
+	if unmatched := r.Allow("unconstrained-input:Salt", "unused-hint-output:pkg.A#2", ""); !equal(unmatched, []string{""}) {
+		t.Errorf("unmatched = %v, want the empty key: a finding without a name cannot be allowed", unmatched)
+	}
+	want := strings.Join([]string{
+		`gnarkspect: gnark (unknown version), unknown, 0 constraints, 0 public and 0 secret inputs: 2 unconstrained, 1 allowed; 40 hint outputs: 1 unused, 1 allowed, 1 unused in gnark's own hints`,
+		`unconstrained-input: public input "Nonce" (wire 1) appears in no constraint`,
+		`unconstrained-input: secret input <unnamed> (wire 4) appears in no constraint`,
+		`unused-hint-output: output 1 of hint "pkg.A" is read by no constraint and no other hint (wire 11)`,
+	}, "\n") + "\n"
+	if got := r.String(); got != want {
+		t.Errorf("report:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // opaque is a compiled system behind a type that is not laid out the way gnark
 // lays one out. Its constraints can be walked; its instructions cannot be
 // reached.
