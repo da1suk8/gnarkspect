@@ -1,4 +1,4 @@
-// Package analysis inspects a compiled gnark constraint system for
+// Package gnarkspect inspects a compiled gnark constraint system for
 // under-constrained wires.
 //
 // It runs two checks. The first reports declared inputs that appear in no
@@ -25,7 +25,7 @@
 // constraint at all. They do not decide whether the constraints that do mention
 // a wire pin it to a unique value; that is a different and much harder problem,
 // and is out of scope. See docs/motivation.md.
-package analysis
+package gnarkspect
 
 import (
 	"errors"

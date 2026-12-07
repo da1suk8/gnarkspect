@@ -15,7 +15,7 @@ func (system *System) CheckUnconstrainedWires() error {
 }
 ```
 
-**Status: early.** `analysis.Analyze` runs two checks, on both R1CS (Groth16)
+**Status: early.** `gnarkspect.Analyze` runs two checks, on both R1CS (Groth16)
 and SparseR1CS (PLONK):
 
 - **Unconstrained inputs.** Declared inputs, public or secret, that appear in
@@ -60,7 +60,7 @@ cd /path/to/their/module                   # the directory that holds their go.m
 
 go list -m github.com/consensys/gnark      # note the version
 go mod edit -replace github.com/da1suk8/gnarkspect=$GNARKSPECT
-go get github.com/da1suk8/gnarkspect/analysis
+go get github.com/da1suk8/gnarkspect
 go list -m github.com/consensys/gnark      # must print the same version
 ```
 
@@ -82,7 +82,7 @@ import (
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
-	"github.com/da1suk8/gnarkspect/analysis"
+	"github.com/da1suk8/gnarkspect"
 )
 
 func TestGnarkspect(t *testing.T) {
@@ -91,7 +91,7 @@ func TestGnarkspect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := analysis.Analyze(ccs)
+	report, err := gnarkspect.Analyze(ccs)
 	if err != nil {
 		t.Fatal(err)
 	}

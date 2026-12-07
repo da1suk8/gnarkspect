@@ -1,4 +1,4 @@
-package analysis_test
+package gnarkspect_test
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"github.com/consensys/gnark/backend/plonk"
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/frontend"
-	"github.com/da1suk8/gnarkspect/analysis"
+	"github.com/da1suk8/gnarkspect"
 	"github.com/da1suk8/gnarkspect/internal/circuits"
 )
 
@@ -36,7 +36,7 @@ func TestAnalyzeLoadedSystem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s %T: compile: %v", b.name, circuit, err)
 			}
-			want, err := analysis.Analyze(compiled)
+			want, err := gnarkspect.Analyze(compiled)
 			if err != nil {
 				t.Fatalf("%s %T: Analyze: %v", b.name, circuit, err)
 			}
@@ -46,7 +46,7 @@ func TestAnalyzeLoadedSystem(t *testing.T) {
 				t.Fatalf("%s %T: WriteTo: %v", b.name, circuit, err)
 			}
 			var loaded constraint.ConstraintSystem
-			if b.shape == analysis.ShapeR1CS {
+			if b.shape == gnarkspect.ShapeR1CS {
 				loaded = groth16.NewCS(ecc.BN254)
 			} else {
 				loaded = plonk.NewCS(ecc.BN254)
@@ -55,7 +55,7 @@ func TestAnalyzeLoadedSystem(t *testing.T) {
 				t.Fatalf("%s %T: ReadFrom: %v", b.name, circuit, err)
 			}
 
-			got, err := analysis.Analyze(loaded)
+			got, err := gnarkspect.Analyze(loaded)
 			if err != nil {
 				t.Fatalf("%s %T: Analyze after loading: %v", b.name, circuit, err)
 			}

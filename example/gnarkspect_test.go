@@ -9,7 +9,7 @@ import (
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/consensys/gnark/frontend/cs/scs"
-	"github.com/da1suk8/gnarkspect/analysis"
+	"github.com/da1suk8/gnarkspect"
 )
 
 // pinnedGnark is the gnark release this module's go.mod requires. Adding
@@ -20,7 +20,7 @@ const pinnedGnark = "v0.10.0"
 // what gnarkspect reports. Run it with -v to see the reports.
 //
 // In somebody else's module the loop and the assertions are not needed: compile
-// the circuit the way that project does, call analysis.Analyze, print the
+// the circuit the way that project does, call gnarkspect.Analyze, print the
 // report.
 func TestGnarkspect(t *testing.T) {
 	// The builders are passed straight to frontend.Compile rather than stored
@@ -53,7 +53,7 @@ func TestGnarkspect(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%T (%s): compile: %v", c.circuit, b.name, err)
 			}
-			report, err := analysis.Analyze(ccs)
+			report, err := gnarkspect.Analyze(ccs)
 			if err != nil {
 				t.Fatalf("%T (%s): %v", c.circuit, b.name, err)
 			}
@@ -72,12 +72,12 @@ func TestGnarkspect(t *testing.T) {
 			)
 			for _, f := range report.Findings {
 				switch f.Check {
-				case analysis.CheckUnconstrainedInput:
-					if f.Kind != analysis.KindPublic {
+				case gnarkspect.CheckUnconstrainedInput:
+					if f.Kind != gnarkspect.KindPublic {
 						t.Errorf("%T (%s): %s reported as %s, want public", c.circuit, b.name, f.Name, f.Kind)
 					}
 					inputs = append(inputs, f.Name)
-				case analysis.CheckUnusedHintOutput:
+				case gnarkspect.CheckUnusedHintOutput:
 					if f.Output != 1 {
 						t.Errorf("%T (%s): output %d of the hint reported, want the remainder, output 1", c.circuit, b.name, f.Output)
 					}

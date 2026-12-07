@@ -20,7 +20,7 @@ some projects pin) were not tested. To check one, pass it to the script:
 
 ## What the analysis reads
 
-Everything `analysis` uses, and whether v0.8.x already has it in this form:
+Everything gnarkspect uses, and whether v0.8.x already has it in this form:
 
 | | In v0.8.x |
 |---|---|
@@ -57,7 +57,7 @@ v0.13.0 made the constraint system generic over the field element:
 
 None of the methods in the table mention the element type, and the iterators,
 `R1C`, `SparseR1C`, `Term` and the commitment types stayed non-generic. So
-`analysis.System` is an interface declared in gnarkspect that lists just those
+`gnarkspect.System` is an interface declared in gnarkspect that lists just those
 methods. Every release's constraint system satisfies it, and no build tag or
 per-version package is needed.
 
@@ -98,7 +98,7 @@ both builders. The differences below were read from the v0.8.1 source
 Two ways were considered.
 
 1. **Add one test file to the target module** that compiles the circuit with
-   that module's gnark and passes the constraint system to `analysis.Analyze`.
+   that module's gnark and passes the constraint system to `gnarkspect.Analyze`.
    This is what gnarkspect does. See the README.
 2. **Serialize the constraint system in the target module** and have a
    gnarkspect binary read the file.
@@ -150,7 +150,7 @@ Consequences:
 - Code in this module is compiled as Go 1.19, apart from files that say
   otherwise with a `//go:build` line.
 
-`analysis.GnarkVersion`, printed in every report, says which gnark the binary
+`gnarkspect.GnarkVersion`, printed in every report, says which gnark the binary
 was really built against. `debug.ReadBuildInfo` cannot answer that in a test
 binary (it lists no dependencies there), and `gnark.Version` is wrong on
 several tags (v0.13.0 reports 0.12.0, v0.10.0 reports 0.10.0-alpha), so the

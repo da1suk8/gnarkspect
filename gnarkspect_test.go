@@ -1,4 +1,4 @@
-package analysis_test
+package gnarkspect_test
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/frontend"
-	"github.com/da1suk8/gnarkspect/analysis"
+	"github.com/da1suk8/gnarkspect"
 	"github.com/da1suk8/gnarkspect/internal/circuits"
 )
 
@@ -20,19 +20,19 @@ import (
 var builders = []struct {
 	name    string
 	compile func(frontend.Circuit) (constraint.ConstraintSystem, error)
-	shape   analysis.Shape
+	shape   gnarkspect.Shape
 }{
-	{"R1CS", circuits.CompileR1CS, analysis.ShapeR1CS},
-	{"SparseR1CS", circuits.CompileSparseR1CS, analysis.ShapeSparseR1CS},
+	{"R1CS", circuits.CompileR1CS, gnarkspect.ShapeR1CS},
+	{"SparseR1CS", circuits.CompileSparseR1CS, gnarkspect.ShapeSparseR1CS},
 }
 
-func analyze(t *testing.T, compile func(frontend.Circuit) (constraint.ConstraintSystem, error), c frontend.Circuit) *analysis.Report {
+func analyze(t *testing.T, compile func(frontend.Circuit) (constraint.ConstraintSystem, error), c frontend.Circuit) *gnarkspect.Report {
 	t.Helper()
 	ccs, err := compile(c)
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	r, err := analysis.Analyze(ccs)
+	r, err := gnarkspect.Analyze(ccs)
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
@@ -41,10 +41,10 @@ func analyze(t *testing.T, compile func(frontend.Circuit) (constraint.Constraint
 
 // names returns the names of the unconstrained inputs, so assertions do not
 // depend on wire numbering, which differs between the two shapes.
-func names(r *analysis.Report) []string {
+func names(r *gnarkspect.Report) []string {
 	out := make([]string, 0, len(r.Findings))
 	for _, f := range r.Findings {
-		if f.Check == analysis.CheckUnconstrainedInput {
+		if f.Check == gnarkspect.CheckUnconstrainedInput {
 			out = append(out, f.Name)
 		}
 	}
@@ -53,10 +53,10 @@ func names(r *analysis.Report) []string {
 
 // unusedHints returns the unused hint outputs as "Function#output", with the
 // package path of the function cut off.
-func unusedHints(r *analysis.Report) []string {
+func unusedHints(r *gnarkspect.Report) []string {
 	var out []string
 	for _, f := range r.Findings {
-		if f.Check != analysis.CheckUnusedHintOutput {
+		if f.Check != gnarkspect.CheckUnusedHintOutput {
 			continue
 		}
 		name := f.Name
@@ -137,10 +137,10 @@ func TestAnalyze(t *testing.T) {
 func TestFindingKinds(t *testing.T) {
 	cases := []struct {
 		circuit frontend.Circuit
-		want    analysis.Kind
+		want    gnarkspect.Kind
 	}{
-		{&circuits.UnconstrainedPublicInput{}, analysis.KindPublic},
-		{&circuits.UnconstrainedSecretInput{}, analysis.KindSecret},
+		{&circuits.UnconstrainedPublicInput{}, gnarkspect.KindPublic},
+		{&circuits.UnconstrainedSecretInput{}, gnarkspect.KindSecret},
 	}
 	for _, b := range builders {
 		for _, tc := range cases {
@@ -213,7 +213,7 @@ func TestPublicCountExcludesTheConstantWire(t *testing.T) {
 			if err != nil {
 				t.Fatalf("compile: %v", err)
 			}
-			r, err := analysis.Analyze(ccs)
+			r, err := gnarkspect.Analyze(ccs)
 			if err != nil {
 				t.Fatalf("Analyze: %v", err)
 			}
@@ -242,7 +242,7 @@ func TestFirstPublicInputOfSparseSystemIsChecked(t *testing.T) {
 	if got, want := ccs.VariableToString(0), "A"; got != want {
 		t.Fatalf("wire 0 = %q, want %q; this test no longer covers what it claims", got, want)
 	}
-	r, err := analysis.Analyze(ccs)
+	r, err := gnarkspect.Analyze(ccs)
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
@@ -346,11 +346,11 @@ func TestUnusedHintOutputLines(t *testing.T) {
 // call they stand for.
 func TestHintLinesFoldByCall(t *testing.T) {
 	// unused is output number output of a hint call whose outputs start at wire start.
-	unused := func(name string, start, output int) analysis.Finding {
-		return analysis.Finding{Check: analysis.CheckUnusedHintOutput, Kind: analysis.KindHintOutput, Wire: start + output, Name: name, Output: output}
+	unused := func(name string, start, output int) gnarkspect.Finding {
+		return gnarkspect.Finding{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: start + output, Name: name, Output: output}
 	}
-	r := &analysis.Report{HintsChecked: true, NbHintOutputs: 40, Findings: []analysis.Finding{
-		{Check: analysis.CheckUnconstrainedInput, Kind: analysis.KindPublic, Wire: 1, Name: "Nonce"},
+	r := &gnarkspect.Report{HintsChecked: true, NbHintOutputs: 40, Findings: []gnarkspect.Finding{
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 1, Name: "Nonce"},
 		unused("pkg.A", 10, 1), unused("pkg.A", 10, 2), // a call of A drops outputs 1 and 2
 		unused("pkg.B", 20, 0),                         // a call of B drops output 0
 		unused("pkg.A", 30, 1), unused("pkg.A", 30, 2), // A again, the same two
@@ -402,7 +402,7 @@ func TestHintsNotCheckedIsSaid(t *testing.T) {
 		t.Fatalf("the circuit has no unused hint output to hide: %v", direct.Findings)
 	}
 
-	r, err := analysis.Analyze(opaque{ccs})
+	r, err := gnarkspect.Analyze(opaque{ccs})
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestHintsNotCheckedIsSaid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	r, err = analysis.Analyze(opaque{ccs})
+	r, err = gnarkspect.Analyze(opaque{ccs})
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
@@ -430,14 +430,14 @@ func TestHintsNotCheckedIsSaid(t *testing.T) {
 // TestErrIgnoresHintOutputs: Err stands in for gnark's compile error, which is
 // about inputs. A report holding only hint findings must not turn into one.
 func TestErrIgnoresHintOutputs(t *testing.T) {
-	r := &analysis.Report{HintsChecked: true, NbHintOutputs: 2, Findings: []analysis.Finding{
-		{Check: analysis.CheckUnusedHintOutput, Kind: analysis.KindHintOutput, Wire: 7, Name: "pkg.Hint", Output: 1},
+	r := &gnarkspect.Report{HintsChecked: true, NbHintOutputs: 2, Findings: []gnarkspect.Finding{
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 7, Name: "pkg.Hint", Output: 1},
 	}}
 	if err := r.Err(); err != nil {
 		t.Errorf("Err() = %v, want nil", err)
 	}
 
-	r.Findings = append(r.Findings, analysis.Finding{Check: analysis.CheckUnconstrainedInput, Kind: analysis.KindPublic, Wire: 1, Name: "Nonce"})
+	r.Findings = append(r.Findings, gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 1, Name: "Nonce"})
 	want := "1 unconstrained input(s):\n\tNonce (public, wire 1)"
 	if err := r.Err(); err == nil || err.Error() != want {
 		t.Errorf("Err() = %v, want %q", err, want)
@@ -447,9 +447,9 @@ func TestErrIgnoresHintOutputs(t *testing.T) {
 // TestUnnamedInputIsPrintedTheSameWay: an input the system has no name for must
 // not come out as an empty string in one output and a placeholder in the other.
 func TestUnnamedInputIsPrintedTheSameWay(t *testing.T) {
-	r := &analysis.Report{Findings: []analysis.Finding{
-		{Check: analysis.CheckUnconstrainedInput, Kind: analysis.KindSecret, Wire: 4},
-		{Check: analysis.CheckUnconstrainedInput, Kind: analysis.KindPublic, Wire: 1, Name: "Nonce"},
+	r := &gnarkspect.Report{Findings: []gnarkspect.Finding{
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindSecret, Wire: 4},
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 1, Name: "Nonce"},
 	}}
 
 	want := "2 unconstrained input(s):\n\t<unnamed> (secret, wire 4)\n\tNonce (public, wire 1)"
@@ -475,7 +475,7 @@ func (unknownSystem) GetCommitments() constraint.Commitments { return nil }
 // TestUnknownSystemIsAnError: a system that cannot be walked must not come back
 // as a report. An empty report would read as "nothing unconstrained".
 func TestUnknownSystemIsAnError(t *testing.T) {
-	r, err := analysis.Analyze(unknownSystem{})
+	r, err := gnarkspect.Analyze(unknownSystem{})
 	if err == nil {
 		t.Fatalf("Analyze returned %v and no error", r)
 	}
@@ -489,7 +489,7 @@ func TestUnknownSystemIsAnError(t *testing.T) {
 // GNARKSPECT_WANT_GNARK so that a run meant for one release cannot silently
 // test another.
 func TestGnarkVersion(t *testing.T) {
-	got := analysis.GnarkVersion()
+	got := gnarkspect.GnarkVersion()
 	if !strings.HasPrefix(got, "v") {
 		t.Fatalf("GnarkVersion() = %q, want a module version", got)
 	}

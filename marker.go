@@ -1,4 +1,4 @@
-package analysis
+package gnarkspect
 
 import "github.com/consensys/gnark/constraint"
 
