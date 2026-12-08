@@ -34,7 +34,9 @@
 //
 // The unused outputs of gnark's own hints are counted and not listed, unless
 // -gnark-hints is given. -allow names a file of findings that are accepted as
-// they are; see allow.go.
+// they are, and of circuits to leave out; see allow.go.
+//
+// A report of more than one circuit ends with a line that counts them.
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
 // when a circuit could not be checked or the allow file has an entry that
@@ -123,6 +125,7 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&o.allow, "allow", "", "`file` of findings to accept as they are, written in the lines of a report:\n"+
 		"\"# package\", \"== circuit\", then the finding lines, copied from the output.\n"+
 		"They are counted and no longer listed, and do not change the exit status.\n"+
+		"A line \""+skipWord+": reason\" under a circuit leaves that circuit out.\n"+
 		"An entry that matches nothing is an error.")
 	fs.BoolVar(&o.gnarkHints, "gnark-hints", false, "list the unused outputs of gnark's own hints as well. By default they are\n"+
 		"only counted: nothing in the circuit can be changed about them.")
@@ -170,11 +173,41 @@ type target struct {
 	// the name of the circuit they are about.
 	allowed map[string][]allowedFinding
 
+	// skipped holds the circuits the allow file leaves out of this package,
+	// by name.
+	skipped map[string]skippedCircuit
+
 	testFile   string // the generated test, in the temporary directory
 	shownAs    string // the name the go command sees it under, in the package
 	reportFile string // what the test writes for the command to print
 	staleFile  string // the allow entries that matched nothing, by number
-	statusFile string // clean, findings or error
+	statusFile string // clean, findings or error, and the counts of a tally
+}
+
+// tally counts the circuits of a run, for the line that ends a report of more
+// than one. A circuit that could not be checked is one the report has an
+// "error: " line for, and so is a circuit a package's GnarkspectCircuits
+// failed to give.
+type tally struct {
+	packages int
+	circuits int // named in the report, the skipped ones included
+	inputs   int // with an unconstrained input
+	hints    int // with an unused output of a hint that is not gnark's own
+	errors   int // could not be checked
+	skipped  int
+}
+
+func (n tally) String() string {
+	packages := "packages"
+	if n.packages == 1 {
+		packages = "package"
+	}
+	s := fmt.Sprintf("gnarkspect: %d circuits in %d %s: %d with unconstrained inputs, %d with unused hint outputs, %d could not be checked",
+		n.circuits, n.packages, packages, n.inputs, n.hints, n.errors)
+	if n.skipped > 0 {
+		s += fmt.Sprintf(", %d skipped", n.skipped)
+	}
+	return s
 }
 
 const generatedName = "gnarkspect_generated_test.go"
@@ -255,6 +288,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Sizing:     sizing,
 			Listed:     t.listed,
 			Allowed:    t.sortedAllowed(),
+			Skipped:    t.sortedSkipped(),
 			GnarkHints: o.gnarkHints,
 			ReportFile: t.reportFile,
 			StaleFile:  t.staleFile,
@@ -305,16 +339,29 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + testName + "$"}, importPaths)...)
 
 	code := exitClean
+	total := tally{packages: len(targets)}
 	var notRun []string
 	for _, t := range targets {
 		fmt.Fprintf(stdout, "# %s\n", t.pkg.ImportPath)
-		status, err := os.ReadFile(t.statusFile)
+		written, err := os.ReadFile(t.statusFile)
 		if err != nil {
 			// The test never got to its last line: it did not build, or it died.
 			fmt.Fprintln(stdout, "error: the generated test did not run")
 			notRun = append(notRun, t.pkg.ImportPath)
 			continue
 		}
+		var (
+			status string
+			n      tally
+		)
+		if _, err := fmt.Sscan(string(written), &status, &n.circuits, &n.inputs, &n.hints, &n.errors, &n.skipped); err != nil {
+			return 0, fmt.Errorf("the generated test of %s left the status %q", t.pkg.ImportPath, written)
+		}
+		total.circuits += n.circuits
+		total.inputs += n.inputs
+		total.hints += n.hints
+		total.errors += n.errors
+		total.skipped += n.skipped
 		report, err := os.ReadFile(t.reportFile)
 		if err != nil {
 			return 0, err
@@ -345,7 +392,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
 			}
 		}
-		switch strings.TrimSpace(string(status)) {
+		switch status {
 		case "clean":
 		case "findings":
 			if code == exitClean {
@@ -378,6 +425,11 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			hint = "\n" + circuitsFunc + " has to be declared as " + circuitsDecl + "."
 		}
 		return 0, fmt.Errorf("go test: %v, in %s%s", testErr, strings.Join(notRun, ", "), hint)
+	}
+	// One circuit needs no counting. The line starts like the summary of a
+	// circuit, so a report that is saved as an allow file still reads as one.
+	if total.circuits > 1 {
+		fmt.Fprintln(stdout, total)
 	}
 	// An entry that stands for nothing is an error and not a note: left in
 	// the file, it would hide the finding the day it comes back.
@@ -489,6 +541,27 @@ func (t *target) sortedAllowed() []allowedCircuit {
 	all := make([]allowedCircuit, 0, len(t.allowed))
 	for label, findings := range t.allowed {
 		all = append(all, allowedCircuit{label, findings})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Label < all[j].Label })
+	return all
+}
+
+// skippedCircuit is a "skipped" entry of the allow file as the generated test
+// is given it: the circuit reported under Label is left out. ID is the entry's
+// number, which the test hands back if no circuit has that name, and Reason is
+// what the report repeats.
+type skippedCircuit struct {
+	Label  string
+	ID     int
+	Reason string
+}
+
+// sortedSkipped returns the circuits the allow file leaves out of the package,
+// in the order of their names.
+func (t *target) sortedSkipped() []skippedCircuit {
+	all := make([]skippedCircuit, 0, len(t.skipped))
+	for _, s := range t.skipped {
+		all = append(all, s)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Label < all[j].Label })
 	return all
@@ -658,6 +731,9 @@ type testData struct {
 	// Allowed holds the findings the allow file accepts in the package.
 	Allowed []allowedCircuit
 
+	// Skipped holds the circuits the allow file leaves out of the package.
+	Skipped []skippedCircuit
+
 	// GnarkHints has the report list the unused outputs of gnark's own hints.
 	GnarkHints bool
 
@@ -714,28 +790,66 @@ type gnarkspectCircuit struct {
 	circuit func() frontend.Circuit
 }
 
+// gnarkspectSkipped is a circuit the allow file leaves out: the number of the
+// entry that says so, and the reason it gives.
+type gnarkspectSkipped struct {
+	id     int
+	reason string
+}
+
 func ` + testName + `(t *gnarkspectTesting.T) {
 	var out, stale gnarkspectStrings.Builder
-	failed, found := false, false
+	// What the command adds up for the line that ends its report: the circuits
+	// named, and how many of them have an unconstrained input, have an unused
+	// output of a hint that is not gnark's own, could not be checked, and were
+	// left out.
+	var count struct{ circuits, inputs, hints, errors, skipped int }
 	allowed := map[string][]gnarkspectAllowed{
 {{range .Allowed}}		{{printf "%q" .Label}}: {
 {{range .Findings}}			{ {{.ID}}, gnarkspectLib.Finding{Check: {{printf "%q" .Check}}, Name: {{printf "%q" .Name}}, Output: {{.Output}}} },
 {{end}}		},
 {{end}}	}
+	skipped := map[string]gnarkspectSkipped{
+{{range .Skipped}}		{{printf "%q" .Label}}: { {{.ID}}, {{printf "%q" .Reason}} },
+{{end}}	}
 	checked := map[string]bool{}
 	check := func(label, sizing string, circuit func() frontend.Circuit) {
 		gnarkspectFmt.Fprintf(&out, "== %s\n", label)
 		checked[label] = true
+		count.circuits++
+		// Left out by the allow file, and not compiled. The line is the one
+		// that file has, so that this report can be saved in its place.
+		if s, ok := skipped[label]; ok {
+			if s.reason == "" {
+				gnarkspectFmt.Fprintln(&out, "skipped")
+			} else {
+				gnarkspectFmt.Fprintf(&out, "skipped: %s\n", s.reason)
+			}
+			count.skipped++
+			return
+		}
+		var c frontend.Circuit
+		// unsized adds, for a circuit that did not compile, that it has an
+		// empty slice. A Define that takes its slices to be sized fails on the
+		// zero value, and what gnark says then does not name the slice.
+		unsized := func() {
+			var empty []string
+			gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
+			if len(empty) > 0 {
+				gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. That may be why the compile failed. %s\n", gnarkspectStrings.Join(empty, ", "), sizing)
+			}
+		}
 		defer func() {
 			if r := recover(); r != nil {
 				gnarkspectFmt.Fprintf(&out, "error: %v\n", r)
-				failed = true
+				unsized()
+				count.errors++
 			}
 		}()
-		c := circuit()
+		c = circuit()
 		if c == nil {
 			gnarkspectFmt.Fprintln(&out, "error: the circuit is nil")
-			failed = true
+			count.errors++
 			return
 		}
 		// IgnoreUnconstrainedInputs is for a gnark that checks for unconstrained
@@ -744,8 +858,10 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		// check the option changes nothing.
 		ccs, err := frontend.Compile(gnarkspectECC.{{.Curve}}.ScalarField(), gnarkspectBuilder.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
 		if err != nil {
-			gnarkspectFmt.Fprintf(&out, "error: compile: %v\n", err)
-			failed = true
+			// gnark ends the error of a Define that panicked with a line break.
+			gnarkspectFmt.Fprintf(&out, "error: compile: %s\n", gnarkspectStrings.TrimSpace(err.Error()))
+			unsized()
+			count.errors++
 			return
 		}
 		// Looked at after Compile, which is when gnark has sized the fields
@@ -754,13 +870,13 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
 		if len(empty) > 0 {
 			gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. %s\n", gnarkspectStrings.Join(empty, ", "), sizing)
-			failed = true
+			count.errors++
 			return
 		}
 		report, err := gnarkspectLib.Analyze(ccs)
 		if err != nil {
 			gnarkspectFmt.Fprintf(&out, "error: %v\n", err)
-			failed = true
+			count.errors++
 			return
 		}
 		// The library makes the keys, so the command never has to know how
@@ -781,7 +897,13 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		}
 		gnarkspectFmt.Fprint(&out, report.{{if .GnarkHints}}Verbose{{else}}String{{end}}())
 		if report.Err() != nil {
-			found = true
+			count.inputs++
+		}
+		for _, f := range report.Findings {
+			if f.Check == gnarkspectLib.CheckUnusedHintOutput && !f.InGnark() {
+				count.hints++
+				break
+			}
 		}
 	}
 
@@ -796,9 +918,9 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	// that name, so that no name is reported twice.
 	if listed, err := gnarkspectListed(); err != nil {
 		gnarkspectFmt.Fprintf(&out, "error: %v\n", err)
-		failed = true
+		count.errors++
 		// Nothing was checked, which says nothing about the allow file.
-		circuits, allowed = nil, nil
+		circuits, allowed, skipped = nil, nil, nil
 	} else {
 		given := map[gnarkspectReflect.Type]bool{}
 		labels := make([]string, 0, len(listed))
@@ -818,7 +940,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			// The report is read by the line, and so is the allow file.
 			if label == "" || label != gnarkspectStrings.TrimSpace(label) || gnarkspectStrings.ContainsAny(label, "\r\n") {
 				gnarkspectFmt.Fprintf(&out, "error: ` + circuitsFunc + `: %q cannot be the name of a circuit: a name is one line, with no space at either end\n", label)
-				failed = true
+				count.errors++
 				continue
 			}
 			c := listed[label]
@@ -838,12 +960,17 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			}
 		}
 	}
+	for label, s := range skipped {
+		if !checked[label] {
+			gnarkspectFmt.Fprintln(&stale, "circuit", s.id)
+		}
+	}
 
 	status := "clean"
-	if found {
+	if count.inputs > 0 {
 		status = "findings"
 	}
-	if failed {
+	if count.errors > 0 {
 		status = "error"
 	}
 	if err := gnarkspectOS.WriteFile({{printf "%q" .ReportFile}}, []byte(out.String()), 0o644); err != nil {
@@ -853,7 +980,8 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		t.Fatal(err)
 	}
 	// Written last: its presence tells the command that the report is whole.
-	if err := gnarkspectOS.WriteFile({{printf "%q" .StatusFile}}, []byte(status), 0o644); err != nil {
+	// The counts follow the status on the same line.
+	if err := gnarkspectOS.WriteFile({{printf "%q" .StatusFile}}, []byte(gnarkspectFmt.Sprintln(status, count.circuits, count.inputs, count.hints, count.errors, count.skipped)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

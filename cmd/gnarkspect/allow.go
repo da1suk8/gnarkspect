@@ -20,6 +20,16 @@ import (
 // reason can be written there. Blank lines and lines starting with "//" are
 // skipped, and so are the summary and error lines of a report, so that a whole
 // report can be pasted in.
+//
+// A circuit is left out of the run by a line of another kind under its name:
+//
+//	# example.org/zkapp/bench
+//	== Probe
+//	skipped: sized by the benchmark that runs it
+//
+// The circuit is then not compiled. The report says so with the same line,
+// which is why a report of such a run is still its own allow file. What comes
+// after the word is a reason, and is not read.
 
 // The identifiers of the two checks, as the library prints them. The command
 // does not import the library, which would link a gnark into it.
@@ -28,7 +38,12 @@ const (
 	checkHint  = "unused-hint-output"
 )
 
-// allowEntry is one accepted finding: an input, or one output of a hint.
+// skipWord is the line that leaves a circuit out, alone or followed by ": "
+// and a reason.
+const skipWord = "skipped"
+
+// allowEntry is one accepted finding, which is an input or one output of a
+// hint, or one circuit to leave out.
 type allowEntry struct {
 	line    int
 	pkg     string // import path
@@ -36,6 +51,11 @@ type allowEntry struct {
 	check   string
 	name    string
 	output  int // of a hint
+
+	// skip says the entry is a "skipped" line, and reason is what the line
+	// gives after the word. Such an entry has no check and no name.
+	skip   bool
+	reason string
 
 	// stale says why the entry stands for nothing, once a run has shown that
 	// it does.
@@ -88,6 +108,12 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 			for _, o := range outputs {
 				entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, check: check, name: name, output: o})
 			}
+		case line == skipWord, strings.HasPrefix(line, skipWord+": "):
+			if circuit == "" {
+				return nil, fail(`a "%s" line has to come under a "# package" line and a "== circuit" line`, skipWord)
+			}
+			_, reason, _ := strings.Cut(line, ": ")
+			entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, skip: true, reason: strings.TrimSpace(reason)})
 		default:
 			return nil, fail("not a line of a gnarkspect report: %q", line)
 		}
@@ -135,8 +161,9 @@ func hintOutputs(s string) ([]int, error) {
 //
 // Whether the circuit is there, and has the finding, is for the generated test
 // to say, since a package can name its circuits itself and the names are not
-// known before it runs. A package in which nothing is checked has no test, so
-// its entries are stale here and now.
+// known before it runs. That is also why a circuit to leave out is handed to
+// the test and not taken off the list here. A package in which nothing is
+// checked has no test, so its entries are stale here and now.
 func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target) {
 	inRun := map[string]bool{}
 	for _, p := range listed {
@@ -153,6 +180,13 @@ func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*ta
 		t := byPkg[e.pkg]
 		if t == nil {
 			e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
+			continue
+		}
+		if e.skip {
+			if t.skipped == nil {
+				t.skipped = map[string]skippedCircuit{}
+			}
+			t.skipped[e.circuit] = skippedCircuit{Label: e.circuit, ID: id, Reason: e.reason}
 			continue
 		}
 		if t.allowed == nil {

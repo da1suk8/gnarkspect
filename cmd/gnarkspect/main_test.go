@@ -213,6 +213,9 @@ func TestRenderTest(t *testing.T) {
 				{ID: 7, Check: checkHint, Name: "example.org/zk.pair", Output: 2},
 			}},
 		},
+		Skipped: []skippedCircuit{
+			{Label: "Transfer", ID: 9, Reason: `sized "elsewhere"`},
+		},
 		ReportFile: `/tmp/a "b"/report.txt`,
 		StaleFile:  "/tmp/stale.txt",
 		StatusFile: "/tmp/status.txt",
@@ -233,6 +236,7 @@ func TestRenderTest(t *testing.T) {
 		"allowed := map[string][]gnarkspectAllowed{\n\t\t\"New(\\\"a\\\")\": {\n",
 		`{4, gnarkspectLib.Finding{Check: "unconstrained-input", Name: "odd\"name", Output: 0}},`,
 		`{7, gnarkspectLib.Finding{Check: "unused-hint-output", Name: "example.org/zk.pair", Output: 2}},`,
+		"skipped := map[string]gnarkspectSkipped{\n\t\t\"Transfer\": {9, \"sized \\\"elsewhere\\\"\"},\n",
 		`gnarkspectFmt.Fprint(&out, report.String())`,
 		`gnarkspectOS.WriteFile("/tmp/a \"b\"/report.txt", `,
 		`gnarkspectOS.WriteFile("/tmp/stale.txt", `,
@@ -276,7 +280,8 @@ func TestRenderTest(t *testing.T) {
 }
 
 // TestParseAllow: an allow file is the lines of a report. What a line says
-// past the name is not read, so an entry survives the wire ids moving.
+// past the name is not read, so an entry survives the wire ids moving. A
+// "skipped" line leaves out the circuit it is under.
 func TestParseAllow(t *testing.T) {
 	const file = `// Accepted on 2026-12-07.
 # example.org/zk/circuit
@@ -291,6 +296,11 @@ unused-hint-output: output 1 of hint "example.org/zk/circuit.divMod" is read by 
 # example.org/zk/other
 == Wide
 unused-hint-output: outputs 1, 2, 10 of hint "example.org/zk/other.split" are read by no constraint and no other hint in 8 calls (first at wire 1639)
+== Probe
+skipped: sized by the benchmark: the one that runs it
+== Bare
+skipped
+gnarkspect: 4 circuits in 2 packages: 1 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped
 `
 	got, err := parseAllow("allow.txt", []byte(strings.ReplaceAll(file, "\n", "\r\n")))
 	if err != nil {
@@ -303,6 +313,8 @@ unused-hint-output: outputs 1, 2, 10 of hint "example.org/zk/other.split" are re
 		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 1},
 		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 2},
 		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 10},
+		{line: 15, pkg: "example.org/zk/other", circuit: "Probe", skip: true, reason: "sized by the benchmark: the one that runs it"},
+		{line: 17, pkg: "example.org/zk/other", circuit: "Bare", skip: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries, want %d", len(got), len(want))
@@ -324,6 +336,9 @@ unused-hint-output: outputs 1, 2, 10 of hint "example.org/zk/other.split" are re
 		{"# p\n== C\nunused-hint-output: output one of hint \"p.h\"\n", `allow.txt:3: want "output N of hint"`},
 		{"# p\n== C\nunconstrained-inputs: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
 		{"Amount\n", "allow.txt:1: not a line of a gnarkspect report"},
+		// A package is left out by not naming it on the command line.
+		{"# p\nskipped\n", `allow.txt:2: a "skipped" line has to come under a "# package" line and a "== circuit" line`},
+		{"# p\n== C\nskipped for now\n", "allow.txt:3: not a line of a gnarkspect report"},
 	} {
 		if _, err := parseAllow("allow.txt", []byte(tc.file)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("parseAllow(%q) = %v, want an error with %q", tc.file, err, tc.want)
@@ -498,6 +513,16 @@ unconstrained-input: public input "X" (wire 1) appears in no constraint
 `)
 	malformed := filepath.Join(allowDir, "malformed.txt")
 	write(t, malformed, "# example.org/target/zk\nSession: Nonce\n")
+	skips := filepath.Join(allowDir, "skips.txt")
+	write(t, skips, `# example.org/target/zk
+== Product
+skipped: sized by its caller
+# example.org/target/sum
+== Sum
+skipped
+`)
+	staleSkip := filepath.Join(allowDir, "stale-skip.txt")
+	write(t, staleSkip, "# example.org/target/deep/cube\n== Old\nskipped: it was slow\n")
 
 	wd, err := os.Getwd()
 	if err != nil {
@@ -578,16 +603,20 @@ unconstrained-input: public input "X" (wire 1) appears in no constraint
 				"# example.org/target/zk\n== Product\nerror: Factors: empty []frontend.Variable." + sizeIt + "Declare func GnarkspectCircuits() ",
 				"== Session\ngnarkspect: gnark v0.9.0, R1CS, ",
 				`unconstrained-input: public input "Nonce" (wire 2) appears in no constraint`,
+				// The last line counts the circuits. Sum forgets an input as
+				// well, which nobody can tell before it is sized.
+				"\ngnarkspect: 5 circuits in 4 packages: 1 with unconstrained inputs, 1 with unused hint outputs, 2 could not be checked\n",
 			},
 			// A package without circuits is passed over.
 			notStdouts: []string{"example.org/target/plain"},
 		},
 		{
+			// One circuit needs no counting.
 			name:       "one package, with nothing to report",
 			args:       []string{"./deep/..."},
 			code:       exitClean,
 			stdout:     []string{"# example.org/target/deep/cube\n== Cube\n", "0 unconstrained"},
-			notStdouts: []string{"example.org/target/zk", "error:", "unconstrained-input"},
+			notStdouts: []string{"example.org/target/zk", "error:", "unconstrained-input", " circuits in "},
 		},
 		{
 			name:   "two packages, named",
@@ -720,6 +749,28 @@ unconstrained-input: public input "X" (wire 1) appears in no constraint
 			notStderrs: []string{"no circuit Old"},
 		},
 		{
+			// A circuit that is left out is not compiled, so the two that
+			// cannot be no longer stand in the way of the others.
+			name: "circuits left out",
+			args: []string{"-allow", skips},
+			code: exitFindings,
+			stdout: []string{
+				"# example.org/target/sum\n== Sum\nskipped\n",
+				"# example.org/target/zk\n== Product\nskipped: sized by its caller\n== Session\ngnarkspect: gnark v0.9.0, R1CS, ",
+				"\ngnarkspect: 5 circuits in 4 packages: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked, 2 skipped\n",
+			},
+			notStdouts: []string{"error:"},
+			notStderrs: []string{"skips.txt"},
+		},
+		{
+			// Like an accepted finding, a circuit left out is an entry that
+			// has to stand for something.
+			name:   "a circuit left out that is not there",
+			args:   []string{"-allow", staleSkip, "./deep/..."},
+			code:   exitError,
+			stderr: staleSkip + ":3: example.org/target/deep/cube has no circuit Old; delete the line\n",
+		},
+		{
 			name:   "an allow file that is not a report",
 			args:   []string{"-allow", malformed, "./zk"},
 			code:   exitError,
@@ -754,6 +805,36 @@ unconstrained-input: public input "X" (wire 1) appears in no constraint
 		}
 		if strings.Contains(second.String(), "unused-hint-output:") {
 			t.Errorf("an accepted finding is still listed:\n%s", second.String())
+		}
+		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+			t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
+		}
+	})
+
+	// The same holds for a report that says which circuits were left out, and
+	// ends with the line that counts them: handed back, it leaves the same
+	// circuits out and accepts the findings of the others.
+	t.Run("a report with circuits left out, handed back with -allow", func(t *testing.T) {
+		var first, stderr bytes.Buffer
+		if code := run([]string{"-allow", skips}, &first, &stderr); code != exitFindings {
+			t.Fatalf("exit status %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitFindings, first.String(), stderr.String())
+		}
+		saved := filepath.Join(allowDir, "skipped-report.txt")
+		write(t, saved, first.String())
+
+		var second bytes.Buffer
+		stderr.Reset()
+		if code := run([]string{"-allow", saved}, &second, &stderr); code != exitClean {
+			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
+		}
+		for _, want := range []string{
+			"== Sum\nskipped\n",
+			"== Product\nskipped: sized by its caller\n",
+			"\ngnarkspect: 5 circuits in 4 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked, 2 skipped\n",
+		} {
+			if !strings.Contains(second.String(), want) {
+				t.Errorf("stdout lacks %q:\n%s", want, second.String())
+			}
 		}
 		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
 			t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
@@ -917,6 +998,52 @@ unconstrained-input: public input "Out" (wire 1) appears in no constraint
 				args:   []string{"./outside"},
 				code:   exitError,
 				stderr: "example.org/target/outside: GnarkspectCircuits is declared in package outside_test; it has to be in package outside itself, in a _test.go file\n",
+			},
+		})
+	})
+
+	// A Define that takes its slice to be sized does not get as far as the
+	// check for empty slices: it fails on the zero value, and what gnark says
+	// about that does not name the slice.
+	write(t, filepath.Join(dir, "first", "first.go"), `package first
+
+import "github.com/consensys/gnark/frontend"
+
+type First struct {
+	Out frontend.Variable `+"`gnark:\",public\"`"+`
+	In  []frontend.Variable
+}
+
+func (c *First) Define(api frontend.API) error {
+	api.AssertIsEqual(c.In[0], c.Out)
+	return nil
+}
+`)
+	t.Run("with a circuit that does not compile from its zero value", func(t *testing.T) {
+		const mayBeWhy = "\nerror: In: empty []frontend.Variable. That may be why the compile failed. "
+		runCases(t, []runCase{
+			{
+				name: "found in the package",
+				args: []string{"./first"},
+				code: exitError,
+				stdout: []string{
+					"# example.org/target/first\n== First\nerror: compile: ",
+					"index out of range [0] with length 0",
+					mayBeWhy + "Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.\n",
+				},
+			},
+			{
+				name:   "named with -circuit",
+				args:   []string{"-circuit", "First", "./first"},
+				code:   exitError,
+				stdout: []string{mayBeWhy + "Give -circuit an expression that sizes it.\n"},
+			},
+			{
+				name:       "sized",
+				args:       []string{"-circuit", "&First{In: make([]frontend.Variable, 1)}", "./first"},
+				code:       exitClean,
+				stdout:     []string{"0 unconstrained"},
+				notStdouts: []string{"error:"},
 			},
 		})
 	})

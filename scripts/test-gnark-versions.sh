@@ -65,10 +65,10 @@ cli="$tmp/gnarkspect"
 # check_cli <gnark version> runs the command in the current directory, whose
 # package has to hold the circuits of example/. It is given no arguments, the
 # way it is first tried. Checked are the exit status, the lines that depend on
-# the circuits, and that the command left go.mod and go.sum alone and no file
-# of its own behind. SliceOfInputs has one public and three secret inputs when
-# it is the circuit GnarkspectCircuits returns; compiled from its zero value it
-# would be an error, and the exit status 2.
+# the circuits, the line that counts them, and that the command left go.mod and
+# go.sum alone and no file of its own behind. SliceOfInputs has one public and
+# three secret inputs when it is the circuit GnarkspectCircuits returns;
+# compiled from its zero value it would be an error, and the exit status 2.
 #
 # The report is then handed back with -allow, as the list of findings to
 # accept. That run has to count them, list none and exit with 0.
@@ -86,7 +86,8 @@ check_cli() {
 		! grep -q '^== SliceOfInputs$' <<<"$out" ||
 		! grep -q ', 1 public and 3 secret inputs: 0 unconstrained; no hints$' <<<"$out" ||
 		grep -q '^error: ' <<<"$out" ||
-		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out"; then
+		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out" ||
+		! grep -q '^gnarkspect: 4 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked$' <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
 		return 1
@@ -99,6 +100,7 @@ check_cli() {
 		[ "$before" != "$after" ] ||
 		! grep -q ': 0 unconstrained, 1 allowed; ' <<<"$out" ||
 		! grep -q ' hint outputs: 0 unused, 1 allowed$' <<<"$out" ||
+		! grep -q '^gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked$' <<<"$out" ||
 		grep -q -e '^unconstrained-input: ' -e '^unused-hint-output: ' <<<"$out"; then
 		echo "cmd/gnarkspect -allow: exit status $status (want 0), or its output or the module is not as expected:" >&2
 		echo "$out" >&2

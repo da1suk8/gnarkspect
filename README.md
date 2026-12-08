@@ -92,6 +92,23 @@ as an error instead of a report on the wrong circuit:
 error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.
 ```
 
+A `Define` that reads an element of the slice does not get that far: it fails
+on the empty slice, and gnark's error does not name the slice. The report then
+has a second `error:` line that does:
+
+```
+# example.org/zkapp/batch
+== Batch
+error: compile: parse circuit: runtime error: index out of range [0] with length 0
+frontend.parseCircuit[...].func2
+	compile.go:151
+runtime.goPanicIndex
+	panic.go:115
+batch.(*Batch).Define
+	batch.go:12
+error: Leaves: empty []frontend.Variable. That may be why the compile failed. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.
+```
+
 That function is where a module says, once, how its circuits are made; see
 [Circuits that have to be set up](#circuits-that-have-to-be-set-up). For one
 run, or in a module you would rather not add a file to, name the circuit with
@@ -107,7 +124,7 @@ go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3
 | `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type with a `Define` method, and what `GnarkspectCircuits` returns. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
-| `-allow` | A file of findings to accept as they are. See [Accepting a finding](#accepting-a-finding). |
+| `-allow` | A file of findings to accept as they are, and of circuits to leave out. See [Accepting a finding](#accepting-a-finding) and [Leaving a circuit out](#leaving-a-circuit-out). |
 | `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](#unused-hint-outputs). |
 
 The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
@@ -157,6 +174,7 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 # example.org/zkapp/merkle
 == Merkle
 gnarkspect: gnark v0.14.0, R1CS, 4 constraints, 1 public and 4 secret inputs: 0 unconstrained; no hints
+gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked
 ```
 
 - A key is the name its circuit is reported under, after `==`, and the name an
@@ -208,8 +226,8 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - A finding is recognised by its check, the name in quotes and, for a hint, the
   output numbers. The rest of the line is not read, since wire ids move when
   the circuit changes. A reason can go there, or on a line of its own that
-  starts with `//`. A whole report can be saved as the file: its other lines
-  are skipped.
+  starts with `//`. A whole report can be saved as the file: its summary and
+  error lines are not read.
 - An entry that matches nothing is an error, with exit status 2. Left in the
   file, it would hide its finding the day that comes back:
 
@@ -219,6 +237,36 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 
 - Entries about a package the run does not check are not looked at, so one
   file serves a run on `./...` and a run on one package.
+
+#### Leaving a circuit out
+
+Some circuits are not there to be checked: one that a benchmark sizes and
+runs, say, which then fails every run that starts from its zero value. In the
+same file, a `skipped` line under the name of the circuit leaves it out:
+
+```
+# example.org/zkapp/batch
+== Batch
+skipped: sized by the benchmark that runs it
+```
+
+```bash
+gnarkspect -allow gnarkspect.allow
+```
+
+```
+# example.org/zkapp/batch
+== Batch
+skipped: sized by the benchmark that runs it
+```
+
+- The circuit is not compiled. The report names it and repeats the line, so a
+  report that is saved as the file still leaves it out.
+- What comes after `skipped: ` is a reason and is not read. `skipped` alone is
+  enough.
+- Like an accepted finding, the entry is an error once the package has no
+  circuit of that name.
+- A whole package is left out by naming the others on the command line.
 
 What the command does not do yet:
 
@@ -371,6 +419,17 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - `, 1 allowed` after either count is a finding that was
   [accepted](#accepting-a-finding). It is counted and not listed.
 - A circuit with nothing to report prints the summary line alone.
+- A run of the command on more than one circuit ends with a line that counts
+  them:
+
+  ```
+  gnarkspect: 6 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 1 could not be checked, 1 skipped
+  ```
+
+  A circuit that could not be checked is one with an `error:` line. The
+  outputs of gnark's own hints and accepted findings are not counted here, and
+  `, 1 skipped` is there only when a circuit was
+  [left out](#leaving-a-circuit-out).
 
 An unconstrained public input means the verifier accepts any value for it. An
 unconstrained secret input cannot be forged by a verifier, but the circuit does
