@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,83 @@ func TestNewCircuit(t *testing.T) {
 	for _, in := range []string{"&Transfer{", "a b", ""} {
 		if _, err := newCircuit(in); err == nil {
 			t.Errorf("newCircuit(%q): no error", in)
+		}
+	}
+}
+
+// TestQualifiers: the names an expression uses for packages are the ones in
+// front of a dot that it does not declare itself. Which of them the package
+// declares is not for the syntax to say; TestRun has those.
+func TestQualifiers(t *testing.T) {
+	for _, tc := range []struct {
+		expr string
+		want []string
+	}{
+		{"&Transfer{}", nil},
+		{"NewTransfer(8)", nil},
+		// frontend is imported for every expression.
+		{"&Merkle{Path: make([]frontend.Variable, 3)}", nil},
+		{"New(config.Default())", []string{"config"}},
+		// A type, a function and a constant, each named once, in the order
+		// they are first seen. The name of a field is no package.
+		{"&Batch{Leaves: make([]uints.U8, sizes.Width), Depth: sizes.Depth(cfg.Default().Limits.Max)}", []string{"uints", "sizes", "cfg"}},
+		{"sdk.New[fr.Element](nil)", []string{"sdk", "fr"}},
+		{"(*types.Circuit)(nil)", []string{"types"}},
+		// What a function literal declares is its own: a parameter, a result,
+		// a variable.
+		{"func(c *Sum) frontend.Circuit { c.Terms = nil; return c }(&Sum{})", nil},
+		{"func() (c *Sum, err error) { c = &Sum{}; c.Terms = nil; return }()", nil},
+		{"func() *Sum { var c Sum; c.Terms = make([]frontend.Variable, 2); return &c }()", nil},
+		{"func() *Sum { for i, c := range all { if c.Terms == nil { return &all[i] } }; return nil }()", nil},
+		// A variable is declared after what it is set to, so the first sizes
+		// here is the package and the others are the variable.
+		{"func() *Sum { sizes := sizes.Default(); sizes.Terms = 2; return New(sizes) }()", []string{"sizes"}},
+		// And a name is a package where the literal that declares it is over.
+		{"New(func() int { big := 2; return big }(), big.NewInt(1))", []string{"big"}},
+		// The names every Go file has, and the generated test's own.
+		{"New(error.Error, gnarkspectFmt.Sprint())", nil},
+	} {
+		got, err := qualifiers(tc.expr)
+		if err != nil {
+			t.Errorf("qualifiers(%q): %v", tc.expr, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("qualifiers(%q) = %q, want %q", tc.expr, got, tc.want)
+		}
+	}
+}
+
+func TestNewImportFlag(t *testing.T) {
+	for _, tc := range []struct{ in, name, path string }{
+		{"math/bits", "", "math/bits"},
+		{"example.org/zk/go-sizes", "", "example.org/zk/go-sizes"},
+		{"rand=math/rand", "rand", "math/rand"},
+		{"yaml=gopkg.in/yaml.v3", "yaml", "gopkg.in/yaml.v3"},
+	} {
+		got, err := newImportFlag(tc.in)
+		if err != nil {
+			t.Errorf("newImportFlag(%q): %v", tc.in, err)
+			continue
+		}
+		if got.arg != tc.in || got.name != tc.name || got.path != tc.path {
+			t.Errorf("newImportFlag(%q) = %+v, want name %q and path %q", tc.in, got, tc.name, tc.path)
+		}
+	}
+	for in, want := range map[string]string{
+		"":                   "want an import path, or name=path",
+		"rand=":              "want an import path, or name=path",
+		"-x":                 "want an import path, or name=path",
+		"=math/rand":         `"" is not a name a package can be imported under`,
+		"go-sizes=math/rand": `"go-sizes" is not a name a package can be imported under`,
+		"_=math/rand":        `"_" is not a name a package can be imported under`,
+		"type=math/rand":     `"type" is not a name a package can be imported under`,
+		// The names the generated test has taken.
+		"frontend=example.org/web/frontend": "frontend is gnark's frontend in a -circuit expression",
+		"gnarkspectFmt=fmt":                 "a name that starts with gnarkspect is one of the generated test's own",
+	} {
+		if _, err := newImportFlag(in); err == nil || !strings.Contains(err.Error(), want) || !strings.HasPrefix(err.Error(), "-import "+in+": ") {
+			t.Errorf("newImportFlag(%q): %v, want an error about -import %s with %q", in, err, in, want)
 		}
 	}
 }
@@ -273,6 +351,10 @@ func TestRenderTest(t *testing.T) {
 			{Label: "Transfer", Expr: "&Transfer{}"},
 			{Label: `New("a")`, Expr: `New("a")`},
 		},
+		Imports: []importSpec{
+			{Name: "cfg", Path: "example.org/zk/config"},
+			{Name: "sizes", Path: "example.org/zk/go-sizes"},
+		},
 		Sizing: sizeInFlag,
 		Allowed: []allowedCircuit{
 			{Label: `New("a")`, Findings: []allowedFinding{
@@ -296,8 +378,15 @@ func TestRenderTest(t *testing.T) {
 		// On the gnark releases the tests run against, this option turns off a
 		// check that is empty, so no run of the command would notice it gone.
 		"gnarkspectBuilder.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())",
-		`{"Transfer", "Give -circuit an expression that sizes it.", func() frontend.Circuit { return gnarkspectCircuitOf(&Transfer{}) }},`,
-		`{"New(\"a\")", "Give -circuit an expression that sizes it.", func() frontend.Circuit { return gnarkspectCircuitOf(New("a")) }},`,
+		// An expression is a function of its own, outside the test function,
+		// whose variables it would otherwise see.
+		`{"Transfer", "Give -circuit an expression that sizes it.", gnarkspectExpr0},`,
+		`{"New(\"a\")", "Give -circuit an expression that sizes it.", gnarkspectExpr1},`,
+		"\n}\n\nfunc gnarkspectExpr0() frontend.Circuit { return gnarkspectCircuitOf(&Transfer{}) }\n",
+		"\nfunc gnarkspectExpr1() frontend.Circuit { return gnarkspectCircuitOf(New(\"a\")) }\n",
+		// The packages the expressions name, under the names they use, after
+		// the imports of the test's own.
+		"\tgnarkspectLib \"github.com/da1suk8/gnarkspect\"\n\n\tcfg \"example.org/zk/config\"\n\tsizes \"example.org/zk/go-sizes\"\n)\n",
 		"allowed := map[string][]gnarkspectAllowed{\n\t\t\"New(\\\"a\\\")\": {\n",
 		`{4, gnarkspectLib.Finding{Check: "unconstrained-input", Name: "odd\"name", Output: 0}},`,
 		`{7, gnarkspectLib.Finding{Check: "unused-hint-output", Name: "example.org/zk.pair", Output: 2}},`,
@@ -352,14 +441,19 @@ func TestRenderTest(t *testing.T) {
 		t.Errorf("with -each the generated test still has %q", unwanted)
 	}
 
-	data.Listed, data.Sizing = true, sizeInFunc
+	// Without -circuit no expression names a package, and the test imports
+	// what it needs itself and no more.
+	data.Listed, data.Sizing, data.Imports = true, sizeInFunc, nil
 	if src, err = renderTest(data); err != nil {
 		t.Fatal(err)
+	}
+	if want := "\tgnarkspectLib \"github.com/da1suk8/gnarkspect\"\n)\n"; !strings.Contains(string(src), want) {
+		t.Errorf("the generated test lacks %q", want)
 	}
 	for _, want := range []string{
 		`gnarkspectSort "sort"`,
 		"return GnarkspectCircuits(), nil\n",
-		`{"Transfer", "Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.", func() frontend.Circuit { return gnarkspectCircuitOf(&Transfer{}) }},`,
+		`{"Transfer", "Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.", gnarkspectExpr0},`,
 		`gnarkspectCircuit{label, "GnarkspectCircuits has to size it.", func() frontend.Circuit { return c }}`,
 	} {
 		if !strings.Contains(string(src), want) {
@@ -1354,6 +1448,203 @@ func Found() (*Sum, bool) { return nil, false }
 					// The others do not keep this one from being checked.
 					"== Value(1)\ngnarkspect: gnark v0.9.0, R1CS, ",
 				},
+			},
+		})
+	})
+
+	// An expression that names other packages. It is compiled in a file of
+	// its own, which has to import them, and what a name stands for is taken
+	// from the imports of the package's files: the ones of wide give it a
+	// package whose name is not the end of its path, one under a name of the
+	// file's choosing, one whose name the generated test has a variable of,
+	// one a test file imports and one a file of the external test package
+	// does. rand is two packages, and strings is none.
+	write(t, filepath.Join(dir, "go-sizes", "sizes.go"), `// Package sizes is not named after its directory.
+package sizes
+
+type Config struct{ Terms int }
+
+func Default() Config { return Config{Terms: 3} }
+
+const Max = 4
+`)
+	write(t, filepath.Join(dir, "check", "check.go"), "package check\n\nconst Terms = 2\n")
+	write(t, filepath.Join(dir, "wide", "wide.go"), `package wide
+
+import (
+	"math/rand"
+
+	"example.org/target/check"
+	"example.org/target/go-sizes"
+	"github.com/consensys/gnark/frontend"
+)
+
+// Wide forgets Spare.
+type Wide struct {
+	Out   frontend.Variable `+"`gnark:\",public\"`"+`
+	Spare frontend.Variable
+	In    []frontend.Variable
+}
+
+func New(c sizes.Config) *Wide { return &Wide{In: make([]frontend.Variable, c.Terms)} }
+
+func Random() *Wide { return New(sizes.Config{Terms: check.Terms + rand.Intn(sizes.Max)}) }
+
+func (c *Wide) Define(api frontend.API) error {
+	sum := frontend.Variable(0)
+	for i := range c.In {
+		sum = api.Add(sum, c.In[i])
+	}
+	api.AssertIsEqual(sum, c.Out)
+	return nil
+}
+`)
+	write(t, filepath.Join(dir, "wide", "limits.go"), `package wide
+
+import lim "example.org/target/go-sizes"
+
+var limit = lim.Config{Terms: lim.Max}
+
+func Default() lim.Config { return lim.Default() }
+`)
+	write(t, filepath.Join(dir, "wide", "wide_test.go"), `package wide
+
+import (
+	"crypto/rand"
+	"strconv"
+	"testing"
+)
+
+func TestRandom(t *testing.T) {
+	if _, err := rand.Read(make([]byte, strconv.IntSize/8)); err != nil {
+		t.Fatal(err)
+	}
+}
+`)
+	// The external test package may import a package under a name that the
+	// package itself has another use for.
+	write(t, filepath.Join(dir, "wide", "x_test.go"), `package wide_test
+
+import (
+	"math/bits"
+	limit "strings"
+	"testing"
+
+	"example.org/target/wide"
+)
+
+func TestNew(t *testing.T) {
+	if c := wide.New(wide.Default()); len(c.In) != bits.Len(4) || limit.Repeat("x", len(c.In)) != "xxx" {
+		t.Fatal(len(c.In))
+	}
+}
+`)
+	t.Run("with an expression that names other packages", func(t *testing.T) {
+		const (
+			inputs    = "gnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and %d secret inputs: 1 unconstrained; no hints\n"
+			twoRands  = "&Wide{In: make([]frontend.Variable, 2+0*rand.Intn(2))}"
+			noStrings = `&Wide{In: make([]frontend.Variable, len(strings.Repeat("x", 4)))}`
+		)
+		runCases(t, []runCase{
+			{
+				name: "under the names the files of the package import them under",
+				args: []string{
+					"-circuit", "New(sizes.Config{Terms: 1})",
+					"-circuit", "New(lim.Default())",
+					"-circuit", "&Wide{In: make([]frontend.Variable, check.Terms)}",
+					"-circuit", "&Wide{In: make([]frontend.Variable, strconv.IntSize/8)}",
+					"-circuit", "&Wide{In: make([]frontend.Variable, bits.Len(1<<4))}",
+					// limit is the package's variable here, and not what the
+					// external test package imports under that name.
+					"-circuit", "&Wide{In: make([]frontend.Variable, limit.Terms + 2)}",
+					"./wide",
+				},
+				code: exitFindings,
+				stdout: []string{
+					"== New(sizes.Config{Terms: 1})\n" + fmt.Sprintf(inputs, 2),
+					"== New(lim.Default())\n" + fmt.Sprintf(inputs, 4),
+					"== &Wide{In: make([]frontend.Variable, check.Terms)}\n" + fmt.Sprintf(inputs, 3),
+					"== &Wide{In: make([]frontend.Variable, strconv.IntSize/8)}\n" + fmt.Sprintf(inputs, 1+strconv.IntSize/8),
+					"== &Wide{In: make([]frontend.Variable, bits.Len(1<<4))}\n" + fmt.Sprintf(inputs, 6),
+					"== &Wide{In: make([]frontend.Variable, limit.Terms + 2)}\n" + fmt.Sprintf(inputs, 7),
+				},
+				notStdouts: []string{"error:"},
+			},
+			{
+				name:   "a name two files import different packages under",
+				args:   []string{"-circuit", twoRands, "./wide"},
+				code:   exitError,
+				stderr: `gnarkspect: -circuit "` + twoRands + `": the files of example.org/target/wide import 2 packages as rand: crypto/rand (wide_test.go), math/rand (wide.go); say which one it is with -import rand=path` + "\n",
+			},
+			{
+				name:   "a name no file imports a package under",
+				args:   []string{"-circuit", noStrings, "./wide"},
+				code:   exitError,
+				stderr: `: no file of example.org/target/wide imports a package as strings, and the package declares no strings; say which package it is with -import strings=path` + "\n",
+			},
+			{
+				// With a name, and with the name the package has.
+				name:       "both, settled with -import",
+				args:       []string{"-import", "rand=math/rand", "-import", "strings", "-circuit", twoRands, "-circuit", noStrings, "./wide"},
+				code:       exitFindings,
+				stdout:     []string{"== " + twoRands + "\n" + fmt.Sprintf(inputs, 3), "== " + noStrings + "\n" + fmt.Sprintf(inputs, 5)},
+				notStdouts: []string{"error:"},
+			},
+			{
+				// The import is there, and what the compiler says is about the
+				// package the expression names.
+				name:   "a name the package named does not have",
+				args:   []string{"-circuit", "New(sizes.Missing())", "./wide"},
+				code:   exitError,
+				stdout: []string{"# example.org/target/wide\nerror: the generated test did not run\n"},
+				stderr: "undefined: sizes.Missing",
+			},
+			{
+				// gnarkspect adds itself to the copy of go.mod and nothing else:
+				// a package the module does not have is not fetched for it.
+				name:   "a package that is not in the module",
+				args:   []string{"-import", "example.org/elsewhere/sizes", "-circuit", "New(sizes.Default())", "./wide"},
+				code:   exitError,
+				stderr: "gnarkspect: -import example.org/elsewhere/sizes: the module cannot import that package as it is: no required module provides package example.org/elsewhere/sizes",
+			},
+			{
+				// An expression copied from another package has the name of this
+				// one in it, here the way the external test package imports it.
+				name:   "the package itself, named the way a file outside it does",
+				args:   []string{"-circuit", "wide.New(wide.Default())", "./wide"},
+				code:   exitError,
+				stderr: `gnarkspect: -circuit "wide.New(wide.Default())": the expression is compiled inside package wide, where the names of the package are written without "wide."` + "\n",
+			},
+			{
+				name:   "the package itself, which nothing imports",
+				args:   []string{"-circuit", "zk.NewProduct(3)", "./zk"},
+				code:   exitError,
+				stderr: `the expression is compiled inside package zk, where the names of the package are written without "zk."`,
+			},
+			{
+				name:   "an -import for a name the package declares",
+				args:   []string{"-import", "limit=strings", "-circuit", "New(limit)", "./wide"},
+				code:   exitError,
+				stderr: "gnarkspect: -import limit=strings: package wide declares limit itself; give the import another name, as in -import other=strings\n",
+			},
+			{
+				name:   "two -import for one name",
+				args:   []string{"-import", "rand=math/rand", "-import", "rand=crypto/rand", "-circuit", twoRands, "./wide"},
+				code:   exitError,
+				stderr: "gnarkspect: -import rand=crypto/rand: -import rand=math/rand gives rand to another package\n",
+			},
+			{
+				// Like a line of the allow file that matches nothing.
+				name:   "an -import no expression uses",
+				args:   []string{"-import", "strings", "-circuit", "Random()", "./wide"},
+				code:   exitError,
+				stderr: "gnarkspect: -import strings: no -circuit expression names a package strings\n",
+			},
+			{
+				name:   "an -import without an expression",
+				args:   []string{"-import", "strings", "./wide"},
+				code:   exitError,
+				stderr: "gnarkspect: -import strings says what a name stands for in a -circuit expression, and there is no -circuit\n",
 			},
 		})
 	})

@@ -8,7 +8,10 @@
 // The packages default to ./..., every package below the current directory.
 // In each, every type that has a Define(frontend.API) error method is compiled
 // from its zero value and checked; a package without such a type is passed
-// over. -circuit names the circuits of one package instead.
+// over. -circuit names the circuits of one package instead, each by its type
+// or by a Go expression. The expression may name other packages the way the
+// files of the package do; -import says what a name stands for when they do
+// not. See expressionImports.
 //
 // A circuit whose zero value is not the circuit that is run, because it has to
 // be sized or set up first, is given by the package itself. It declares, in a
@@ -61,6 +64,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io"
 	"os"
 	"os/exec"
@@ -99,6 +103,7 @@ func main() {
 
 type options struct {
 	circuits []string
+	imports  []importFlag // what a name stands for in the -circuit expressions
 	builder  string
 	curve    string
 	lib      string
@@ -129,12 +134,24 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.Func("circuit", "circuit to check: a type name (`Transfer`) or a Go expression giving a\n"+
 		"circuit, written as it would be inside the package (\"NewTransfer(8)\"). It may\n"+
 		"give a pointer to the circuit or the circuit itself, alone or with an error.\n"+
+		"It may name another package by the name a file of the package imports it\n"+
+		"under (\"NewTransfer(config.Default())\").\n"+
 		"May be repeated. Needs exactly one package, whose "+circuitsFunc+" is\n"+
 		"then not called.\n"+
 		"Default: every type with a Define(frontend.API) error method, and what\n"+
 		circuitsFunc+" returns.",
 		func(s string) error {
 			o.circuits = append(o.circuits, s)
+			return nil
+		})
+	var imports []string
+	fs.Func("import", "package a -circuit expression names, as `[name=]path`: the name stands for\n"+
+		"the package at that import path, and is the package's own when none is\n"+
+		"given. For a name that no file of the package imports a package under, or\n"+
+		"that its files import more than one under. The package has to be one the\n"+
+		"module can import as it is. May be repeated.",
+		func(s string) error {
+			imports = append(imports, s)
 			return nil
 		})
 	fs.StringVar(&o.builder, "builder", "r1cs", "constraint system to compile to: r1cs (Groth16) or scs (PLONK)")
@@ -165,6 +182,16 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	if o.builder != "r1cs" && o.builder != "scs" {
 		return nil, fmt.Errorf("-builder must be r1cs or scs, not %q", o.builder)
 	}
+	for _, s := range imports {
+		f, err := newImportFlag(s)
+		if err != nil {
+			return nil, err
+		}
+		o.imports = append(o.imports, f)
+	}
+	if len(o.imports) > 0 && len(o.circuits) == 0 {
+		return nil, fmt.Errorf("-import %s says what a name stands for in a -circuit expression, and there is no -circuit", o.imports[0].arg)
+	}
 	return o, nil
 }
 
@@ -192,6 +219,10 @@ type target struct {
 	// listed says that the circuits the package's GnarkspectCircuits returns
 	// are checked as well. Their names are not known before the test runs.
 	listed bool
+
+	// imports holds the packages the -circuit expressions name, for the
+	// generated test to import under the names the expressions use.
+	imports []importSpec
 
 	// allowed holds the findings the allow file accepts in this package, by
 	// the name of the circuit they are about.
@@ -272,6 +303,12 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if len(o.circuits) > 0 {
+		// The circuits are those of one package, as chooseTargets has seen to.
+		if targets[0].imports, err = expressionImports(g, targets[0], o.imports); err != nil {
+			return 0, err
+		}
+	}
 	assignAllowed(allowed, pkgs, targets)
 
 	tmp, err := os.MkdirTemp("", "gnarkspect-")
@@ -320,6 +357,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Curve:      curve,
 			Builder:    o.builder,
 			Circuits:   t.circuits,
+			Imports:    t.imports,
 			Sizing:     sizing,
 			Listed:     t.listed,
 			Allowed:    t.sortedAllowed(),
@@ -623,6 +661,326 @@ func newCircuit(s string) (circuit, error) {
 	return circuit{Label: s, Expr: s}, nil
 }
 
+// importSpec is an import the generated test has for the sake of a -circuit
+// expression: the name the expression uses, and the package it stands for.
+type importSpec struct {
+	Name string
+	Path string
+}
+
+// importFlag is one -import: name stands for the package at path in the
+// -circuit expressions. A flag that gives no name has none until the go
+// command has been asked for the package's own.
+type importFlag struct {
+	arg  string // as it was given
+	name string
+	path string
+}
+
+func newImportFlag(s string) (importFlag, error) {
+	f := importFlag{arg: s, path: s}
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		f.name, f.path = s[:i], s[i+1:]
+		if err := importName(f.name); err != nil {
+			return f, fmt.Errorf("-import %s: %v", s, err)
+		}
+	}
+	// What the path names is for the go command to say. One that starts with
+	// a hyphen it would read as a flag of its own.
+	if f.path == "" || strings.HasPrefix(f.path, "-") {
+		return f, fmt.Errorf("-import %s: want an import path, or name=path", s)
+	}
+	return f, nil
+}
+
+// importName says why a -circuit expression cannot be given name for a
+// package, if it cannot: the generated test has to import the package under
+// that name, next to the imports of its own.
+func importName(name string) error {
+	switch {
+	case !identifier.MatchString(name) || name == "_" || token.IsKeyword(name):
+		return fmt.Errorf("%q is not a name a package can be imported under", name)
+	case name == "frontend":
+		return errors.New("frontend is gnark's frontend in a -circuit expression, and stays that")
+	case strings.HasPrefix(name, "gnarkspect"):
+		return errors.New("a name that starts with gnarkspect is one of the generated test's own")
+	}
+	return nil
+}
+
+// qualifiers returns the names an expression uses for packages: the x of every
+// x.Name whose x the expression does not declare itself, as a parameter or a
+// variable of a function literal. Whether such an x is a package after all, or
+// a variable of the package the expression is compiled in, the syntax does not
+// say; see expressionImports. Left out are frontend, which the generated test
+// imports for every expression, the names of that test's own, and the few
+// names every Go file has, error among them.
+func qualifiers(expr string) ([]string, error) {
+	// The parser works out what a name refers to for a file, not for an
+	// expression, so the expression is given a file. That work is deprecated
+	// for what it cannot know, the fields and the methods of a type. Which
+	// names a function literal declares it does know, and that is all that is
+	// asked of it here: such a name is the only one left with an Obj.
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n\nvar _ = "+expr, 0)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	seen := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		x, ok := sel.X.(*ast.Ident)
+		if !ok || x.Obj != nil || seen[x.Name] {
+			return true
+		}
+		seen[x.Name] = true
+		if x.Name == "_" || x.Name == "frontend" || strings.HasPrefix(x.Name, "gnarkspect") || types.Universe.Lookup(x.Name) != nil {
+			return true
+		}
+		names = append(names, x.Name)
+		return true
+	})
+	return names, nil
+}
+
+// sourceNames is what the files of a package say about the names a -circuit
+// expression can use.
+type sourceNames struct {
+	// declared holds the names the package declares at its top level, in its
+	// own files and in the test files that are compiled with them.
+	declared map[string]bool
+
+	// imports holds every import of every file that gives the package a name
+	// to be used by. The files of the external test package are among them.
+	imports []fileImport
+}
+
+// fileImport is one import of one file. The name is empty when the file gives
+// none, and the package is then known by its own.
+type fileImport struct {
+	name, path, file string
+}
+
+func readNames(p *listedPackage) (*sourceNames, error) {
+	names := &sourceNames{declared: map[string]bool{}}
+	fset := token.NewFileSet()
+	read := func(files []string, mode parser.Mode) error {
+		for _, name := range files {
+			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, mode)
+			if err != nil {
+				return err
+			}
+			for _, spec := range f.Imports {
+				path, err := strconv.Unquote(spec.Path.Value)
+				// "C" is no package, and a test file cannot import it.
+				if err != nil || path == "C" {
+					continue
+				}
+				imp := fileImport{path: path, file: name}
+				if spec.Name != nil {
+					// A blank import gives the package no name, and a dot
+					// import gives the file the package's names instead.
+					if spec.Name.Name == "_" || spec.Name.Name == "." {
+						continue
+					}
+					imp.name = spec.Name.Name
+				}
+				names.imports = append(names.imports, imp)
+			}
+			for _, decl := range f.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Recv == nil {
+						names.declared[d.Name.Name] = true
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						switch s := spec.(type) {
+						case *ast.TypeSpec:
+							names.declared[s.Name.Name] = true
+						case *ast.ValueSpec:
+							for _, id := range s.Names {
+								names.declared[id.Name] = true
+							}
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+	for _, files := range [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles} {
+		if err := read(files, parser.SkipObjectResolution); err != nil {
+			return nil, err
+		}
+	}
+	// The external test package is another package: what it declares is out
+	// of an expression's reach, and only its imports are read.
+	if err := read(p.XTestGoFiles, parser.ImportsOnly); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+// expressionImports works out which packages the -circuit expressions of t
+// name, and returns the imports that give the generated test those names.
+//
+// An expression is compiled inside the package, in a file of its own, and a
+// file sees no import but its own. So that an expression can still be written
+// the way the code next to it is, a name it uses for a package is looked up
+// in the imports of the package's files, the test files included: one that
+// they import a single package under stands for that package. A name they do
+// not settle, because none imports a package under it or because two import
+// different ones, is an error that says so, and -import settles it. Two
+// packages under one name are an error and not a choice by rank, a file of
+// the package before a test file, say: a circuit that imports gnark's
+// std/hash/mimc is often tested against gnark-crypto's mimc, either may be
+// meant, and a silent choice would show up as a compile error about the
+// wrong package. A name the package declares itself is that, whatever a file
+// of the external test package imports under it.
+//
+// Only what an expression uses is imported, since an import nothing uses
+// does not compile; an -import no expression uses is an error for the same
+// reason a line of the allow file that matches nothing is.
+//
+// The packages come from the module's own files, or are checked against the
+// module as it is: gnarkspect is the one thing added to the copy of go.mod,
+// and with -mod=mod the go command would otherwise go and get a module for a
+// path it does not know, and move the versions of others to suit it.
+func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, error) {
+	p := t.pkg
+	// The names to look up, each with the expression it was first seen in.
+	var used []string
+	usedIn := map[string]string{}
+	for _, c := range t.circuits {
+		names, err := qualifiers(c.Expr)
+		if err != nil {
+			return nil, fmt.Errorf("-circuit %q: %v", c.Label, err)
+		}
+		for _, name := range names {
+			if _, ok := usedIn[name]; !ok {
+				used = append(used, name)
+				usedIn[name] = c.Label
+			}
+		}
+	}
+	if len(used) == 0 && len(flags) == 0 {
+		return nil, nil
+	}
+
+	src, err := readNames(p)
+	if err != nil {
+		return nil, err
+	}
+	var need []string
+	for _, name := range used {
+		if !src.declared[name] {
+			need = append(need, name)
+		}
+	}
+
+	// A file that imports a package without giving it a name knows it by the
+	// name the package has, which is not always the end of its path. The go
+	// command knows the names, and whether the module has a package at all.
+	var paths []string
+	for _, f := range flags {
+		paths = append(paths, f.path)
+	}
+	if len(need) > 0 {
+		for _, imp := range src.imports {
+			if imp.name == "" {
+				paths = append(paths, imp.path)
+			}
+		}
+	}
+	listed, err := g.packageNames(paths)
+	if err != nil {
+		return nil, err
+	}
+
+	given := map[string]importFlag{}
+	for _, f := range flags {
+		pkg := listed[f.path]
+		if pkg.name == "" {
+			reason := pkg.err
+			if reason == "" {
+				reason = "the go command finds no package at that import path"
+			}
+			return nil, fmt.Errorf("-import %s: the module cannot import that package as it is: %s", f.arg, reason)
+		}
+		if f.name == "" {
+			f.name = pkg.name
+			if err := importName(f.name); err != nil {
+				return nil, fmt.Errorf("-import %s: the package is named %s, and %v; give it another name, as in -import other=%s", f.arg, f.name, err, f.path)
+			}
+		}
+		switch prev, twice := given[f.name]; {
+		case f.path == p.ImportPath:
+			return nil, fmt.Errorf("-import %s: that is the package the expression is compiled in, where its names are written as they are", f.arg)
+		case src.declared[f.name]:
+			return nil, fmt.Errorf("-import %s: package %s declares %s itself; give the import another name, as in -import other=%s", f.arg, p.Name, f.name, f.path)
+		case twice && prev.path != f.path:
+			return nil, fmt.Errorf("-import %s: -import %s gives %s to another package", f.arg, prev.arg, f.name)
+		}
+		given[f.name] = f
+	}
+
+	var specs []importSpec
+	settled := map[string]bool{}
+	for _, name := range need {
+		where := fmt.Sprintf("-circuit %q", usedIn[name])
+		if f, ok := given[name]; ok {
+			specs = append(specs, importSpec{name, f.path})
+			settled[name] = true
+			continue
+		}
+		// The packages the files import under the name, each with the first
+		// file that does.
+		var found []string
+		file := map[string]string{}
+		for _, imp := range src.imports {
+			as := imp.name
+			if as == "" {
+				as = listed[imp.path].name
+			}
+			if as != name {
+				continue
+			}
+			if _, ok := file[imp.path]; !ok {
+				found = append(found, imp.path)
+				file[imp.path] = imp.file
+			}
+		}
+		switch {
+		case len(found) == 0 && name == p.Name, len(found) == 1 && found[0] == p.ImportPath:
+			return nil, fmt.Errorf("%s: the expression is compiled inside package %s, where the names of the package are written without %q", where, p.Name, name+".")
+		case len(found) == 0:
+			return nil, fmt.Errorf("%s: no file of %s imports a package as %s, and the package declares no %s; say which package it is with -import %s=path", where, p.ImportPath, name, name, name)
+		case len(found) > 1:
+			sort.Strings(found)
+			for i, path := range found {
+				found[i] = fmt.Sprintf("%s (%s)", path, file[path])
+			}
+			return nil, fmt.Errorf("%s: the files of %s import %d packages as %s: %s; say which one it is with -import %s=path", where, p.ImportPath, len(found), name, strings.Join(found, ", "), name)
+		}
+		specs = append(specs, importSpec{name, found[0]})
+	}
+	for _, f := range flags {
+		if f.name == "" {
+			f.name = listed[f.path].name
+		}
+		if !settled[f.name] {
+			return nil, fmt.Errorf("-import %s: no -circuit expression names a package %s", f.arg, f.name)
+		}
+	}
+	// In the order of the names, so that the same run generates the same test.
+	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
+	return specs, nil
+}
+
 // discover returns the names of the types in the package that have a method
 //
 //	Define(api frontend.API) error
@@ -800,6 +1158,10 @@ type testData struct {
 	Builder  string
 	Circuits []circuit
 
+	// Imports holds the packages the expressions of Circuits name, under the
+	// names they use for them.
+	Imports []importSpec
+
 	// Sizing is what the report says to do about an empty slice in one of
 	// Circuits.
 	Sizing string
@@ -830,6 +1192,14 @@ type testData struct {
 // declares can collide with one of the package's own. Its functions, its types
 // and its imports have names no package would use. frontend is the exception
 // and keeps its name, so that a -circuit expression can say frontend.Variable.
+// The other packages an expression names are imported under the names it
+// uses for them, which are names the package's own files import them under,
+// or names given with -import; see expressionImports.
+//
+// Each expression is the body of a function of its own, at the top level of
+// the file. Inside the test function its variables would be in scope, and an
+// expression that says check.Size would find the test's check and not the
+// package it means.
 //
 // The builder is passed straight to frontend.Compile because from gnark v0.13
 // on it is a generic function, and that is the one place its type argument is
@@ -860,7 +1230,9 @@ import (
 	"github.com/consensys/gnark/frontend"
 	gnarkspectBuilder "github.com/consensys/gnark/frontend/cs/{{.Builder}}"
 	gnarkspectLib "` + libModule + `"
-)
+{{if .Imports}}
+{{range .Imports}}	{{.Name}} {{printf "%q" .Path}}
+{{end}}{{end}})
 
 // gnarkspectAllowed is a finding the allow file accepts, with the number of the
 // entry it comes from.
@@ -1009,7 +1381,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	}
 
 	circuits := []gnarkspectCircuit{
-{{range .Circuits}}		{ {{printf "%q" .Label}}, {{printf "%q" $.Sizing}}, func() frontend.Circuit { return gnarkspectCircuitOf({{.Expr}}) } },
+{{range $i, $c := .Circuits}}		{ {{printf "%q" $c.Label}}, {{printf "%q" $.Sizing}}, gnarkspectExpr{{$i}} },
 {{end}}	}
 {{if .Listed}}
 	// The package gives circuits itself, and each is checked under the name it
@@ -1075,7 +1447,9 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		t.Fatal(err)
 	}
 }
-
+{{range $i, $c := .Circuits}}
+func gnarkspectExpr{{$i}}() frontend.Circuit { return gnarkspectCircuitOf({{$c.Expr}}) }
+{{end}}
 // gnarkspectReportOf turns a report into what the command is handed: the
 // lines the library prints for it, its numbers, and its findings, the accepted
 // ones among them.
@@ -1659,6 +2033,7 @@ type listedPackage struct {
 	ImportPath   string
 	Name         string
 	GoFiles      []string
+	CgoFiles     []string // the ones that import "C"
 	TestGoFiles  []string // of the package itself
 	XTestGoFiles []string // of its external test package
 	Module       *struct {
@@ -1694,4 +2069,40 @@ func (g *goTool) listPackages(patterns []string) ([]*listedPackage, error) {
 		return nil, fmt.Errorf("%s matches no packages\n%s", named, out.stderr)
 	}
 	return pkgs, nil
+}
+
+// namedPackage is what the go command says about an import path: the name of
+// the package there, or why the module cannot import it as it is.
+type namedPackage struct {
+	name, err string
+}
+
+// packageNames asks the go command about the packages at the import paths,
+// in the module as it is: its go.mod is the one read, and nothing is added
+// to it. A path the go command says nothing about is not in the result.
+func (g *goTool) packageNames(paths []string) (map[string]namedPackage, error) {
+	named := map[string]namedPackage{}
+	if len(paths) == 0 {
+		return named, nil
+	}
+	// -find leaves out what the packages import in their turn, and -e has a
+	// package that cannot be loaded listed with its error, which is quoted
+	// here because it can be of several lines.
+	const format = "{{.ImportPath}}\t{{.Name}}\t{{with .Error}}{{printf \"%q\" .Err}}{{end}}"
+	out, err := g.run(nil, append([]string{"list", "-e", "-find", "-f", format}, paths...)...)
+	if err != nil {
+		return nil, fmt.Errorf("go list %s: %v\n%s", strings.Join(paths, " "), err, out.all())
+	}
+	for _, line := range strings.Split(out.stdout, "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		p := namedPackage{name: fields[1]}
+		if reason, err := strconv.Unquote(fields[2]); err == nil {
+			p.name, p.err = "", reason
+		}
+		named[fields[0]] = p
+	}
+	return named, nil
 }

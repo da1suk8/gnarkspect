@@ -138,9 +138,20 @@ either alone or with an error, so a function the package already has for
 setting a circuit up can be called as it is. An error that is not nil is
 reported as the reason the circuit could not be checked.
 
+The expression can name other packages the way the package's own files do, as
+in `-circuit 'NewMerkle(config.Default())'`: a name that one of those files, a
+test file included, imports a package under stands for that package. A name
+they do not settle is an error that says why: no file imports a package under
+it, or two files import different ones. `-import` then says which package is
+meant, with `-import rand=math/rand`, or with `-import math/bits` for the name
+the package has itself. It has to be a package the module can already import,
+the standard library included: gnarkspect adds nothing but itself to the copy
+of `go.mod`.
+
 | Flag | |
 |---|---|
 | `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type with a `Define` method, and what `GnarkspectCircuits` returns. |
+| `-import` | `[name=]path`: the package a name stands for in a `-circuit` expression, for a name the files of the package do not settle. Without `name=` it is the name the package has. May be repeated. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 | `-allow` | A file of findings to accept as they are, and of circuits to leave out. See [Accepting a finding](#accepting-a-finding) and [Leaving a circuit out](#leaving-a-circuit-out). |
