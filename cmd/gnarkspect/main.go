@@ -64,6 +64,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 )
@@ -79,6 +80,12 @@ const (
 	exitClean    = 0
 	exitFindings = 1
 	exitError    = 2
+
+	// minGnark is the gnark that gnarkspect's own go.mod asks for. A module on
+	// an older one would be moved to it by adding gnarkspect, and the report
+	// would be about a circuit compiled by a gnark the module does not use.
+	minGnark   = "v0.9.0"
+	movesGnark = "this module uses gnark %s, and adding gnarkspect would move it to %s; gnarkspect supports gnark " + minGnark + " and later"
 )
 
 func main() {
@@ -114,7 +121,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		fs.PrintDefaults()
 	}
 	fs.Func("circuit", "circuit to check: a type name (`Transfer`) or a Go expression giving a\n"+
-		"frontend.Circuit, written as it would be inside the package (\"NewTransfer(8)\").\n"+
+		"circuit, written as it would be inside the package (\"NewTransfer(8)\"). It may\n"+
+		"give a pointer to the circuit or the circuit itself, alone or with an error.\n"+
 		"May be repeated. Needs exactly one package, whose "+circuitsFunc+" is\n"+
 		"then not called.\n"+
 		"Default: every type with a Define(frontend.API) error method, and what\n"+
@@ -265,6 +273,12 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("this module does not use gnark\n%v", err)
 	}
+	// Said here, before the go command is asked to load the packages with
+	// gnarkspect added: a module on an older gnark may import a package that
+	// minGnark no longer has, and the go command would stop at that.
+	if olderGnark(gnarkBefore) {
+		return 0, fmt.Errorf(movesGnark, gnarkBefore, minGnark)
+	}
 	modfile, err := prepareModfile(g, tmp, targets[0].pkg.Module.GoMod, o.lib)
 	if err != nil {
 		return 0, err
@@ -337,7 +351,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		return 0, err
 	}
 	if gnarkAfter != gnarkBefore {
-		return 0, fmt.Errorf("this module uses gnark %s, and adding gnarkspect would move it to %s; gnarkspect supports gnark v0.9.0 and later", gnarkBefore, gnarkAfter)
+		return 0, fmt.Errorf(movesGnark, gnarkBefore, gnarkAfter)
 	}
 
 	// One go test for all the packages: it builds them together and runs them
@@ -602,7 +616,8 @@ func newCircuit(s string) (circuit, error) {
 //	Define(api frontend.API) error
 //
 // which is what makes a type a frontend.Circuit. The match is on the syntax:
-// one parameter whose type is written pkg.API, one result written error.
+// one parameter whose type is written pkg.API, or with a name the package
+// declares for that (see apiAliases), and one result written error.
 // Generic types are left out, since there is no telling what to instantiate
 // them with. The types are looked for in the package's non-test files.
 //
@@ -612,18 +627,25 @@ func newCircuit(s string) (circuit, error) {
 // package, and calls it.
 func discover(p *listedPackage) (names []string, listed bool, err error) {
 	fset := token.NewFileSet()
-	seen := map[string]bool{}
+	var files []*ast.File
 	for _, name := range p.GoFiles {
 		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, false, err
 		}
+		files = append(files, f)
+	}
+	// The name may be declared in another file than the Define written with
+	// it, so the files are all read first.
+	api := apiAliases(files)
+	seen := map[string]bool{}
+	for _, f := range files {
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv == nil || len(fn.Recv.List) != 1 || fn.Name.Name != "Define" {
 				continue
 			}
-			if !isDefineSignature(fn.Type) {
+			if !isDefineSignature(fn.Type, api) {
 				continue
 			}
 			recv := fn.Recv.List[0].Type
@@ -702,12 +724,53 @@ func declaresCircuits(fset *token.FileSet, f *ast.File) (bool, error) {
 	return false, nil
 }
 
-func isDefineSignature(t *ast.FuncType) bool {
+// apiAliases returns the names the files of a package declare for
+// frontend.API, as in
+//
+//	type API = frontend.API
+//
+// A Define written with such a name, Define(api API) error, is the method
+// that makes a circuit all the same. Like the rest, this goes by the syntax:
+// an alias, with =, of a type written pkg.API. A type declared without the =
+// is another type, and a Define that takes it is another method.
+func apiAliases(files []*ast.File) map[string]bool {
+	names := map[string]bool{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || !ts.Assign.IsValid() || ts.TypeParams != nil {
+					continue
+				}
+				if sel, ok := ts.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "API" {
+					names[ts.Name.Name] = true
+				}
+			}
+		}
+	}
+	return names
+}
+
+// isDefineSignature reports whether t is func(pkg.API) error, the parameter
+// written that way or with one of the names in api.
+func isDefineSignature(t *ast.FuncType, api map[string]bool) bool {
 	if t.Params == nil || len(t.Params.List) != 1 || len(t.Params.List[0].Names) > 1 {
 		return false
 	}
-	sel, ok := t.Params.List[0].Type.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "API" {
+	switch param := t.Params.List[0].Type.(type) {
+	case *ast.SelectorExpr:
+		if param.Sel.Name != "API" {
+			return false
+		}
+	case *ast.Ident:
+		if !api[param.Name] {
+			return false
+		}
+	default:
 		return false
 	}
 	if t.Results == nil || len(t.Results.List) != 1 || len(t.Results.List[0].Names) > 1 {
@@ -931,7 +994,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	}
 
 	circuits := []gnarkspectCircuit{
-{{range .Circuits}}		{ {{printf "%q" .Label}}, {{printf "%q" $.Sizing}}, func() frontend.Circuit { return {{.Expr}} } },
+{{range .Circuits}}		{ {{printf "%q" .Label}}, {{printf "%q" $.Sizing}}, func() frontend.Circuit { return gnarkspectCircuitOf({{.Expr}}) } },
 {{end}}	}
 {{if .Listed}}
 	// The package gives circuits itself, and each is checked under the name it
@@ -1189,6 +1252,45 @@ func gnarkspectTypeOf(c frontend.Circuit) gnarkspectReflect.Type {
 	return t
 }
 {{end}}
+// gnarkspectCircuitOf makes a circuit of what the expression for one gives.
+// That is a frontend.Circuit, or the circuit itself where it is a pointer to
+// it that has the Define: a Transfer, not a *Transfer, which is then checked
+// through a pointer to a copy. Either may come with an error, the way a
+// function that sets a circuit up returns it.
+//
+// An error that is not nil is a panic, and so is anything else the
+// expression gives. The caller reports a panic as the reason the circuit
+// could not be checked.
+func gnarkspectCircuitOf(values ...interface{}) frontend.Circuit {
+	if len(values) == 2 {
+		switch err := values[1].(type) {
+		case nil:
+		case error:
+			panic(gnarkspectFmt.Sprintf("the expression gives an error: %v", err))
+		default:
+			panic(gnarkspectFmt.Sprintf("the expression gives two values, and the second is of type %T, not an error", err))
+		}
+		values = values[:1]
+	}
+	if len(values) != 1 {
+		panic(gnarkspectFmt.Sprintf("the expression gives %d values, not a circuit", len(values)))
+	}
+	if values[0] == nil {
+		return nil
+	}
+	if v := gnarkspectReflect.ValueOf(values[0]); v.Kind() != gnarkspectReflect.Ptr {
+		p := gnarkspectReflect.New(v.Type())
+		p.Elem().Set(v)
+		if c, ok := p.Interface().(frontend.Circuit); ok {
+			return c
+		}
+	}
+	if c, ok := values[0].(frontend.Circuit); ok {
+		return c
+	}
+	panic(gnarkspectFmt.Sprintf("the expression gives a value of type %T, which is not a frontend.Circuit", values[0]))
+}
+
 // gnarkspectEmptySlice is a slice of a circuit that nobody sized: where it is
 // in the circuit, and its type.
 type gnarkspectEmptySlice struct{ path, typ string }
@@ -1345,6 +1447,51 @@ func prepareModfile(g *goTool, dir, gomod, lib string) (string, error) {
 		return "", errors.New("cannot tell which gnarkspect this command was built from; pass -lib with a directory or a version")
 	}
 	return modfile, nil
+}
+
+// olderGnark reports whether version, as gnarkVersion returns it, is a gnark
+// before minGnark: an earlier release, a commit before it, or a release
+// candidate of it. It says no when it cannot tell. A gnark that is replaced,
+// by a fork or by a directory, is whatever the replacement makes it, and that
+// is left for the go command to settle.
+func olderGnark(version string) bool {
+	got, pre, ok := releaseOf(version)
+	if !ok {
+		return false
+	}
+	oldest, _, _ := releaseOf(minGnark)
+	for i := range got {
+		if got[i] != oldest[i] {
+			return got[i] < oldest[i]
+		}
+	}
+	return pre
+}
+
+// releaseOf takes a module version apart: the three numbers of vX.Y.Z, and
+// whether anything follows them after a hyphen, which makes it a version
+// before that release.
+func releaseOf(version string) (numbers [3]int, pre, ok bool) {
+	if !strings.HasPrefix(version, "v") || strings.Contains(version, " ") {
+		return numbers, false, false
+	}
+	rest := version[1:]
+	if i := strings.IndexAny(rest, "-+"); i >= 0 {
+		pre = rest[i] == '-'
+		rest = rest[:i]
+	}
+	parts := strings.Split(rest, ".")
+	if len(parts) != 3 {
+		return numbers, false, false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return numbers, false, false
+		}
+		numbers[i] = n
+	}
+	return numbers, pre, true
 }
 
 // gnarkVersion returns the gnark the module resolves to, with what it is

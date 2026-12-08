@@ -24,7 +24,9 @@
 #
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
-# there would move the module to v0.9.0.
+# there would move the module to v0.9.0. The module imports a package that
+# v0.9.0 no longer has, so the command has to say so before it asks the go
+# command to load the packages with gnarkspect added, which would fail first.
 #
 # Nothing in this repository is written to. A release may need a newer Go than
 # the one installed; the go command fetches it (GOTOOLCHAIN=auto). The first run
@@ -210,7 +212,13 @@ MOD
 cat >"$dir/circuit.go" <<GO
 package unsupported
 
-import "github.com/consensys/gnark/frontend"
+import (
+	"github.com/consensys/gnark/backend/hint"
+	"github.com/consensys/gnark/frontend"
+)
+
+// Gone from gnark v0.9.0.
+var _ hint.Function
 
 type Square struct {
 	X frontend.Variable \`gnark:",public"\`

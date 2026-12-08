@@ -61,7 +61,9 @@ go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
 The command goes through every package below the current directory. In each,
 it finds the types that have a `Define(frontend.API) error` method, compiles
 each from its zero value, and prints a report for it. A package without such a
-type is passed over.
+type is passed over. The method is found as well when it is written with a
+name the package has declared for the interface, as `Define(api API) error`
+is after `type API = frontend.API`.
 
 ```
 # example.org/zkapp/circuit
@@ -123,11 +125,16 @@ That function is where a module says, once, how its circuits are made; see
 [Circuits that have to be set up](#circuits-that-have-to-be-set-up). For one
 run, or in a module you would rather not add a file to, name the circuit with
 `-circuit`, and the package it is in. `-circuit` takes a type name, or any Go
-expression that gives a `frontend.Circuit` inside that package:
+expression that gives a circuit inside that package:
 
 ```bash
 go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3)' ./merkle
 ```
+
+The expression may give a pointer to the circuit or the circuit itself, and
+either alone or with an error, so a function the package already has for
+setting a circuit up can be called as it is. An error that is not nil is
+reported as the reason the circuit could not be checked.
 
 | Flag | |
 |---|---|

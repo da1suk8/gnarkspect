@@ -51,6 +51,46 @@ func TestCurveID(t *testing.T) {
 	}
 }
 
+// minGnark is written out in the command, and it has to be the gnark that
+// gnarkspect's own go.mod asks for.
+func TestMinGnark(t *testing.T) {
+	gomod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\t" + gnarkModule + " " + minGnark + "\n"; !strings.Contains(string(gomod), want) {
+		t.Errorf("go.mod does not require %s %s", gnarkModule, minGnark)
+	}
+}
+
+func TestOlderGnark(t *testing.T) {
+	for _, tc := range []struct {
+		version string // as gnarkVersion returns it
+		want    bool
+	}{
+		{"v0.7.1", true},
+		{"v0.8.1", true},
+		{"v0.8.2-0.20230612160342-0bd1bc1a9cd0", true}, // a commit after v0.8.1
+		{"v0.9.0-alpha", true},
+		{"v0.9.0-alpha.0.20230823071912-63bc3eee88f4", true},
+		{"v0.9.0", false},
+		{"v0.9.1", false},
+		{"v0.9.1-0.20231019175029-63bc3eee88f4", false},
+		{"v0.16.5", false},
+		{"v1.0.0", false},
+		{"v0.10.0+incompatible", false},
+		// Replaced, by a fork and by a directory: not for this to say.
+		{"v0.8.0 => example.org/fork/gnark v0.9.1", false},
+		{"v0.8.0 => ../gnark", false},
+		{"", false},
+		{"devel", false},
+	} {
+		if got := olderGnark(tc.version); got != tc.want {
+			t.Errorf("olderGnark(%q) = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestDiscover(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "a.go"), `package p
@@ -89,11 +129,37 @@ type Generic[T any] struct{}
 
 func (*Generic[T]) Define(api fe.API) error { return nil }
 `)
-	got, listed, err := discover(&listedPackage{Dir: dir, Name: "p", GoFiles: []string{"a.go", "b.go"}})
+	// A package's own name for frontend.API, declared in another file than
+	// the Define that is written with it.
+	write(t, filepath.Join(dir, "c.go"), `package p
+
+type Named struct{}
+
+func (*Named) Define(api API) error { return nil }
+
+type NotNamed struct{}
+
+func (*NotNamed) Define(api Other) error { return nil }
+
+type Builtin struct{}
+
+func (*Builtin) Define(api any) error { return nil }
+`)
+	write(t, filepath.Join(dir, "d.go"), `package p
+
+import "github.com/consensys/gnark/frontend"
+
+type API = frontend.API
+
+// Not a name for it: a type of its own, and a Define that takes it is
+// another method.
+type Other frontend.API
+`)
+	got, listed, err := discover(&listedPackage{Dir: dir, Name: "p", GoFiles: []string{"a.go", "b.go", "c.go", "d.go"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Aliased", "ByPointer", "ByValue"}
+	want := []string{"Aliased", "ByPointer", "ByValue", "Named"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("discover = %v, want %v", got, want)
 	}
@@ -230,8 +296,8 @@ func TestRenderTest(t *testing.T) {
 		// On the gnark releases the tests run against, this option turns off a
 		// check that is empty, so no run of the command would notice it gone.
 		"gnarkspectBuilder.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())",
-		`{"Transfer", "Give -circuit an expression that sizes it.", func() frontend.Circuit { return &Transfer{} }},`,
-		`{"New(\"a\")", "Give -circuit an expression that sizes it.", func() frontend.Circuit { return New("a") }},`,
+		`{"Transfer", "Give -circuit an expression that sizes it.", func() frontend.Circuit { return gnarkspectCircuitOf(&Transfer{}) }},`,
+		`{"New(\"a\")", "Give -circuit an expression that sizes it.", func() frontend.Circuit { return gnarkspectCircuitOf(New("a")) }},`,
 		"allowed := map[string][]gnarkspectAllowed{\n\t\t\"New(\\\"a\\\")\": {\n",
 		`{4, gnarkspectLib.Finding{Check: "unconstrained-input", Name: "odd\"name", Output: 0}},`,
 		`{7, gnarkspectLib.Finding{Check: "unused-hint-output", Name: "example.org/zk.pair", Output: 2}},`,
@@ -273,7 +339,7 @@ func TestRenderTest(t *testing.T) {
 	for _, want := range []string{
 		`gnarkspectSort "sort"`,
 		"return GnarkspectCircuits(), nil\n",
-		`{"Transfer", "Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.", func() frontend.Circuit { return &Transfer{} }},`,
+		`{"Transfer", "Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.", func() frontend.Circuit { return gnarkspectCircuitOf(&Transfer{}) }},`,
 		`gnarkspectCircuit{label, "GnarkspectCircuits has to size it.", func() frontend.Circuit { return c }}`,
 	} {
 		if !strings.Contains(string(src), want) {
@@ -1152,6 +1218,103 @@ func (c *First) Define(api frontend.API) error {
 				notStdouts: []string{"error:"},
 			},
 		})
+	})
+
+	// What an expression for a circuit may give: a pointer to the circuit or
+	// the circuit itself, alone or with an error. A function that sets a
+	// circuit up returns one of those.
+	write(t, filepath.Join(dir, "made", "made.go"), `package made
+
+import (
+	"errors"
+
+	"github.com/consensys/gnark/frontend"
+)
+
+// Sum forgets Spare.
+type Sum struct {
+	Total frontend.Variable `+"`gnark:\",public\"`"+`
+	Spare frontend.Variable
+	Terms []frontend.Variable
+}
+
+func (c *Sum) Define(api frontend.API) error {
+	total := frontend.Variable(0)
+	for i := range c.Terms {
+		total = api.Add(total, c.Terms[i])
+	}
+	api.AssertIsEqual(total, c.Total)
+	return nil
+}
+
+func New(n int) (*Sum, error) {
+	if n < 1 {
+		return nil, errors.New("a sum needs a term")
+	}
+	return &Sum{Terms: make([]frontend.Variable, n)}, nil
+}
+
+func Value(n int) Sum { return Sum{Terms: make([]frontend.Variable, n)} }
+
+func ValueOr(n int) (Sum, error) { return Value(n), nil }
+
+func Found() (*Sum, bool) { return nil, false }
+`)
+	t.Run("with what an expression for a circuit may give", func(t *testing.T) {
+		const report = "gnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 1 unconstrained; no hints\n" +
+			"made/made.go:12: unconstrained-input: secret input \"Spare\" (wire 2) appears in no constraint\n"
+		runCases(t, []runCase{
+			{
+				name: "a pointer or the circuit itself, alone or with an error",
+				args: []string{"-circuit", "New(2)", "-circuit", "Value(2)", "-circuit", "ValueOr(2)", "./made"},
+				code: exitFindings,
+				stdout: []string{
+					"== New(2)\n" + report,
+					"== Value(2)\n" + report,
+					"== ValueOr(2)\n" + report,
+				},
+				notStdouts: []string{"error:"},
+			},
+			{
+				name: "an error, and what is not a circuit",
+				args: []string{"-circuit", "New(0)", "-circuit", "42", "-circuit", "Found()", "-circuit", "Value(1)", "./made"},
+				code: exitError,
+				stdout: []string{
+					"== New(0)\nerror: the expression gives an error: a sum needs a term\n",
+					"== 42\nerror: the expression gives a value of type int, which is not a frontend.Circuit\n",
+					"== Found()\nerror: the expression gives two values, and the second is of type bool, not an error\n",
+					// The others do not keep this one from being checked.
+					"== Value(1)\ngnarkspect: gnark v0.9.0, R1CS, ",
+				},
+			},
+		})
+	})
+
+	// A package that has its own name for frontend.API, and writes its Define
+	// with it.
+	write(t, filepath.Join(dir, "named", "api.go"), "package named\n\nimport \"github.com/consensys/gnark/frontend\"\n\ntype API = frontend.API\n")
+	write(t, filepath.Join(dir, "named", "circuit.go"), `package named
+
+import "github.com/consensys/gnark/frontend"
+
+// Pair forgets Spare.
+type Pair struct {
+	Out       frontend.Variable `+"`gnark:\",public\"`"+`
+	In, Spare frontend.Variable
+}
+
+func (c *Pair) Define(api API) error {
+	api.AssertIsEqual(c.In, c.Out)
+	return nil
+}
+`)
+	t.Run("with a Define written with the package's name for frontend.API", func(t *testing.T) {
+		runCases(t, []runCase{{
+			name:   "found in the package",
+			args:   []string{"./named"},
+			code:   exitFindings,
+			stdout: []string{"# example.org/target/named\n== Pair\ngnarkspect: gnark v0.9.0, R1CS, ", `unconstrained-input: secret input "Spare" (wire `},
+		}})
 	})
 
 	// A slice of inputs does not have to be a []frontend.Variable. gnark
