@@ -29,9 +29,9 @@ func (c *AllInputsUsed) Define(api frontend.API) error {
 	return nil
 }
 
-// OneInputUnused is the same circuit with the line that mentions Nonce left
-// out. It compiles, proves and verifies as before; the verifier now accepts any
-// nonce.
+// OneInputUnused is the same circuit without the line that mentions Nonce. It
+// compiles, proves and verifies as before; a Groth16 verifier now accepts any
+// nonce, and a PLONK verifier still only the one the proof was made with.
 type OneInputUnused struct {
 	Square   frontend.Variable `gnark:",public"`
 	Nonce    frontend.Variable `gnark:",public"`

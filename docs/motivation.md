@@ -59,6 +59,18 @@ The test also tampers with a *constrained* public input and requires that to
 fail. Without that control the other assertions would pass just as happily
 against a harness that never detected tampering at all.
 
+PLONK is different. Its verifier computes `PI(ζ) = Σ pub[i]·L_i(ζ)` from the
+public inputs and uses it in the equation it checks, and it hashes them into
+its first challenge (`backend/plonk/bn254/verify.go`). So every public input
+reaches the check, whether or not a constraint mentions it. Confirmed on every
+release from v0.9.0 to v0.16.5 by `internal/evidence/testdata/plonk`, which
+`scripts/test-gnark-versions.sh` runs: for the same circuit, a PLONK proof made
+with `Nonce=111` is rejected against `Nonce=0`, `222` and `999999`. What is
+left under PLONK is that no constraint relates the input to anything else in
+the circuit, and the same test makes a proof with each of those nonces. The
+check reports the input on both systems, and the report of a sparse system
+says in a `note:` line what the finding means there.
+
 Note: an earlier circom + snarkjs version of the same circuit *did* reject
 tampering of a supposedly unconstrained public input, so circom appears to add
 a constraint of its own. gnark does not.

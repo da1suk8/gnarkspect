@@ -42,7 +42,8 @@ type circuitResult struct {
 type reportResult struct {
 	// Summary is the first line the library prints for the report, and Lines
 	// are the lines under it. A line is about one finding or about several
-	// that the library puts together; with -each it is about one.
+	// that the library puts together; with -each it is about one. The note of
+	// a sparse system is a line too, and no finding is on it.
 	Summary string
 	Lines   []string
 

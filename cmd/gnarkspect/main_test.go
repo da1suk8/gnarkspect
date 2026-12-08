@@ -308,6 +308,11 @@ func TestRenderTest(t *testing.T) {
 		// Without -gnark-hints the outputs of gnark's own hints are counted
 		// and not handed over, and their lines are left out.
 		"if line.Findings[0].InGnark() {\n\t\t\tcontinue\n",
+		// The note of a sparse system is asked of the library and put among
+		// the lines: in front of the first line about a hint, or last.
+		"note := report.Note()\n",
+		"if line.Findings[0].Check == gnarkspectLib.CheckUnusedHintOutput {\n\t\t\taddNote()\n\t\t}\n",
+		"\taddNote()\n\tinputs := map[string]bool{}\n",
 		"r.UnusedInGnark++\n\t\t\t\t}\n\t\t\t\t// Counted, and handed over on request alone",
 		`gnarkspectOS.WriteFile("/tmp/a \"b\"/result.json", data, 0o644)`,
 	} {
@@ -340,7 +345,7 @@ func TestRenderTest(t *testing.T) {
 	if src, err = renderTest(data); err != nil {
 		t.Fatal(err)
 	}
-	if want := "for _, f := range report.Findings {\n\t\t// The findings about gnark's own hints are listed on request alone.\n\t\tif f.InGnark() {\n\t\t\tcontinue\n\t\t}\n\t\tlineOf[f.Wire] = len(r.Lines)\n\t\tr.Lines = append(r.Lines, f.String())\n"; !strings.Contains(string(src), want) {
+	if want := "for _, f := range report.Findings {\n\t\tif f.Check == gnarkspectLib.CheckUnusedHintOutput {\n\t\t\taddNote()\n\t\t}\n\t\t// The findings about gnark's own hints are listed on request alone.\n\t\tif f.InGnark() {\n\t\t\tcontinue\n\t\t}\n\t\tlineOf[f.Wire] = len(r.Lines)\n\t\tr.Lines = append(r.Lines, f.String())\n\t}\n\taddNote()\n"; !strings.Contains(string(src), want) {
 		t.Errorf("with -each the generated test lacks %q", want)
 	}
 	if unwanted := "report.Lines()"; strings.Contains(string(src), unwanted) {
@@ -398,6 +403,7 @@ C:\zk\circuit.go:9: unconstrained-input: "Fee" see fee.go:3: unconstrained-input
 // circuit.go:12: unconstrained-input: public input "Commented" (wire 2) appears in no constraint
 error: compile: circuit.go:12: unconstrained-input: public input "NotThis" (wire 2) appears in no constraint
 unconstrained-input: "Rate" as in rate.go:5: unconstrained-input: "Other"
+note: for a public input, a PLONK verifier accepts only the value the proof was made with, but the circuit relates that value to nothing
 hints.go:40: unused-hint-output: output 1 of hint "example.org/zk/other.split" is read by no constraint and no other hint (wire 4)
 == Folded
 circuit.go:9: unconstrained-input: 20 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
@@ -424,10 +430,11 @@ gnarkspect: 6 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused
 		// A line that starts with the check has no place in front, whatever
 		// comes after the name.
 		{line: 24, pkg: "example.org/zk/other", circuit: "Placed", check: checkInput, name: "Rate"},
-		{line: 25, pkg: "example.org/zk/other", circuit: "Placed", check: checkHint, name: "example.org/zk/other.split", output: 1},
-		{line: 27, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Proof_Path_*"},
-		{line: 28, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Keys_1_Limbs_*"},
-		{line: 29, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Rows_*_*"},
+		// Line 25 is the note a report of a sparse system has. It is no entry.
+		{line: 26, pkg: "example.org/zk/other", circuit: "Placed", check: checkHint, name: "example.org/zk/other.split", output: 1},
+		{line: 28, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Proof_Path_*"},
+		{line: 29, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Keys_1_Limbs_*"},
+		{line: 30, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Rows_*_*"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries, want %d", len(got), len(want))
@@ -456,7 +463,7 @@ gnarkspect: 6 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused
 		// colon and a line number.
 		{"# p\n== C\ncircuit.go: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
 		{"# p\n== C\n:12: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
-		{"# p\n== C\nnote: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
+		{"# p\n== C\nsee: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
 		{"# p\ncircuit.go:12: unconstrained-input: \"A\"\n", "allow.txt:2: a finding has to come under"},
 		{"# p\n== C\ncircuit.go:12: unconstrained-input: secret input <unnamed> (wire 4) appears in no constraint\n", "allow.txt:3: no quoted name"},
 	} {
@@ -727,8 +734,9 @@ skipped
 				// well, which nobody can tell before it is sized.
 				"\ngnarkspect: 5 circuits in 4 packages: 1 with unconstrained inputs, 1 with unused hint outputs, 2 could not be checked\n",
 			},
-			// A package without circuits is passed over.
-			notStdouts: []string{"example.org/target/plain"},
+			// A package without circuits is passed over. The note about PLONK
+			// is for a sparse system, and these are R1CS.
+			notStdouts: []string{"example.org/target/plain", "note:"},
 		},
 		{
 			// One circuit needs no counting.
@@ -778,10 +786,12 @@ skipped
 			notStdouts: []string{"error:"},
 		},
 		{
+			// The line after the input says what the finding means under
+			// PLONK. An R1CS report has no such line.
 			name:   "sparse R1CS",
 			args:   []string{"-builder", "scs", "-circuit", "Session", "./zk"},
 			code:   exitFindings,
-			stdout: []string{"SparseR1CS", `public input "Nonce" (wire 1)`},
+			stdout: []string{"SparseR1CS", `public input "Nonce" (wire 1) appears in no constraint` + "\nnote: for a public input, a PLONK verifier accepts only the value the proof was made with, but the circuit relates that value to nothing\n"},
 		},
 		{
 			name:   "a name the package does not have",
@@ -970,6 +980,38 @@ skipped
 			if !strings.Contains(second.String(), want) {
 				t.Errorf("stdout lacks %q:\n%s", want, second.String())
 			}
+		}
+		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+			t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
+		}
+	})
+
+	// The report of a sparse system has a line that is no finding: the note
+	// about PLONK under an unconstrained public input. Handed back, the report
+	// still reads as an allow file. With the input accepted the note is gone,
+	// since no input is listed for it to be about.
+	t.Run("a report with a note, handed back with -allow", func(t *testing.T) {
+		args := []string{"-builder", "scs", "-circuit", "Session", "./zk"}
+		var first, stderr bytes.Buffer
+		if code := run(args, &first, &stderr); code != exitFindings {
+			t.Fatalf("exit status %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitFindings, first.String(), stderr.String())
+		}
+		if want := "appears in no constraint\nnote: for a public input, a PLONK verifier accepts only "; !strings.Contains(first.String(), want) {
+			t.Fatalf("stdout lacks %q:\n%s", want, first.String())
+		}
+		saved := filepath.Join(allowDir, "sparse-report.txt")
+		write(t, saved, first.String())
+
+		var second bytes.Buffer
+		stderr.Reset()
+		if code := run(append([]string{"-allow", saved}, args...), &second, &stderr); code != exitClean {
+			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
+		}
+		if want := ": 0 unconstrained, 1 allowed; "; !strings.Contains(second.String(), want) {
+			t.Errorf("stdout lacks %q:\n%s", want, second.String())
+		}
+		if strings.Contains(second.String(), "note:") {
+			t.Errorf("the note is printed with no public input listed:\n%s", second.String())
 		}
 		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
 			t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
@@ -1546,6 +1588,7 @@ func (c *Head) Define(api frontend.API) error {
 			loop      = "== Loop\ngnarkspect: gnark v0.9.0, R1CS, 3 constraints, 1 public and 0 secret inputs: 0 unconstrained; 6 hint outputs: "
 			unread    = `of hint "example.org/target/indexed.pair" is read by no constraint and no other hint `
 			noFinding = " in example.org/target/indexed has no finding unconstrained-input: "
+			note      = "note: for a public input, a PLONK verifier accepts only the value the proof was made with, but the circuit relates that value to nothing"
 		)
 		// The lines of the report, as they are copied into an allow file. The
 		// numbers are wrong on purpose: an entry is the check and the name.
@@ -1627,6 +1670,29 @@ unconstrained-input: "Last_*"
 						"gnarkspect: 2 circuits in 1 package: ",
 				},
 				notStdouts: []string{"*", " inputs \"", " calls "},
+			},
+			{
+				// A sparse system has the note about PLONK, since Pub is public.
+				// It comes once, after the last line of the inputs and not after
+				// the line it is about. Wires are numbered from 0 there.
+				name: "the note of a sparse system, after the lines of the inputs",
+				args: []string{"-builder", "scs", "./indexed"},
+				code: exitFindings,
+				stdout: []string{
+					`unconstrained-input: 2 public inputs "Pub_*" (first at wire 1) appear in no constraint` + path + "unconstrained-input: 3 secret inputs ",
+					last + `unconstrained-input: secret input "Last_0" (wire 26) appears in no constraint` + "\n" + note + "\n== Loop\n",
+				},
+				notStdouts: []string{note + "\nunconstrained-input:", note + "\n" + file},
+			},
+			{
+				name: "the note of a sparse system, after a line for each input",
+				args: []string{"-builder", "scs", "-each", "./indexed"},
+				code: exitFindings,
+				stdout: []string{
+					pub + `unconstrained-input: public input "Pub_1" (wire 2) appears in no constraint` + path + "unconstrained-input: secret input ",
+					last + `unconstrained-input: secret input "Last_0" (wire 26) appears in no constraint` + "\n" + note + "\n== Loop\n",
+				},
+				notStdouts: []string{note + "\nunconstrained-input:", note + "\n" + file, "*"},
 			},
 			{
 				name:       "the lines accepted as they are printed",

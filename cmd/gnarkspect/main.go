@@ -41,8 +41,10 @@
 // is declared at, where that could be found; see position.go. Findings that
 // belong together share a line: the inputs whose names differ only in an
 // index, and the calls of a hint that leave the same outputs unused. -each
-// prints every finding on a line of its own. -json prints one JSON document in
-// place of the report; see result.go.
+// prints every finding on a line of its own. The report of a sparse system
+// with an unconstrained public input has one line more, which starts with
+// "note: " and says what that finding means under PLONK. -json prints one JSON
+// document in place of the report; see result.go.
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
 // when a circuit could not be checked or the allow file has an entry that
@@ -1095,9 +1097,21 @@ func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnark
 	// The lines under it, and which of them a finding is on. A finding is
 	// known by its wire.
 	lineOf := map[int]int{}
+	// The note the library has for a sparse system is a line as well, one no
+	// finding is on. It goes where the library prints it: after the inputs,
+	// which come first, and so in front of the first line about a hint.
+	note := report.Note()
+	addNote := func() {
+		if note != "" {
+			r.Lines, note = append(r.Lines, note), ""
+		}
+	}
 {{if .Each}}	// Every finding has the line it is reported as alone, and the lines are
 	// in the order the library has the findings in.
 	for _, f := range report.Findings {
+		if f.Check == gnarkspectLib.CheckUnusedHintOutput {
+			addNote()
+		}
 {{if not .GnarkHints}}		// The findings about gnark's own hints are listed on request alone.
 		if f.InGnark() {
 			continue
@@ -1106,6 +1120,9 @@ func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnark
 		r.Lines = append(r.Lines, f.String())
 	}
 {{else}}	for _, line := range report.Lines() {
+		if line.Findings[0].Check == gnarkspectLib.CheckUnusedHintOutput {
+			addNote()
+		}
 {{if not .GnarkHints}}		// The lines about gnark's own hints are listed on request alone.
 		if line.Findings[0].InGnark() {
 			continue
@@ -1115,7 +1132,8 @@ func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnark
 		}
 		r.Lines = append(r.Lines, line.Text)
 	}
-{{end}}	inputs := map[string]bool{}
+{{end}}	addNote()
+	inputs := map[string]bool{}
 	add := func(findings []gnarkspectLib.Finding, allowed bool) {
 		for _, f := range findings {
 			if f.InGnark() {

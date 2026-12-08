@@ -7,6 +7,11 @@
 // back stops that. They pin the behaviour of whichever gnark the build selects,
 // so a failure here means gnark changed, not that gnarkspect did.
 // scripts/test-gnark-versions.sh runs them against every supported release.
+//
+// What PLONK does with the same circuit is in testdata/plonk: there the forged
+// value is rejected. That test is not part of this package, because its setup
+// cannot be written in one file for every supported gnark. The same script
+// runs it.
 package evidence
 
 import (

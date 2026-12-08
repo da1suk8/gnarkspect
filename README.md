@@ -22,8 +22,10 @@ func (system *System) CheckUnconstrainedWires() error {
 and SparseR1CS (PLONK):
 
 - **Unconstrained inputs.** Declared inputs, public or secret, that appear in
-  no constraint. For a public input this is a soundness defect: the verifier
-  accepts any value for it.
+  no constraint. For a public input under Groth16 this is a soundness defect:
+  the verifier accepts any value for it. Under PLONK the verifier accepts only
+  the value the proof was made with, but the circuit relates that value to
+  nothing.
 - **Unused hint outputs.** Values a hint computed that no constraint and no
   other hint reads. This is not a soundness defect in itself, but it is usually
   a constraint somebody meant to write.
@@ -247,7 +249,7 @@ circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) a
   out; the rest of the line is not read either. Both move when the circuit
   changes, the wire ids with every edit. A reason can go after the name, or on
   a line of its own that starts with `//`. A whole report can be saved as the
-  file: its summary and error lines are not read.
+  file: its summary, note and error lines are not read.
 - A line about several inputs is copied like any other:
 
   ```
@@ -417,8 +419,9 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 - `summary` counts circuits, like the last line of the report.
 - A circuit that was checked has the numbers of its summary line, and
   `findings`, a list that may be empty. `system` is `R1CS` or `SparseR1CS`.
-  When `hints_checked` is false, the hints could not be read and
-  `hint_outputs` is 0.
+  The `note:` line of a SparseR1CS report is not in the document; `system` and
+  the `kind` of a finding say what it is about. When `hints_checked` is false,
+  the hints could not be read and `hint_outputs` is 0.
 - A circuit that could not be checked has `errors` in their place: the text of
   its `error:` lines. A circuit that was [left out](#leaving-a-circuit-out)
   has `"skipped": true`, and the `reason` if the file gives one. A package has
@@ -588,6 +591,16 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   gnark recorded for it: the path of the field in the circuit struct joined
   with underscores (`Proof.Path[2]` is `Proof_Path_2`), or the name in the
   field's `gnark:"..."` tag if it has one.
+- On SparseR1CS, which PLONK proves, a line follows the inputs when one of
+  them is public. It says what that finding means there, which is not what it
+  means under Groth16. It is not a finding and is not counted:
+
+  ```
+  note: for a public input, a PLONK verifier accepts only the value the proof was made with, but the circuit relates that value to nothing
+  ```
+
+  `report.Note()` returns the line, and nothing when the report has none.
+
 - The summary ends with the hints: `no hints`, or how many wires hints write
   to and how many of those nothing reads. `hints not checked` means the system
   is not laid out the way gnark lays one out, so its hints could not be read;
@@ -652,9 +665,17 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   `, 1 skipped` is there only when a circuit was
   [left out](#leaving-a-circuit-out).
 
-An unconstrained public input means the verifier accepts any value for it. An
-unconstrained secret input cannot be forged by a verifier, but the circuit does
-not say what its declaration says.
+What an unconstrained public input means depends on the proof system:
+
+- Under Groth16 the verifier accepts any value for it.
+- Under PLONK the verifier accepts only the value the proof was made with,
+  because every public input enters the equation it checks. But no constraint
+  relates that value to anything else in the circuit.
+
+An unconstrained secret input cannot be forged by a verifier. In all three
+cases the circuit does not say what its declaration says.
+[docs/motivation.md](docs/motivation.md#2-the-bug-class-is-real-in-the-current-release)
+has the reason for the difference.
 
 A circuit that drops a value it took from a hint prints this (`example/`, on
 gnark v0.10.0):

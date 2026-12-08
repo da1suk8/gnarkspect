@@ -290,6 +290,96 @@ func TestReportLines(t *testing.T) {
 	}
 }
 
+// TestSparseReportSaysWhatAPublicInputMeans: a sparse R1CS system is proved
+// with PLONK, whose verifier does not accept any value for a public input that
+// is in no constraint, as a Groth16 verifier does
+// (internal/evidence/testdata/plonk shows it). The report of a sparse system
+// says so in a line of its own after the inputs. The line is there when a
+// public input is listed, and not otherwise; it is not a finding.
+func TestSparseReportSaysWhatAPublicInputMeans(t *testing.T) {
+	const note = "note: for a public input, a PLONK verifier accepts only the value the proof was made with, but the circuit relates that value to nothing"
+	for _, b := range builders {
+		r := analyze(t, b.compile, &circuits.UnconstrainedPublicInput{})
+		lines := strings.Split(strings.TrimRight(r.String(), "\n"), "\n")
+		want := 2
+		if b.shape == gnarkspect.ShapeSparseR1CS {
+			want = 3
+		}
+		if len(lines) != want || !strings.HasPrefix(lines[1], `unconstrained-input: public input "Nonce" `) {
+			t.Fatalf("%s: got %d lines, want %d, the second about Nonce:\n%s", b.name, len(lines), want, r)
+		}
+		wantNote := ""
+		if b.shape == gnarkspect.ShapeSparseR1CS {
+			wantNote = note
+			if lines[2] != note {
+				t.Errorf("%s: last line = %q, want %q", b.name, lines[2], note)
+			}
+		}
+		if got := r.Note(); got != wantNote {
+			t.Errorf("%s: Note() = %q, want %q", b.name, got, wantNote)
+		}
+		if len(r.Findings) != 1 || !strings.HasPrefix(r.Err().Error(), "1 unconstrained input(s):") {
+			t.Errorf("%s: Findings = %v, Err() = %v; the note must not count as a finding", b.name, r.Findings, r.Err())
+		}
+
+		// With the input accepted there is nothing listed for the note to be
+		// about.
+		r.Allow("unconstrained-input:Nonce")
+		if r.Note() != "" || strings.Contains(r.String(), "note: ") {
+			t.Errorf("%s: the note is printed with no public input listed:\n%s", b.name, r)
+		}
+
+		// A secret input is not what the note is about.
+		secret := analyze(t, b.compile, &circuits.UnconstrainedSecretInput{})
+		if len(names(secret)) != 1 || secret.Note() != "" || strings.Contains(secret.String(), "note: ") {
+			t.Errorf("%s: want one unconstrained secret input and no note:\n%s", b.name, secret)
+		}
+	}
+
+	// The note comes after every input, the secret ones and the ones that
+	// share a line as well, and before the hints. It is on none of Lines.
+	r := &gnarkspect.Report{Shape: gnarkspect.ShapeSparseR1CS, HintsChecked: true, NbHintOutputs: 2, Findings: []gnarkspect.Finding{
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 1, Name: "Nonce"},
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 2, Name: "Keys_0"},
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 3, Name: "Keys_1"},
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindSecret, Wire: 4, Name: "Salt"},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 11, Name: "pkg.A", Output: 1},
+	}}
+	inputs := []string{
+		`unconstrained-input: public input "Nonce" (wire 1) appears in no constraint`,
+		`unconstrained-input: 2 public inputs "Keys_*" (first at wire 2) appear in no constraint`,
+		`unconstrained-input: secret input "Salt" (wire 4) appears in no constraint`,
+	}
+	hint := `unused-hint-output: output 1 of hint "pkg.A" is read by no constraint and no other hint (wire 11)`
+	want := `gnarkspect: gnark (unknown version), SparseR1CS, 0 constraints, 0 public and 0 secret inputs: 4 unconstrained; 2 hint outputs: 1 unused` + "\n" +
+		strings.Join(inputs, "\n") + "\n" + note + "\n" + hint + "\n"
+	if got := r.String(); got != want {
+		t.Errorf("report:\n%s\nwant:\n%s", got, want)
+	}
+	var texts []string
+	for _, l := range r.Lines() {
+		texts = append(texts, l.Text)
+	}
+	if got, want := strings.Join(texts, "\n"), strings.Join(append(inputs, hint), "\n"); got != want {
+		t.Errorf("Lines:\n%s\nwant the lines of the findings alone:\n%s", got, want)
+	}
+
+	// With no hint to come in front of, the note is the last line. A line
+	// that is not printed is no line to come in front of either: the one
+	// about a hint of gnark's own, which String only counts.
+	r.Findings[4].Name = "github.com/consensys/gnark/std/math/bits.nBits"
+	if got := r.String(); !r.Findings[4].InGnark() || !strings.HasSuffix(got, "\n"+inputs[2]+"\n"+note+"\n") {
+		t.Errorf("want the note last, after the inputs:\n%s", got)
+	}
+	if got := r.Verbose(); !strings.Contains(got, "\n"+inputs[2]+"\n"+note+"\nunused-hint-output: ") {
+		t.Errorf("want the note between the inputs and the hint of gnark's own:\n%s", got)
+	}
+	r.Findings = r.Findings[:4]
+	if got := r.String(); !strings.HasSuffix(got, "\n"+inputs[2]+"\n"+note+"\n") {
+		t.Errorf("want the note last, after the inputs:\n%s", got)
+	}
+}
+
 // TestUnusedHintOutputLines pins how hint outputs are reported: counted in the
 // summary, one line for a single call, and one line for a hint that drops the
 // same output on every call of a loop.

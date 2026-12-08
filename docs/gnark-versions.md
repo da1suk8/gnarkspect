@@ -69,6 +69,15 @@ Passing one to `frontend.Compile` without a type argument needs Go 1.21. That
 only concerns gnarkspect's own tests; `internal/circuits/compile.go` isolates it.
 A module that pins gnark v0.13 or later already declares a newer Go than that.
 
+v0.10.0 changed how a PLONK setup is written: the SRS comes from
+`test/unsafekzg` instead of `test.NewKZGSRS`, and `plonk.Setup` takes a second
+SRS, in Lagrange form. gnarkspect sets nothing up, so this concerns one test
+only, the one that shows what a PLONK verifier does with a forged public input.
+No source file compiles on both sides, since a file can only import packages
+that exist. So that test is kept out of the module, under
+`internal/evidence/testdata/plonk`, with a setup file for each side, and the
+script runs it from a throwaway module of its own with the file that fits.
+
 ### v0.8.x
 
 Constraints are stored as slices and returned by `GetConstraints()`, whose
@@ -198,12 +207,13 @@ gnarkspect's own tests could not compile their circuits.
 
 So every compile in this repository passes
 `frontend.IgnoreUnconstrainedInputs()`: the test the command generates,
-`internal/circuits`, and the test file in the README and in `example/`. The
-option has been there since v0.9.0, and from v0.9.0 to v0.16.5 it turns off a
-check that is empty, so nothing changes on those releases. With it, against
-the same branch, the command prints its usual report and exits with 1, for
-R1CS and SparseR1CS.
+`internal/circuits`, the PLONK test under `internal/evidence/testdata`, and the
+test file in the README and in `example/`. The option has been there since
+v0.9.0, and from v0.9.0 to v0.16.5 it turns off a check that is empty, so
+nothing changes on those releases. With it, against the same branch, the
+command prints its usual report and exits with 1, for R1CS and SparseR1CS.
 
 `internal/evidence` is the one place that also compiles without the option. It
-shows that a forged value for an unconstrained public input verifies, and it
-says first whether the gnark in use lets such a circuit through the compiler.
+shows that under Groth16 a forged value for an unconstrained public input
+verifies, and it says first whether the gnark in use lets such a circuit
+through the compiler.

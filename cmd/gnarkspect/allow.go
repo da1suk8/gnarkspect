@@ -18,8 +18,8 @@ import (
 // the quoted name and, for a hint, the output numbers. The rest of the line is
 // not read, because it holds wire ids, which move when a circuit changes; a
 // reason can be written there. Blank lines and lines starting with "//" are
-// skipped, and so are the summary and error lines of a report, so that a whole
-// report can be pasted in.
+// skipped, and so are the summary, note and error lines of a report, so that a
+// whole report can be pasted in.
 //
 // A report puts the place an input is declared at in front of its line:
 //
@@ -99,7 +99,7 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 		}
 		switch {
 		case line == "", strings.HasPrefix(line, "//"),
-			strings.HasPrefix(line, "gnarkspect: "), strings.HasPrefix(line, "error: "):
+			strings.HasPrefix(line, "gnarkspect: "), strings.HasPrefix(line, "note: "), strings.HasPrefix(line, "error: "):
 		case strings.HasPrefix(line, "# "):
 			pkg, circuit = strings.TrimSpace(line[2:]), ""
 		case strings.HasPrefix(line, "== "):

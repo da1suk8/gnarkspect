@@ -23,6 +23,11 @@
 # run names that circuit by its type, and has to end with the slice reported as
 # empty.
 #
+# Then the same gnark is asked what PLONK does with a public input that no
+# constraint mentions. The test for that is internal/evidence/testdata/plonk.
+# It runs in a second throwaway module, which pins the gnark and nothing else,
+# with the one of its two setup files that this gnark compiles.
+#
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
 # there would move the module to v0.9.0. The module imports a package that
@@ -172,6 +177,31 @@ check_cli() {
 	printf 'ok  \tcmd/gnarkspect on a module pinning gnark %s\n' "$want"
 }
 
+# check_plonk <gnark version> runs the test of internal/evidence/testdata/plonk
+# against that gnark, in a throwaway module of its own. A PLONK setup is
+# written one way up to gnark v0.9.1 and another way from v0.10.0 on, and the
+# test has a setup file for each. Which one fits is read off the gnark that was
+# fetched, by whether it has the package the newer way takes its SRS from, so
+# that a commit between two releases gets the right one as well.
+#
+# Every step is joined with &&, for the reason given at the loop below.
+check_plonk() {
+	local want=$1 src="$root/internal/evidence/testdata/plonk" dir="$tmp/plonk-$1" gnark got setup
+	mkdir -p "$dir" &&
+		printf 'module gnarkspect.invalid/plonk\n\ngo 1.19\n' >"$dir/go.mod" &&
+		(
+			cd "$dir" &&
+				go get "github.com/consensys/gnark@$want" &&
+				gnark=$(go list -m -f '{{.Dir}}' github.com/consensys/gnark) &&
+				if [ -d "$gnark/test/unsafekzg" ]; then setup=v0.10; else setup=v0.9; fi &&
+				cp "$src/plonk_test.go" "$src/$setup/setup.go" . &&
+				go mod tidy &&
+				got=$(go list -m -f '{{.Version}}' github.com/consensys/gnark) &&
+				{ [ "$got" = "$want" ] || { echo "gnark resolved to $got, want $want" >&2; false; }; } &&
+				go test -count=1 .
+		)
+}
+
 failed=()
 for v in "${versions[@]}"; do
 	echo "=== gnark $v"
@@ -200,7 +230,8 @@ MOD
 			sed -i.bak "s/pinnedGnark = \"[^\"]*\"/pinnedGnark = \"$v\"/" gnarkspect_test.go &&
 			rm gnarkspect_test.go.bak &&
 			GNARKSPECT_WANT_GNARK="$v" go test -count=1 . "$module/..." &&
-			check_cli "$v"
+			check_cli "$v" &&
+			check_plonk "$v"
 	); then
 		:
 	else

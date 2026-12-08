@@ -38,8 +38,10 @@ import (
 
 const (
 	// CheckUnconstrainedInput is the identifier reported for a declared
-	// circuit input that appears in no constraint. For a public input that is
-	// a soundness defect: the verifier accepts any value for it.
+	// circuit input that appears in no constraint. For a public input under
+	// Groth16 that is a soundness defect: the verifier accepts any value for
+	// it. Under PLONK the verifier accepts only the value the proof was made
+	// with, but the circuit relates that value to nothing.
 	CheckUnconstrainedInput = "unconstrained-input"
 
 	// CheckUnusedHintOutput is the identifier reported for a wire a hint
@@ -477,10 +479,40 @@ func count(findings []Finding, check string) int {
 	return n
 }
 
+// plonkNote is the line that follows the unconstrained inputs of a sparse R1CS
+// system when one of them is public. Such a system is proved with PLONK, whose
+// verifier uses every public input in the equation it checks, so the finding
+// does not mean there what it means under Groth16, where the verifier accepts
+// any value. The line says what it does mean.
+//
+// It starts with a word no finding starts with. cmd/gnarkspect passes such a
+// line over when a report is handed back to it as the list of findings to
+// accept.
+const plonkNote = "note: for a public input, a PLONK verifier accepts only the value the proof was made with, but the circuit relates that value to nothing"
+
+// Note returns the line String prints between the unconstrained inputs and the
+// unused hint outputs, and "" when it prints none there. There is one for a
+// sparse R1CS system with an unconstrained public input: it says what that
+// finding means under PLONK, and starts with "note: ". It is not a finding, is
+// on none of Lines and is not counted. To print a report line by line, print
+// it after the lines whose findings are inputs.
+func (r *Report) Note() string {
+	if r.Shape != ShapeSparseR1CS {
+		return ""
+	}
+	for _, f := range r.Findings {
+		if f.Check != CheckUnusedHintOutput && f.Kind == KindPublic {
+			return plonkNote
+		}
+	}
+	return ""
+}
+
 // String is a summary line, then the lines of the unconstrained inputs, then
 // those of the unused hint outputs. Findings that belong together share a
 // line, as Lines describes. To print every finding on a line of its own,
-// print each of Findings.
+// print each of Findings. The line Note returns, when there is one, comes
+// after the inputs.
 //
 // The unused outputs of gnark's own hints are counted in the summary and not
 // listed: there is nothing in the circuit to change about them. Verbose lists
@@ -524,11 +556,24 @@ func (r *Report) format(gnarkToo bool) string {
 		}
 	}
 	b.WriteByte('\n')
+	// The lines of the inputs come first, and the note comes after the last
+	// of them.
+	note := r.Note()
 	for _, l := range r.Lines() {
-		if l.Findings[0].InGnark() && !gnarkToo {
+		first := l.Findings[0]
+		if first.Check == CheckUnusedHintOutput && note != "" {
+			b.WriteString(note)
+			b.WriteByte('\n')
+			note = ""
+		}
+		if first.InGnark() && !gnarkToo {
 			continue
 		}
 		b.WriteString(l.Text)
+		b.WriteByte('\n')
+	}
+	if note != "" {
+		b.WriteString(note)
 		b.WriteByte('\n')
 	}
 	return b.String()
