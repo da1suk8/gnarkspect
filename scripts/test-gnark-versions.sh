@@ -5,6 +5,7 @@
 #
 #   scripts/test-gnark-versions.sh                  # every release in the list below
 #   scripts/test-gnark-versions.sh v0.14.0 v0.16.3  # only these
+#   scripts/test-gnark-versions.sh master           # a branch or a commit of gnark
 #
 # go.mod pins the oldest supported gnark on purpose (see docs/gnark-versions.md),
 # so `go test ./...` alone says nothing about newer ones. For each version this
@@ -38,6 +39,20 @@ if [ ${#versions[@]} -eq 0 ]; then
 	versions=(v0.9.0 v0.9.1 v0.10.0 v0.11.0 v0.12.0 v0.13.0 v0.14.0 v0.15.0
 		v0.16.0 v0.16.1 v0.16.2 v0.16.3 v0.16.4 v0.16.5)
 fi
+
+# A branch or a commit is turned into the pseudo-version it stands for. The run
+# below then checks, as it does for a release, that go get settled on exactly
+# that version.
+for i in "${!versions[@]}"; do
+	case ${versions[$i]} in
+	v[0-9]*) ;;
+	*)
+		resolved=$(cd "$root" && go list -m -f '{{.Version}}' "github.com/consensys/gnark@${versions[$i]}")
+		echo "gnark ${versions[$i]} is $resolved"
+		versions[$i]=$resolved
+		;;
+	esac
+done
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

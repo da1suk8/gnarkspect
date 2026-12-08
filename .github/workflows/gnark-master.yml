@@ -1,0 +1,32 @@
+name: gnark master
+
+# The releases gnarkspect supports are tested on every push, by test.yml. This
+# runs the same script against gnark's master branch, which no release pins
+# yet, so that a change there shows before it is in a release. It is a workflow
+# of its own so that a failure here does not turn the badge of test.yml red:
+# what it reports is about gnark's next release, not about this repository's
+# last push.
+
+on:
+  schedule:
+    # Mondays, 03:17 UTC.
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gnark:
+    name: gnark master
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+      # master needs a newer Go than the one installed above. The go command
+      # fetches it, as long as it is allowed to. The script turns the branch
+      # into its pseudo-version and prints it, which says what was tested.
+      - name: test
+        run: GOTOOLCHAIN=auto scripts/test-gnark-versions.sh master
