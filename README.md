@@ -143,6 +143,7 @@ reported as the reason the circuit could not be checked.
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 | `-allow` | A file of findings to accept as they are, and of circuits to leave out. See [Accepting a finding](#accepting-a-finding) and [Leaving a circuit out](#leaving-a-circuit-out). |
 | `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](#unused-hint-outputs). |
+| `-each` | Print every finding on a line of its own. By default findings that belong together share a line; see [What it prints](#what-it-prints). |
 | `-json` | Print one JSON document in place of the report. See [JSON output](#json-output). |
 
 The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
@@ -247,6 +248,20 @@ circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) a
   changes, the wire ids with every edit. A reason can go after the name, or on
   a line of its own that starts with `//`. A whole report can be saved as the
   file: its summary and error lines are not read.
+- A line about several inputs is copied like any other:
+
+  ```
+  circuit/merkle.go:9: unconstrained-input: 20 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
+  ```
+
+  The `*` in the name stands for any index, so the entry accepts every input
+  the line is about. How many there are is not read: the entry still holds
+  when the path is sized to 32. To accept more or less than the line does,
+  change the name. `"Rows_*_*"` in place of `"Rows_1_*"` accepts every row,
+  and `"Proof_Path_3"` accepts one input; `-each` prints the line of each. A
+  `*` stands for an index only where it is a whole part of the name, with a
+  `_` or an end of the name on each side: `"Proof_Path_1*"` is taken as it is
+  written.
 - An entry that matches nothing is an error, with exit status 2. Left in the
   file, it would hide its finding the day that comes back:
 
@@ -415,10 +430,12 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   at, with the file named from the current directory, and no `position` if
   that was not found; see [What it prints](#what-it-prints).
 - An [accepted](#accepting-a-finding) finding is listed with `"allowed": true`.
-- Each unused hint output is a finding of its own: the calls that the report
-  puts on one line are not put together here. The unused outputs of gnark's
-  own hints are counted in `unused_in_gnark_hints` and are listed only with
-  `-gnark-hints`, each with `"in_gnark": true`.
+- Each finding is listed on its own, under its own name: the inputs and the
+  hint calls that the report puts on one line are not put together here. An
+  entry of the allow file that stands for several inputs marks each of them
+  `"allowed": true`. The unused outputs of gnark's own hints are counted in
+  `unused_in_gnark_hints` and are listed only with `-gnark-hints`, each with
+  `"in_gnark": true`.
 - Entries of the allow file that match nothing are listed in
   `stale_allow_entries`, each with its `file`, `line` and `message`. They are
   printed on standard error as well, as without `-json`.
@@ -527,7 +544,9 @@ To accept a finding in the test, name it by its key before looking at `Err`.
 ```
 
 The key of an input is `unconstrained-input:<name>`, the key of a hint output
-`unused-hint-output:<hint>#<output>`; `Finding.Key` returns it.
+`unused-hint-output:<hint>#<output>`; `Finding.Key` returns it. A `*` in place
+of an index stands for any index, as it does in a line of the report:
+`unconstrained-input:Proof_Path_*` accepts every element of the path.
 
 If the project has its own function that returns the compiled constraint
 system, call that instead of `frontend.Compile`. A system the project wrote to
@@ -576,6 +595,35 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - `, 1 allowed` after either count is a finding that was
   [accepted](#accepting-a-finding). It is counted and not listed.
 - A circuit with nothing to report prints the summary line alone.
+- Inputs whose names differ only in an index share a line: the elements of an
+  array, or one field of each element. The line gives their name with a `*`
+  where the index is, and says how many they are:
+
+  ```
+  unconstrained-input: 3 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
+  ```
+
+  The summary still counts inputs, not lines. Only an index that is not the
+  same in all of them becomes a `*`: `"Rows_1_*"` is the second row, and says
+  nothing about the first. The wire is that of the first input, and so is the
+  place the command puts in front. An element of a name that is made of
+  digits is taken to be an index, so the fields `Round_1` and `Round_2` share
+  a line as well.
+
+  A circuit that verifies another proof has such inputs by the hundred. One
+  made with gnark's `std/recursion/plonk` (v0.14.0, a BN254 proof verified
+  over BN254) has 1,440 unconstrained inputs under its verifying key, on 8
+  lines. These are two of them:
+
+  ```
+  recplonk/rec.go:21: unconstrained-input: 8 secret inputs "VerifyingKey_Kzg_G2_*_P_X_A0_Limbs_*" (first at wire 101) appear in no constraint
+  recplonk/rec.go:21: unconstrained-input: 352 secret inputs "VerifyingKey_Kzg_G2_*_Lines_1_*_R0_A0_Limbs_*" (first at wire 1173) appear in no constraint
+  ```
+
+  `-each` prints every finding on a line of its own; in a test, print each of
+  `report.Findings`. `report.Lines()` returns the lines with the findings each
+  is about. The error that `report.Err()` returns puts the same inputs
+  together, as `Proof_Path_* (secret, 3 inputs, first at wire 6)`.
 - The command starts the line of an input with the place the input is declared
   at, written the way a compiler writes one, so that an editor or a CI log
   leads there:
@@ -619,7 +667,7 @@ unused-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divM
 Outputs are numbered from 0 in the order the hint returns them. A hint called
 many times would repeat the same line, so calls that leave the same outputs
 unused share one line, which says how many calls there are and where the first
-one is.
+one is. `-each` prints a line for each output of each call.
 
 The unused outputs of gnark's own hints are counted in the summary and not
 listed, because nothing in the circuit can be changed about them. A product in

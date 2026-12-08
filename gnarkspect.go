@@ -159,10 +159,89 @@ func (f Finding) Key() string {
 	if f.Name == "" {
 		return ""
 	}
+	before, after := f.aroundName()
+	return before + f.Name + after
+}
+
+// aroundName returns what a key has before the name and after it.
+func (f Finding) aroundName() (before, after string) {
 	if f.Check == CheckUnusedHintOutput {
-		return f.Check + ":" + f.Name + "#" + strconv.Itoa(f.Output)
+		return f.Check + ":", "#" + strconv.Itoa(f.Output)
 	}
-	return f.Check + ":" + f.Name
+	return f.Check + ":", ""
+}
+
+// The name of an input is made of the names of struct fields and the indexes
+// of arrays and slices, joined with underscores: Proof.Path[2] is
+// "Proof_Path_2". An element that is made of digits is taken to be an index.
+// That is a guess where a field is itself called "Round_2", and a harmless
+// one: the fields "Round_1" and "Round_2" are then put on one line as the
+// elements of an array would be.
+//
+// anyIndex stands for an index, in a line of a report and in a key given to
+// Report.Allow.
+const (
+	nameSeparator = "_"
+	anyIndex      = "*"
+)
+
+func isIndex(element string) bool {
+	for i := 0; i < len(element); i++ {
+		if element[i] < '0' || element[i] > '9' {
+			return false
+		}
+	}
+	return element != ""
+}
+
+// indexShape returns name with every index replaced by anyIndex, which is
+// what two names have in common when they differ only in indexes. ok is false
+// when the name has no index. It is false as well when an element of the name
+// is anyIndex already, which the tag of a field can make it: such a name is
+// left as it is, so that every anyIndex in a line of a report stands for
+// indexes.
+func indexShape(name string) (shape string, ok bool) {
+	elements := strings.Split(name, nameSeparator)
+	for i, e := range elements {
+		switch {
+		case e == anyIndex:
+			return "", false
+		case isIndex(e):
+			elements[i], ok = anyIndex, true
+		}
+	}
+	if !ok {
+		return "", false
+	}
+	return strings.Join(elements, nameSeparator), true
+}
+
+// matchesName reports whether the name of a finding is one the pattern stands
+// for: the two are the same, element by element, but for the elements of the
+// pattern that are anyIndex, where the name has an index.
+func matchesName(pattern, name string) bool {
+	for {
+		p, restOfPattern, morePattern := strings.Cut(pattern, nameSeparator)
+		n, restOfName, moreName := strings.Cut(name, nameSeparator)
+		if p != n && !(p == anyIndex && isIndex(n)) {
+			return false
+		}
+		if !morePattern || !moreName {
+			return morePattern == moreName
+		}
+		pattern, name = restOfPattern, restOfName
+	}
+}
+
+// matchesKey reports whether key, as given to Report.Allow, stands for the
+// finding without being its key: it is the key with anyIndex in place of some
+// of the indexes in the name.
+func (f Finding) matchesKey(key string) bool {
+	before, after := f.aroundName()
+	if f.Name == "" || len(key) < len(before)+len(after) || !strings.HasPrefix(key, before) || !strings.HasSuffix(key, after) {
+		return false
+	}
+	return matchesName(key[len(before):len(key)-len(after)], f.Name)
 }
 
 // unnamed is printed in place of a name the system does not carry.
@@ -175,12 +254,47 @@ func (f Finding) quotedName() string {
 	return fmt.Sprintf("%q", f.Name)
 }
 
-// String is the one line a finding is reported as.
+// String is the one line a finding is reported as when it has the line to
+// itself. A report puts findings that belong together on one line; see
+// Report.Lines.
 func (f Finding) String() string {
 	if f.Check == CheckUnusedHintOutput {
 		return hintSite{name: f.Name, outputs: []int{f.Output}, calls: 1, wire: f.Wire}.String()
 	}
 	return fmt.Sprintf("%s: %s input %s (wire %d) appears in no constraint", f.Check, f.Kind, f.quotedName(), f.Wire)
+}
+
+// sharedName is the one name the inputs of a group are reported under. Their
+// names differ in indexes alone. The name has anyIndex in place of each index
+// that is not the same in all of them: the index that is the same stays, so
+// that the name says no more than was found.
+func sharedName(group []Finding) string {
+	elements := strings.Split(group[0].Name, nameSeparator)
+	differs := make([]bool, len(elements))
+	for _, f := range group[1:] {
+		for i, e := range strings.Split(f.Name, nameSeparator) {
+			if e != elements[i] {
+				differs[i] = true
+			}
+		}
+	}
+	for i := range elements {
+		if differs[i] {
+			elements[i] = anyIndex
+		}
+	}
+	return strings.Join(elements, nameSeparator)
+}
+
+// inputsLine is the one line that the inputs of a group are reported as. They
+// are in wire order.
+func inputsLine(group []Finding) string {
+	first := group[0]
+	if len(group) == 1 {
+		return first.String()
+	}
+	return fmt.Sprintf("%s: %d %s inputs %q (first at wire %d) appear in no constraint",
+		first.Check, len(group), first.Kind, sharedName(group), first.Wire)
 }
 
 // A hintSite is what one line about hints reports: a hint function, and a set
@@ -190,6 +304,8 @@ type hintSite struct {
 	outputs []int // the outputs one call leaves unused, in order
 	calls   int   // how many calls leave exactly those unused
 	wire    int   // the first such wire of the first such call
+
+	findings []Finding // of all those calls
 }
 
 func (s hintSite) String() string {
@@ -215,15 +331,14 @@ func (s hintSite) String() string {
 // hintSites folds the hint findings into the lines they are reported as. A
 // hint in a loop, or inside a gadget used many times, drops the same outputs
 // on every call; those calls become one line that says how many there are.
-// The findings about gnark's own hints are left out unless gnarkToo is set.
-func (r *Report) hintSites(gnarkToo bool) []hintSite {
+func (r *Report) hintSites() []hintSite {
 	var (
 		sites []hintSite
 		index = map[string]int{} // hint name and unused outputs, to position in sites
 	)
 	for i := 0; i < len(r.Findings); {
 		f := r.Findings[i]
-		if f.Check != CheckUnusedHintOutput || (f.InGnark() && !gnarkToo) {
+		if f.Check != CheckUnusedHintOutput {
 			i++
 			continue
 		}
@@ -238,16 +353,86 @@ func (r *Report) hintSites(gnarkToo bool) []hintSite {
 				break
 			}
 			site.outputs = append(site.outputs, g.Output)
+			site.findings = append(site.findings, g)
 			key += "\x00" + strconv.Itoa(g.Output)
 		}
 		if at, ok := index[key]; ok {
 			sites[at].calls++
+			sites[at].findings = append(sites[at].findings, site.findings...)
 			continue
 		}
 		index[key] = len(sites)
 		sites = append(sites, site)
 	}
 	return sites
+}
+
+// A Line is one line a report prints under its summary line, and the findings
+// the line is about. They are one finding, or several that belong together:
+//
+//   - Inputs of one kind whose names differ only in indexes, as the elements
+//     of an array do. The line names them all at once, with a "*" in place of
+//     each index that is not the same in all of them, and says how many they
+//     are.
+//   - The outputs of one hint that its calls leave unused, when every call
+//     leaves the same ones unused. The line says how many calls there are.
+//
+// Findings is never empty, and holds the findings in the order Report.Findings
+// has them. The wire a line of several findings names is that of the first.
+type Line struct {
+	Text     string
+	Findings []Finding
+}
+
+// Lines returns the lines under the summary line: the unconstrained inputs,
+// each at the place of its first finding, then the unused hint outputs. The
+// lines about gnark's own hints are among them. Those are the lines Verbose
+// prints; String leaves out the ones whose findings are InGnark.
+//
+// Each finding of the report is on exactly one line.
+func (r *Report) Lines() []Line {
+	var lines []Line
+	for _, group := range r.inputGroups() {
+		lines = append(lines, Line{Text: inputsLine(group), Findings: group})
+	}
+	for _, s := range r.hintSites() {
+		lines = append(lines, Line{Text: s.String(), Findings: s.findings})
+	}
+	return lines
+}
+
+// inputGroups puts the findings that are not about hints into the groups that
+// are reported at once: those of one check and one kind whose names differ
+// only in indexes. A finding like no other is a group of one. The groups are
+// in the order of their first findings, and so are the findings of each.
+func (r *Report) inputGroups() [][]Finding {
+	type key struct {
+		check string
+		kind  Kind
+		shape string
+	}
+	var (
+		groups [][]Finding
+		index  = map[key]int{} // to position in groups
+	)
+	for _, f := range r.Findings {
+		if f.Check == CheckUnusedHintOutput {
+			continue
+		}
+		shape, indexed := indexShape(f.Name)
+		if !indexed {
+			groups = append(groups, []Finding{f})
+			continue
+		}
+		k := key{f.Check, f.Kind, shape}
+		if at, ok := index[k]; ok {
+			groups[at] = append(groups[at], f)
+			continue
+		}
+		index[k] = len(groups)
+		groups = append(groups, []Finding{f})
+	}
+	return groups
 }
 
 // A Report is the result of analysing one constraint system.
@@ -292,8 +477,10 @@ func count(findings []Finding, check string) int {
 	return n
 }
 
-// String is a summary line, then one line per unconstrained input, then the
-// unused hint outputs, folded as hintSites describes.
+// String is a summary line, then the lines of the unconstrained inputs, then
+// those of the unused hint outputs. Findings that belong together share a
+// line, as Lines describes. To print every finding on a line of its own,
+// print each of Findings.
 //
 // The unused outputs of gnark's own hints are counted in the summary and not
 // listed: there is nothing in the circuit to change about them. Verbose lists
@@ -337,14 +524,11 @@ func (r *Report) format(gnarkToo bool) string {
 		}
 	}
 	b.WriteByte('\n')
-	for _, f := range r.Findings {
-		if f.Check != CheckUnusedHintOutput {
-			b.WriteString(f.String())
-			b.WriteByte('\n')
+	for _, l := range r.Lines() {
+		if l.Findings[0].InGnark() && !gnarkToo {
+			continue
 		}
-	}
-	for _, s := range r.hintSites(gnarkToo) {
-		b.WriteString(s.String())
+		b.WriteString(l.Text)
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -356,20 +540,51 @@ func (r *Report) format(gnarkToo bool) string {
 // of listing them. The key of a hint output stands for that output in every
 // call of the hint that leaves it unused.
 //
+// A key may stand for the inputs whose names differ only in indexes, the way
+// a line of a report does: where an index is in the name, the key has a "*".
+// "unconstrained-input:Proof_Path_*" is Proof_Path_0, Proof_Path_1 and so on,
+// however many there are, and "unconstrained-input:Rows_1_*" is the second of
+// the Rows alone. A "*" stands for an index and nothing else, and has to be
+// all there is between two underscores.
+//
+// The tag of a field can give an input a name that has such a "*" in it. A
+// key is the key of that input first. It stands for the inputs that have an
+// index there as well.
+//
 // Allow returns the keys that matched no finding, in the order given. A list
 // of accepted findings kept next to a circuit should fail on those: an entry
 // that outlives the finding it was written for hides that finding when it
 // comes back.
 func (r *Report) Allow(keys ...string) (unmatched []string) {
 	matched := make(map[string]bool, len(keys))
+	// The keys that may stand for several findings. Such a key and the key
+	// of a finding it stands for have as many separators, which is what a
+	// finding looks them up by.
+	patterns := map[int][]string{}
 	for _, k := range keys {
+		if _, again := matched[k]; !again && strings.Contains(k, anyIndex) {
+			n := strings.Count(k, nameSeparator)
+			patterns[n] = append(patterns[n], k)
+		}
 		matched[k] = false
 	}
 	var kept []Finding
 	for _, f := range r.Findings {
 		k := f.Key()
+		allowed := false
 		if _, ok := matched[k]; ok && k != "" {
-			matched[k] = true
+			matched[k], allowed = true, true
+		}
+		// Every key that fits is marked, not the first alone: a key comes
+		// back only when no finding is left for it.
+		if len(patterns) > 0 {
+			for _, p := range patterns[strings.Count(k, nameSeparator)] {
+				if f.matchesKey(p) {
+					matched[p], allowed = true, true
+				}
+			}
+		}
+		if allowed {
 			r.Allowed = append(r.Allowed, f)
 			continue
 		}
@@ -396,6 +611,10 @@ func orUnknown(s string) string {
 // none. It mirrors what gnark's CheckUnconstrainedWires returns, so the same
 // result can be surfaced either as a report or as a compile error. Like that
 // function, it does not fail on an unused hint output.
+//
+// The error counts the inputs and then names them, one to a line. The inputs
+// that share a line of the report share a line here, under the same name with
+// a "*" in it; see Lines.
 func (r *Report) Err() error {
 	n := count(r.Findings, CheckUnconstrainedInput)
 	if n == 0 {
@@ -403,15 +622,20 @@ func (r *Report) Err() error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d unconstrained input(s):", n)
-	for _, f := range r.Findings {
-		if f.Check != CheckUnconstrainedInput {
+	for _, group := range r.inputGroups() {
+		first := group[0]
+		if first.Check != CheckUnconstrainedInput {
 			continue
 		}
-		name := f.Name
+		if len(group) > 1 {
+			fmt.Fprintf(&b, "\n\t%s (%s, %d inputs, first at wire %d)", sharedName(group), first.Kind, len(group), first.Wire)
+			continue
+		}
+		name := first.Name
 		if name == "" {
 			name = unnamed
 		}
-		fmt.Fprintf(&b, "\n\t%s (%s, wire %d)", name, f.Kind, f.Wire)
+		fmt.Fprintf(&b, "\n\t%s (%s, wire %d)", name, first.Kind, first.Wire)
 	}
 	return errors.New(b.String())
 }

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 )
 
 // What the generated test hands back, and the two ways it is printed.
@@ -41,9 +40,11 @@ type circuitResult struct {
 // reportResult is the library's Report of one circuit, with everything the
 // command would need the library for already turned into text.
 type reportResult struct {
-	// Text is what the library prints for the report: the summary line and
-	// the lines of the findings.
-	Text string
+	// Summary is the first line the library prints for the report, and Lines
+	// are the lines under it. A line is about one finding or about several
+	// that the library puts together; with -each it is about one.
+	Summary string
+	Lines   []string
 
 	Gnark        string
 	Shape        string
@@ -74,10 +75,12 @@ type findingResult struct {
 	Allowed bool
 	InGnark bool
 
-	// Text is the line the library prints for an unconstrained input, by which
-	// the line is found again in the report's Text. Fields are the struct
-	// fields that lead to the input; see position.go.
-	Text   string
+	// Line says which of the report's Lines the finding is on. It is -1 for a
+	// finding that is on none, which an accepted one is.
+	Line int
+
+	// Fields are the struct fields that lead to an unconstrained input; see
+	// position.go.
 	Fields []fieldStep
 
 	// at is where the input is declared, once locate has found it.
@@ -194,16 +197,26 @@ func (r *packageResult) writeText(w io.Writer) {
 //	circuit.go:37: unconstrained-input: public input "Nonce" (wire 2) appears in no constraint
 //
 // An input whose declaration was not found has its line as the library made
-// it.
+// it. A line about several findings names the wire of the first of them, and
+// the place in front is that of the first as well. Which check the line comes
+// from makes no difference here.
 func (r *reportResult) writeText(w io.Writer) {
-	places := map[string]string{}
+	places := make([]string, len(r.Lines))
+	taken := make([]bool, len(r.Lines))
+	// The inputs are in the order of their wires, so the first one met on a
+	// line is the first of the line. A hint has no place.
 	for _, f := range r.Findings {
-		if f.at != nil && f.Text != "" {
-			places[f.Text] = fmt.Sprintf("%s:%d: ", f.at.File, f.at.Line)
+		if f.Line < 0 || f.Line >= len(r.Lines) || taken[f.Line] {
+			continue
+		}
+		taken[f.Line] = true
+		if f.at != nil {
+			places[f.Line] = fmt.Sprintf("%s:%d: ", f.at.File, f.at.Line)
 		}
 	}
-	for _, line := range strings.SplitAfter(r.Text, "\n") {
-		fmt.Fprint(w, places[strings.TrimSuffix(line, "\n")], line)
+	fmt.Fprintln(w, r.Summary)
+	for i, line := range r.Lines {
+		fmt.Fprintf(w, "%s%s\n", places[i], line)
 	}
 }
 

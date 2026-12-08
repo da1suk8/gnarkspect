@@ -28,6 +28,16 @@ import (
 // The place is not read either. It moves like a wire id does, and a line
 // copied before the report had it is the same entry.
 //
+// A report puts the inputs whose names differ only in an index on one line,
+// with a "*" in the name where the index is:
+//
+//	circuit/merkle.go:9: unconstrained-input: 20 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
+//
+// That line is an entry like the others, and is read no other way: the name
+// goes to the library with the "*" in it, and it is Report.Allow that takes a
+// "*" to stand for any index. How many inputs the line counts is not read, so
+// the entry holds when there are more of them or fewer.
+//
 // A circuit is left out of the run by a line of another kind under its name:
 //
 //	# example.org/zkapp/bench

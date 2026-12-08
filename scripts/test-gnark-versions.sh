@@ -16,11 +16,12 @@
 # files of example/ are copied into the throwaway module and run there too,
 # because they are what people copy into modules on other gnark versions.
 # Last, cmd/gnarkspect is run on the throwaway module, whose circuits are now
-# the ones of example/: once as it is first tried, once with its own report as
-# the list of findings to accept, and once with -json. One of the circuits has
-# a slice to size, so the run gets through only if the command takes that
-# circuit from the GnarkspectCircuits function of example/. A last run names
-# that circuit by its type, and has to end with the slice reported as empty.
+# the ones of example/: once as it is first tried, once with -each, once with
+# its own report as the list of findings to accept, and once with -json. One of
+# the circuits has a slice to size, so the run gets through only if the command
+# takes that circuit from the GnarkspectCircuits function of example/. A last
+# run names that circuit by its type, and has to end with the slice reported as
+# empty.
 #
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
@@ -76,6 +77,11 @@ cli="$tmp/gnarkspect"
 # in OneInputUnused, which the command finds by walking the circuit the way
 # this gnark names its inputs.
 #
+# A run with -each has to print the same report. No circuit of example/ has
+# two findings that share a line, so a line for each finding is the same
+# lines; what the run shows is that this gnark compiles that way of listing
+# them too.
+#
 # The report is then handed back with -allow, as the list of findings to
 # accept. That run has to count them, list none and exit with 0.
 #
@@ -86,7 +92,7 @@ cli="$tmp/gnarkspect"
 # value. The command tells a slice nobody sized by its being nil, so this
 # gnark has to have left the slice nil when it compiled the circuit.
 check_cli() {
-	local want=$1 before after out status nonce allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
+	local want=$1 before after out each status nonce allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
 	nonce=$(awk '/^type OneInputUnused /{found=1} found && /Nonce /{print NR; exit}' circuit.go)
 	before=$(cat go.mod go.sum | cksum)
 	out=$("$cli" 2>&1) && status=0 || status=$?
@@ -104,6 +110,16 @@ check_cli() {
 		! grep -q '^gnarkspect: 4 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked$' <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
+		return 1
+	fi
+
+	each=$("$cli" -each 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 1 ] ||
+		[ "$before" != "$after" ] ||
+		[ "$each" != "$out" ]; then
+		echo "cmd/gnarkspect -each: exit status $status (want 1), or its report is not the one without -each, or the module is not as expected:" >&2
+		echo "$each" >&2
 		return 1
 	fi
 

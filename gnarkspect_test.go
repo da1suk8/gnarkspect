@@ -498,6 +498,275 @@ func TestAllow(t *testing.T) {
 	}
 }
 
+// arrays is a circuit with arrays of inputs. It is declared here because no
+// circuit of internal/circuits has one. gnark names the elements of an array
+// with their index, and the lines of a report are put together by that.
+//
+// It adds up the first of its rows, and leaves the second row and the path
+// alone.
+type arrays struct {
+	Root frontend.Variable `gnark:",public"`
+	Path [3]frontend.Variable
+	Rows [2][2]frontend.Variable
+}
+
+func (c *arrays) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Add(c.Rows[0][0], c.Rows[0][1]), c.Root)
+	return nil
+}
+
+// TestInputsOfAnArrayShareALine: the elements of an array that are not used
+// are one line of the report, which names them with a "*" for the index and
+// says how many they are. Every gnark has to name them the way the line is
+// made from, on both shapes.
+func TestInputsOfAnArrayShareALine(t *testing.T) {
+	for _, b := range builders {
+		r := analyze(t, b.compile, &arrays{})
+		if got := names(r); !equal(got, []string{"Path_0", "Path_1", "Path_2", "Rows_1_0", "Rows_1_1"}) {
+			t.Fatalf("%s: unconstrained inputs = %v, want the path and the second row", b.name, got)
+		}
+		lines := strings.Split(strings.TrimRight(r.String(), "\n"), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("%s: got %d lines, want a summary and two lines of findings:\n%s", b.name, len(lines), r)
+		}
+		// The summary counts the inputs, not the lines.
+		if want := ", 1 public and 7 secret inputs: 5 unconstrained; no hints"; !strings.HasSuffix(lines[0], want) {
+			t.Errorf("%s: summary = %q, want it to end with %q", b.name, lines[0], want)
+		}
+		if want := `unconstrained-input: 3 secret inputs "Path_*" (first at wire ` + strconv.Itoa(r.Findings[0].Wire) + `) appear in no constraint`; lines[1] != want {
+			t.Errorf("%s: line = %q, want %q", b.name, lines[1], want)
+		}
+		// Only the second row is in the line, and the line says so.
+		if want := `unconstrained-input: 2 secret inputs "Rows_1_*" (first at wire ` + strconv.Itoa(r.Findings[3].Wire) + `) appear in no constraint`; lines[2] != want {
+			t.Errorf("%s: line = %q, want %q", b.name, lines[2], want)
+		}
+
+		// The error puts them together the same way, under the same names.
+		wantErr := "5 unconstrained input(s):" +
+			"\n\tPath_* (secret, 3 inputs, first at wire " + strconv.Itoa(r.Findings[0].Wire) + ")" +
+			"\n\tRows_1_* (secret, 2 inputs, first at wire " + strconv.Itoa(r.Findings[3].Wire) + ")"
+		if err := r.Err(); err == nil || err.Error() != wantErr {
+			t.Errorf("%s: Err() = %v, want %q", b.name, err, wantErr)
+		}
+
+		// A key with a "*" stands for the inputs of such a line. The first row
+		// is used, so nothing is left for the key that names it.
+		unmatched := r.Allow("unconstrained-input:Path_*", "unconstrained-input:Rows_0_*", "unconstrained-input:Rows_*_1")
+		if !equal(unmatched, []string{"unconstrained-input:Rows_0_*"}) {
+			t.Errorf("%s: unmatched = %v, want the key of the row that is used", b.name, unmatched)
+		}
+		if got := names(r); !equal(got, []string{"Rows_1_0"}) || len(r.Allowed) != 4 {
+			t.Errorf("%s: Findings = %v, Allowed = %v; want Rows_1_0 left and four accepted", b.name, got, r.Allowed)
+		}
+		// What is left has a line to itself again, with its own name.
+		if want := ": 1 unconstrained, 4 allowed; no hints\n" + r.Findings[0].String() + "\n"; !strings.HasSuffix(r.String(), want) || strings.Contains(r.String(), "*") {
+			t.Errorf("%s: report = %q, want it to end with %q", b.name, r, want)
+		}
+		wantErr = "1 unconstrained input(s):\n\tRows_1_0 (secret, wire " + strconv.Itoa(r.Findings[0].Wire) + ")"
+		if err := r.Err(); err == nil || err.Error() != wantErr {
+			t.Errorf("%s: Err() = %v, want %q", b.name, err, wantErr)
+		}
+	}
+}
+
+// input is an unconstrained input, for the tests that build findings by hand.
+func input(kind gnarkspect.Kind, wire int, name string) gnarkspect.Finding {
+	return gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Kind: kind, Wire: wire, Name: name}
+}
+
+// TestInputLinesFoldByIndex builds the findings by hand to pin which inputs
+// share a line and what the line says.
+func TestInputLinesFoldByIndex(t *testing.T) {
+	const public, secret = gnarkspect.KindPublic, gnarkspect.KindSecret
+	r := &gnarkspect.Report{HintsChecked: true, Findings: []gnarkspect.Finding{
+		input(public, 1, "Root"),
+		input(public, 2, "Keys_0"), // public, and not with the secret ones
+		input(secret, 3, "Keys_1"),
+		input(secret, 4, "Keys_2"),
+		input(secret, 5, "Path_0_Left"), // a line is where the first of its inputs is
+		input(secret, 6, "Alone_7"),     // one input keeps its name
+		input(secret, 7, "Path_1_Left"),
+		input(secret, 8, "Rows_1_0_Limbs_0"), // the index that is the same in all stays
+		input(secret, 9, "Rows_1_2_Limbs_0"),
+		input(secret, 10, "Rows_1_2_Limbs_3"),
+		input(secret, 11, "Path_0_Right"), // another field, another line
+		input(secret, 12, "Path_5_Right"),
+		input(secret, 13, "x_*_0"), // a "*" that is in the name: left alone
+		input(secret, 14, "x_*_1"),
+		input(secret, 15, ""), // without a name
+		input(secret, 16, ""),
+		input(secret, 17, "Round_1"), // a field of that name is taken for an element
+		input(secret, 18, "Round_2"),
+		input(secret, 19, "A1_x"), // not an index: digits and nothing else are one
+		input(secret, 20, "A2_x"),
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 31, Name: "pkg.h_1", Output: 1},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 41, Name: "pkg.h_2", Output: 1},
+	}, NbHintOutputs: 4}
+
+	want := []string{
+		`gnarkspect: gnark (unknown version), unknown, 0 constraints, 0 public and 0 secret inputs: 20 unconstrained; 4 hint outputs: 2 unused`,
+		`unconstrained-input: public input "Root" (wire 1) appears in no constraint`,
+		`unconstrained-input: public input "Keys_0" (wire 2) appears in no constraint`,
+		`unconstrained-input: 2 secret inputs "Keys_*" (first at wire 3) appear in no constraint`,
+		`unconstrained-input: 2 secret inputs "Path_*_Left" (first at wire 5) appear in no constraint`,
+		`unconstrained-input: secret input "Alone_7" (wire 6) appears in no constraint`,
+		`unconstrained-input: 3 secret inputs "Rows_1_*_Limbs_*" (first at wire 8) appear in no constraint`,
+		`unconstrained-input: 2 secret inputs "Path_*_Right" (first at wire 11) appear in no constraint`,
+		`unconstrained-input: secret input "x_*_0" (wire 13) appears in no constraint`,
+		`unconstrained-input: secret input "x_*_1" (wire 14) appears in no constraint`,
+		`unconstrained-input: secret input <unnamed> (wire 15) appears in no constraint`,
+		`unconstrained-input: secret input <unnamed> (wire 16) appears in no constraint`,
+		`unconstrained-input: 2 secret inputs "Round_*" (first at wire 17) appear in no constraint`,
+		`unconstrained-input: secret input "A1_x" (wire 19) appears in no constraint`,
+		`unconstrained-input: secret input "A2_x" (wire 20) appears in no constraint`,
+		// The name of a hint is the name of a function, which has no index.
+		`unused-hint-output: output 1 of hint "pkg.h_1" is read by no constraint and no other hint (wire 31)`,
+		`unused-hint-output: output 1 of hint "pkg.h_2" is read by no constraint and no other hint (wire 41)`,
+	}
+	if got := r.String(); got != strings.Join(want, "\n")+"\n" {
+		t.Errorf("report:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+	}
+
+	// Lines has the same lines, each with the findings it is about. Every
+	// finding is on one line, and the findings of a line are in wire order.
+	lines := r.Lines()
+	if len(lines) != len(want)-1 {
+		t.Fatalf("Lines() has %d lines, want %d", len(lines), len(want)-1)
+	}
+	wires := [][]int{{1}, {2}, {3, 4}, {5, 7}, {6}, {8, 9, 10}, {11, 12}, {13}, {14}, {15}, {16}, {17, 18}, {19}, {20}, {31}, {41}}
+	for i, l := range lines {
+		var got []int
+		for _, f := range l.Findings {
+			got = append(got, f.Wire)
+		}
+		if l.Text != want[i+1] || len(got) != len(wires[i]) {
+			t.Errorf("line %d = %q with the findings at wires %v, want %q with %v", i, l.Text, got, want[i+1], wires[i])
+			continue
+		}
+		for j := range got {
+			if got[j] != wires[i][j] {
+				t.Errorf("line %d has the findings at wires %v, want %v", i, got, wires[i])
+				break
+			}
+		}
+	}
+}
+
+// TestLinesHaveGnarkOwnHints: Lines is what Verbose prints. The lines about
+// gnark's own hints are among them, for the caller to leave out as String
+// does, and the calls of a hint that share a line are all in its findings.
+func TestLinesHaveGnarkOwnHints(t *testing.T) {
+	unused := func(name string, start, output int) gnarkspect.Finding {
+		return gnarkspect.Finding{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: start + output, Name: name, Output: output}
+	}
+	const own = "github.com/consensys/gnark/std/math/emulated.mulHint"
+	r := &gnarkspect.Report{HintsChecked: true, NbHintOutputs: 40, Findings: []gnarkspect.Finding{
+		input(gnarkspect.KindSecret, 1, "Path_0"),
+		input(gnarkspect.KindSecret, 2, "Path_1"),
+		unused("pkg.A", 10, 1), unused("pkg.A", 10, 2),
+		unused(own, 20, 1),
+		unused("pkg.A", 30, 1), unused("pkg.A", 30, 2),
+		unused(own, 40, 1),
+	}}
+	var text, listed []string
+	total := 0
+	for _, l := range r.Lines() {
+		if len(l.Findings) == 0 {
+			t.Fatalf("the line %q has no findings", l.Text)
+		}
+		total += len(l.Findings)
+		text = append(text, l.Text)
+		if !l.Findings[0].InGnark() {
+			listed = append(listed, l.Text)
+		}
+	}
+	if total != len(r.Findings) {
+		t.Errorf("the lines have %d findings, the report %d", total, len(r.Findings))
+	}
+	summary := strings.SplitN(r.String(), "\n", 2)[0]
+	if got, want := summary+"\n"+strings.Join(text, "\n")+"\n", r.Verbose(); got != want {
+		t.Errorf("the summary and the lines:\n%s\nVerbose:\n%s", got, want)
+	}
+	if got, want := summary+"\n"+strings.Join(listed, "\n")+"\n", r.String(); got != want {
+		t.Errorf("the summary and the lines that are not about gnark's own hints:\n%s\nString:\n%s", got, want)
+	}
+	want := []string{
+		`unconstrained-input: 2 secret inputs "Path_*" (first at wire 1) appear in no constraint`,
+		`unused-hint-output: outputs 1, 2 of hint "pkg.A" are read by no constraint and no other hint in 2 calls (first at wire 11)`,
+		`unused-hint-output: output 1 of hint "` + own + `" is read by no constraint and no other hint in 2 calls (first at wire 21)`,
+	}
+	if !equal(text, want) {
+		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(text, "\n"), strings.Join(want, "\n"))
+	}
+	if lines := r.Lines(); len(lines) == 3 && (len(lines[1].Findings) != 4 || len(lines[2].Findings) != 2) {
+		t.Errorf("the lines about hints have %d and %d findings, want the 4 of the two calls of pkg.A and the 2 of gnark's hint", len(lines[1].Findings), len(lines[2].Findings))
+	}
+}
+
+// TestAllowKeysWithAnyIndex pins what a key with a "*" stands for: the inputs
+// that have an index where the key has the "*", and are the same everywhere
+// else.
+func TestAllowKeysWithAnyIndex(t *testing.T) {
+	const secret = gnarkspect.KindSecret
+	findings := []gnarkspect.Finding{
+		input(secret, 1, "Path_0"),
+		input(secret, 2, "Path_1"),
+		input(secret, 3, "Path_10"),
+		input(secret, 4, "Path_0_Left"),
+		input(secret, 5, "Path_x"),
+		input(secret, 6, "Rows_0_1"),
+		input(secret, 7, "Rows_1_0"),
+		input(secret, 8, "Rows_1_1"),
+		input(secret, 9, "x_*_0"), // named so by the tag of its field
+		input(secret, 10, "x_3_0"),
+		input(secret, 11, "0_Top"),
+		input(secret, 12, ""),
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 21, Name: "pkg.h_1", Output: 1},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 22, Name: "pkg.h_1", Output: 2},
+	}
+	const in, hint = gnarkspect.CheckUnconstrainedInput + ":", gnarkspect.CheckUnusedHintOutput + ":"
+	cases := []struct {
+		name      string
+		keys      []string
+		allowed   []int // wires
+		unmatched []string
+	}{
+		{"an index of any length", []string{in + "Path_*"}, []int{1, 2, 3}, nil},
+		{"the index named, and the others left", []string{in + "Rows_1_*"}, []int{7, 8}, nil},
+		{"any index in two places", []string{in + "Rows_*_*"}, []int{6, 7, 8}, nil},
+		{"any index in the first place alone", []string{in + "Rows_*_1"}, []int{6, 8}, nil},
+		{"an index at the start of the name", []string{in + "*_Top"}, []int{11}, nil},
+		{"what is no index is not matched", []string{in + "Path_*_Left", in + "*_x", in + "Path_*_*"}, []int{4}, []string{in + "*_x", in + "Path_*_*"}},
+		{"a \"*\" beside something else is not one", []string{in + "Path_1*", in + "Pa*_0", in + "*"}, nil, []string{in + "Path_1*", in + "Pa*_0", in + "*"}},
+		{"another check", []string{"other-check:Path_*", "Path_*"}, nil, []string{"other-check:Path_*", "Path_*"}},
+		// Both keys stand for Path_1, and neither comes back.
+		{"a finding under two keys", []string{in + "Path_1", in + "Path_*", in + "Path_*"}, []int{1, 2, 3}, nil},
+		{"a key given twice comes back once", []string{in + "Gone_*", in + "Gone_*"}, nil, []string{in + "Gone_*"}},
+		// The key is that of the input with the "*" in its name, and stands
+		// for the input with an index there as well.
+		{"a \"*\" that is in a name", []string{in + "x_*_0"}, []int{9, 10}, nil},
+		{"the output of a hint stays part of the key", []string{hint + "pkg.h_*#1", hint + "pkg.h_*#3", hint + "pkg.h_*"}, []int{21}, []string{hint + "pkg.h_*#3", hint + "pkg.h_*"}},
+	}
+	for _, tc := range cases {
+		r := &gnarkspect.Report{Findings: append([]gnarkspect.Finding(nil), findings...)}
+		unmatched := r.Allow(tc.keys...)
+		if !equal(unmatched, tc.unmatched) {
+			t.Errorf("%s: unmatched = %q, want %q", tc.name, unmatched, tc.unmatched)
+		}
+		var got []int
+		for _, f := range r.Allowed {
+			got = append(got, f.Wire)
+		}
+		ok := len(got) == len(tc.allowed) && len(r.Findings)+len(r.Allowed) == len(findings)
+		for i := 0; ok && i < len(got); i++ {
+			ok = got[i] == tc.allowed[i]
+		}
+		if !ok {
+			t.Errorf("%s: allowed the findings at wires %v and left %d, want %v and %d", tc.name, got, len(r.Findings), tc.allowed, len(findings)-len(tc.allowed))
+		}
+	}
+}
+
 // opaque is a compiled system behind a type that is not laid out the way gnark
 // lays one out. Its constraints can be walked; its instructions cannot be
 // reached.
@@ -566,6 +835,39 @@ func TestErrIgnoresHintOutputs(t *testing.T) {
 
 	r.Findings = append(r.Findings, gnarkspect.Finding{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindPublic, Wire: 1, Name: "Nonce"})
 	want := "1 unconstrained input(s):\n\tNonce (public, wire 1)"
+	if err := r.Err(); err == nil || err.Error() != want {
+		t.Errorf("Err() = %v, want %q", err, want)
+	}
+}
+
+// TestErrFoldsByIndex: the error is what a failing test prints, so the inputs
+// that share a line of the report share a line of the error, each such line at
+// the place of its first input. An input with a line to itself is written as
+// it always was, and the first line still counts inputs.
+func TestErrFoldsByIndex(t *testing.T) {
+	r := &gnarkspect.Report{HintsChecked: true, NbHintOutputs: 2, Findings: []gnarkspect.Finding{
+		input(gnarkspect.KindPublic, 1, "Nonce"),
+		// Of two kinds, so not of one line.
+		input(gnarkspect.KindPublic, 2, "Pub_0"),
+		input(gnarkspect.KindSecret, 3, "Pub_1"),
+		input(gnarkspect.KindSecret, 4, "Rows_1_0"),
+		input(gnarkspect.KindSecret, 5, "Rows_1_1"),
+		{Check: gnarkspect.CheckUnconstrainedInput, Kind: gnarkspect.KindSecret, Wire: 6},
+		{Check: gnarkspect.CheckUnusedHintOutput, Kind: gnarkspect.KindHintOutput, Wire: 9, Name: "pkg.Hint", Output: 1},
+		input(gnarkspect.KindSecret, 10, "Path_0"),
+		input(gnarkspect.KindSecret, 12, "Path_2"),
+		input(gnarkspect.KindSecret, 15, "Path_5"),
+		// Far from the rest of its row, and on their line all the same.
+		input(gnarkspect.KindSecret, 20, "Rows_1_3"),
+	}}
+
+	want := "10 unconstrained input(s):" +
+		"\n\tNonce (public, wire 1)" +
+		"\n\tPub_0 (public, wire 2)" +
+		"\n\tPub_1 (secret, wire 3)" +
+		"\n\tRows_1_* (secret, 3 inputs, first at wire 4)" +
+		"\n\t<unnamed> (secret, wire 6)" +
+		"\n\tPath_* (secret, 3 inputs, first at wire 10)"
 	if err := r.Err(); err == nil || err.Error() != want {
 		t.Errorf("Err() = %v, want %q", err, want)
 	}

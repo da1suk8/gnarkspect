@@ -38,8 +38,11 @@
 //
 // A report of more than one circuit ends with a line that counts them. The
 // line of an unconstrained input starts with the file and the line the input
-// is declared at, where that could be found; see position.go. -json prints one
-// JSON document in place of the report; see result.go.
+// is declared at, where that could be found; see position.go. Findings that
+// belong together share a line: the inputs whose names differ only in an
+// index, and the calls of a hint that leave the same outputs unused. -each
+// prints every finding on a line of its own. -json prints one JSON document in
+// place of the report; see result.go.
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
 // when a circuit could not be checked or the allow file has an entry that
@@ -102,6 +105,7 @@ type options struct {
 
 	allow      string // file of accepted findings
 	gnarkHints bool   // list the unused outputs of gnark's own hints
+	each       bool   // print every finding on a line of its own
 	json       bool   // print one JSON document, not the report
 }
 
@@ -136,10 +140,15 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.StringVar(&o.allow, "allow", "", "`file` of findings to accept as they are, written in the lines of a report:\n"+
 		"\"# package\", \"== circuit\", then the finding lines, copied from the output.\n"+
 		"They are counted and no longer listed, and do not change the exit status.\n"+
+		"A \"*\" in the name of an input stands for any index, as in the line of a\n"+
+		"report that is about several inputs.\n"+
 		"A line \""+skipWord+": reason\" under a circuit leaves that circuit out.\n"+
 		"An entry that matches nothing is an error.")
 	fs.BoolVar(&o.gnarkHints, "gnark-hints", false, "list the unused outputs of gnark's own hints as well. By default they are\n"+
 		"only counted: nothing in the circuit can be changed about them.")
+	fs.BoolVar(&o.each, "each", false, "print every finding on a line of its own. By default the inputs whose names\n"+
+		"differ only in an index share a line, and so do the calls of a hint that\n"+
+		"leave the same outputs unused.")
 	fs.BoolVar(&o.json, "json", false, "print one JSON document in place of the report: every package and circuit,\n"+
 		"with the numbers of its summary line, its findings and the exit status.")
 	fs.StringVar(&o.lib, "lib", "", "gnarkspect to check with: a directory or a version.\nDefault: the one this command was built from.")
@@ -314,6 +323,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Allowed:    t.sortedAllowed(),
 			Skipped:    t.sortedSkipped(),
 			GnarkHints: o.gnarkHints,
+			Each:       o.each,
 			ResultFile: t.resultFile,
 		})
 		if err != nil {
@@ -805,6 +815,9 @@ type testData struct {
 	// GnarkHints has the report list the unused outputs of gnark's own hints.
 	GnarkHints bool
 
+	// Each has the report print every finding on a line of its own.
+	Each bool
+
 	// Where the test leaves its result. It is written into the source rather
 	// than passed in the environment because one go test runs the tests of
 	// several packages, all with the same environment.
@@ -885,7 +898,8 @@ type (
 		Report  *gnarkspectReport
 	}
 	gnarkspectReport struct {
-		Text          string
+		Summary       string
+		Lines         []string
 		Gnark         string
 		Shape         string
 		Constraints   int
@@ -898,9 +912,8 @@ type (
 	}
 	gnarkspectFinding struct {
 		Check, Kind, Name, Key string
-		Wire, Output           int
+		Wire, Output, Line     int
 		Allowed, InGnark       bool
-		Text                   string
 		Fields                 []gnarkspectField
 	}
 	gnarkspectField struct{ Pkg, Type, Field string }
@@ -1061,12 +1074,12 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	}
 }
 
-// gnarkspectReportOf turns a report into what the command is handed: the text
-// the library prints for it, its numbers, and its findings, the accepted ones
-// among them.
+// gnarkspectReportOf turns a report into what the command is handed: the
+// lines the library prints for it, its numbers, and its findings, the accepted
+// ones among them.
 func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnarkspectReport {
 	r := &gnarkspectReport{
-		Text:         report.{{if .GnarkHints}}Verbose{{else}}String{{end}}(),
+		Summary:      report.String(),
 		Gnark:        report.Gnark,
 		Shape:        report.Shape.String(),
 		Constraints:  report.NbConstraints,
@@ -1075,7 +1088,34 @@ func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnark
 		HintsChecked: report.HintsChecked,
 		HintOutputs:  report.NbHintOutputs,
 	}
-	inputs := map[string]bool{}
+	// The summary is the first line of what the library prints.
+	if i := gnarkspectStrings.IndexByte(r.Summary, '\n'); i >= 0 {
+		r.Summary = r.Summary[:i]
+	}
+	// The lines under it, and which of them a finding is on. A finding is
+	// known by its wire.
+	lineOf := map[int]int{}
+{{if .Each}}	// Every finding has the line it is reported as alone, and the lines are
+	// in the order the library has the findings in.
+	for _, f := range report.Findings {
+{{if not .GnarkHints}}		// The findings about gnark's own hints are listed on request alone.
+		if f.InGnark() {
+			continue
+		}
+{{end}}		lineOf[f.Wire] = len(r.Lines)
+		r.Lines = append(r.Lines, f.String())
+	}
+{{else}}	for _, line := range report.Lines() {
+{{if not .GnarkHints}}		// The lines about gnark's own hints are listed on request alone.
+		if line.Findings[0].InGnark() {
+			continue
+		}
+{{end}}		for _, f := range line.Findings {
+			lineOf[f.Wire] = len(r.Lines)
+		}
+		r.Lines = append(r.Lines, line.Text)
+	}
+{{end}}	inputs := map[string]bool{}
 	add := func(findings []gnarkspectLib.Finding, allowed bool) {
 		for _, f := range findings {
 			if f.InGnark() {
@@ -1086,6 +1126,11 @@ func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnark
 				// them by the thousand.
 				continue
 {{end}}			}
+			// An accepted finding is on no line.
+			line, listed := lineOf[f.Wire]
+			if !listed || allowed {
+				line = -1
+			}
 			found := gnarkspectFinding{
 				Check:   f.Check,
 				Kind:    f.Kind.String(),
@@ -1093,14 +1138,12 @@ func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnark
 				Key:     f.Key(),
 				Wire:    f.Wire,
 				Output:  f.Output,
+				Line:    line,
 				Allowed: allowed,
 				InGnark: f.InGnark(),
 			}
-			if f.Check == gnarkspectLib.CheckUnconstrainedInput {
-				found.Text = f.String()
-				if f.Name != "" {
-					inputs[f.Name] = true
-				}
+			if f.Check == gnarkspectLib.CheckUnconstrainedInput && f.Name != "" {
+				inputs[f.Name] = true
 			}
 			r.Findings = append(r.Findings, found)
 		}

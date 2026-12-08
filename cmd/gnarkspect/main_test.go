@@ -302,9 +302,12 @@ func TestRenderTest(t *testing.T) {
 		`{4, gnarkspectLib.Finding{Check: "unconstrained-input", Name: "odd\"name", Output: 0}},`,
 		`{7, gnarkspectLib.Finding{Check: "unused-hint-output", Name: "example.org/zk.pair", Output: 2}},`,
 		"skipped := map[string]gnarkspectSkipped{\n\t\t\"Transfer\": {9, \"sized \\\"elsewhere\\\"\"},\n",
-		"Text:         report.String(),\n",
+		"Summary:      report.String(),\n",
+		// The lines are the library's, each with the findings it puts on it.
+		"for _, f := range line.Findings {\n\t\t\tlineOf[f.Wire] = len(r.Lines)\n\t\t}\n\t\tr.Lines = append(r.Lines, line.Text)\n",
 		// Without -gnark-hints the outputs of gnark's own hints are counted
-		// and not handed over.
+		// and not handed over, and their lines are left out.
+		"if line.Findings[0].InGnark() {\n\t\t\tcontinue\n",
 		"r.UnusedInGnark++\n\t\t\t\t}\n\t\t\t\t// Counted, and handed over on request alone",
 		`gnarkspectOS.WriteFile("/tmp/a \"b\"/result.json", data, 0o644)`,
 	} {
@@ -325,11 +328,23 @@ func TestRenderTest(t *testing.T) {
 	if src, err = renderTest(data); err != nil {
 		t.Fatal(err)
 	}
-	if want := "Text:         report.Verbose(),\n"; !strings.Contains(string(src), want) {
-		t.Errorf("with -gnark-hints the generated test lacks %q", want)
+	for _, unwanted := range []string{"handed over on request alone", "line.Findings[0].InGnark()"} {
+		if strings.Contains(string(src), unwanted) {
+			t.Errorf("with -gnark-hints the generated test still leaves out the outputs of gnark's own hints: it has %q", unwanted)
+		}
 	}
-	if unwanted := "handed over on request alone"; strings.Contains(string(src), unwanted) {
-		t.Errorf("with -gnark-hints the generated test still leaves out the outputs of gnark's own hints")
+
+	// With -each a finding has the line the library prints for it alone, and
+	// the lines of the library are not asked for.
+	data.GnarkHints, data.Each = false, true
+	if src, err = renderTest(data); err != nil {
+		t.Fatal(err)
+	}
+	if want := "for _, f := range report.Findings {\n\t\t// The findings about gnark's own hints are listed on request alone.\n\t\tif f.InGnark() {\n\t\t\tcontinue\n\t\t}\n\t\tlineOf[f.Wire] = len(r.Lines)\n\t\tr.Lines = append(r.Lines, f.String())\n"; !strings.Contains(string(src), want) {
+		t.Errorf("with -each the generated test lacks %q", want)
+	}
+	if unwanted := "report.Lines()"; strings.Contains(string(src), unwanted) {
+		t.Errorf("with -each the generated test still has %q", unwanted)
 	}
 
 	data.Listed, data.Sizing = true, sizeInFunc
@@ -354,6 +369,10 @@ func TestRenderTest(t *testing.T) {
 //
 // The place a report puts in front of an input is not read either, so that a
 // line is the same entry with the place, without it, and after it has moved.
+//
+// A line about several inputs is an entry like any other. Its name has a "*"
+// where the inputs have an index, and how many inputs there are is past the
+// check and before the name, where nothing is read.
 func TestParseAllow(t *testing.T) {
 	const file = `// Accepted on 2026-12-07.
 # example.org/zk/circuit
@@ -380,7 +399,11 @@ C:\zk\circuit.go:9: unconstrained-input: "Fee" see fee.go:3: unconstrained-input
 error: compile: circuit.go:12: unconstrained-input: public input "NotThis" (wire 2) appears in no constraint
 unconstrained-input: "Rate" as in rate.go:5: unconstrained-input: "Other"
 hints.go:40: unused-hint-output: output 1 of hint "example.org/zk/other.split" is read by no constraint and no other hint (wire 4)
-gnarkspect: 5 circuits in 2 packages: 2 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped
+== Folded
+circuit.go:9: unconstrained-input: 20 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
+unconstrained-input: 8 public inputs "Keys_1_Limbs_*" (first at wire 2) appear in no constraint
+unconstrained-input: "Rows_*_*"
+gnarkspect: 6 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped
 `
 	got, err := parseAllow("allow.txt", []byte(strings.ReplaceAll(file, "\n", "\r\n")))
 	if err != nil {
@@ -402,6 +425,9 @@ gnarkspect: 5 circuits in 2 packages: 2 with unconstrained inputs, 2 with unused
 		// comes after the name.
 		{line: 24, pkg: "example.org/zk/other", circuit: "Placed", check: checkInput, name: "Rate"},
 		{line: 25, pkg: "example.org/zk/other", circuit: "Placed", check: checkHint, name: "example.org/zk/other.split", output: 1},
+		{line: 27, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Proof_Path_*"},
+		{line: 28, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Keys_1_Limbs_*"},
+		{line: 29, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Rows_*_*"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries, want %d", len(got), len(want))
@@ -1398,15 +1424,27 @@ func (c *Head) Define(api frontend.API) error {
 				notStdouts: []string{"error:"},
 			},
 			{
+				// The salts of the two leaves differ in an index alone, and
+				// share a line.
 				name: "sized all the way",
 				args: []string{"-circuit", "&Table{Leaves: make([]Leaf, 2), Rows: [][]frontend.Variable{make([]frontend.Variable, 1)}}", "./nested"},
 				code: exitFindings,
 				stdout: []string{
 					"1 public and 5 secret inputs: 2 unconstrained",
-					`unconstrained-input: secret input "Leaves_0_Salt" (wire `,
-					`unconstrained-input: secret input "Leaves_1_Salt" (wire `,
+					`unconstrained-input: 2 secret inputs "Leaves_*_Salt" (first at wire 3) appear in no constraint`,
 				},
-				notStdouts: []string{"error:"},
+				notStdouts: []string{"error:", "Leaves_0_Salt", "Leaves_1_Salt"},
+			},
+			{
+				name: "sized all the way, with every finding on a line of its own",
+				args: []string{"-each", "-circuit", "&Table{Leaves: make([]Leaf, 2), Rows: [][]frontend.Variable{make([]frontend.Variable, 1)}}", "./nested"},
+				code: exitFindings,
+				stdout: []string{
+					"1 public and 5 secret inputs: 2 unconstrained",
+					`unconstrained-input: secret input "Leaves_0_Salt" (wire 3) appears in no constraint`,
+					`unconstrained-input: secret input "Leaves_1_Salt" (wire 5) appears in no constraint`,
+				},
+				notStdouts: []string{"error:", "Leaves_*_Salt"},
 			},
 			{
 				name: "nil in a circuit that does not compile from its zero value",
@@ -1487,6 +1525,166 @@ func (c *Head) Define(api frontend.API) error {
 		}
 		if want := ": 0 unconstrained, 8 allowed; no hints\n"; !strings.Contains(second.String(), want) || strings.Contains(second.String(), "unconstrained-input:") {
 			t.Errorf("stdout lacks %q, or still lists an accepted finding:\n%s", want, second.String())
+		}
+	})
+
+	// A circuit with arrays of inputs it does not use. The findings about the
+	// elements of one array differ in an index alone, and are one line of the
+	// report and one line of the allow file.
+	write(t, filepath.Join(dir, "indexed", "indexed.go"), indexedSource)
+	t.Run("with inputs whose names differ only in an index", func(t *testing.T) {
+		var (
+			file = filepath.Join("indexed", "indexed.go")
+			pub  = at(file, indexedSource, "Pub ")
+			path = at(file, indexedSource, "Path ")
+			limb = at(file, indexedSource, "Limbs [4]")
+			rows = at(file, indexedSource, "Rows ")
+			last = at(file, indexedSource, "Last ")
+		)
+		const (
+			batch     = "== Batch\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 3 public and 24 secret inputs: "
+			loop      = "== Loop\ngnarkspect: gnark v0.9.0, R1CS, 3 constraints, 1 public and 0 secret inputs: 0 unconstrained; 6 hint outputs: "
+			unread    = `of hint "example.org/target/indexed.pair" is read by no constraint and no other hint `
+			noFinding = " in example.org/target/indexed has no finding unconstrained-input: "
+		)
+		// The lines of the report, as they are copied into an allow file. The
+		// numbers are wrong on purpose: an entry is the check and the name.
+		patterns := filepath.Join(allowDir, "patterns.txt")
+		write(t, patterns, `# example.org/target/indexed
+== Batch
+`+file+`:1: unconstrained-input: 99 public inputs "Pub_*" (first at wire 99) appear in no constraint
+unconstrained-input: 1 secret inputs "Path_*" (first at wire 4) appear in no constraint
+unconstrained-input: "Keys_1_Limbs_*"
+unconstrained-input: 8 secret inputs "Tail_*_Limbs_*" (first at wire 15) appear in no constraint
+unconstrained-input: 2 secret inputs "Rows_1_*" (first at wire 25) appear in no constraint
+unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint
+`)
+		// Entries written by hand: one wider than the line it came from, one
+		// narrower, and the name of one input among those of a line. Path_1 is
+		// under two of them.
+		narrowed := filepath.Join(allowDir, "narrowed.txt")
+		write(t, narrowed, `# example.org/target/indexed
+== Batch
+unconstrained-input: "Pub_*"
+unconstrained-input: "Keys_*_Limbs_*"
+unconstrained-input: "Tail_0_Limbs_*"
+unconstrained-input: "Path_1"
+unconstrained-input: "Path_*"
+unconstrained-input: "Rows_*_1"
+`)
+		// Rows_0 is used, every element of it. Keys has no third element, an
+		// index is not a name, and a "*" is an index only when it is all there
+		// is between two underscores.
+		stalePatterns := filepath.Join(allowDir, "stale-patterns.txt")
+		write(t, stalePatterns, `# example.org/target/indexed
+== Batch
+unconstrained-input: "Pub_*"
+unconstrained-input: "Rows_0_*"
+unconstrained-input: "Keys_2_Limbs_*"
+unconstrained-input: "Path_*_*"
+unconstrained-input: "*_0"
+unconstrained-input: "Pa*_0"
+unconstrained-input: "Last_*"
+`)
+		runCases(t, []runCase{
+			{
+				name: "one line for the elements of an array",
+				args: []string{"./indexed"},
+				code: exitFindings,
+				// The summary counts inputs, not lines.
+				stdout: []string{batch + "20 unconstrained; no hints\n" +
+					strings.TrimPrefix(pub, "\n") + `unconstrained-input: 2 public inputs "Pub_*" (first at wire 2) appear in no constraint` +
+					path + `unconstrained-input: 3 secret inputs "Path_*" (first at wire 4) appear in no constraint` +
+					// Only the second key is unused: the index that is the same
+					// in all of them is left as it is.
+					limb + `unconstrained-input: 4 secret inputs "Keys_1_Limbs_*" (first at wire 11) appear in no constraint` +
+					limb + `unconstrained-input: 8 secret inputs "Tail_*_Limbs_*" (first at wire 15) appear in no constraint` +
+					rows + `unconstrained-input: 2 secret inputs "Rows_1_*" (first at wire 25) appear in no constraint` +
+					// An input alone has its line as it always was.
+					last + `unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint` + "\n" +
+					loop + "3 unused\n" +
+					"unused-hint-output: output 1 " + unread + "in 3 calls (first at wire 3)\n" +
+					"gnarkspect: 2 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked\n"},
+			},
+			{
+				// Nothing shares a line: not the inputs, and not the calls of a
+				// hint.
+				name: "every finding on a line of its own",
+				args: []string{"-each", "./indexed"},
+				code: exitFindings,
+				stdout: []string{
+					batch + "20 unconstrained; no hints\n" +
+						strings.TrimPrefix(pub, "\n") + `unconstrained-input: public input "Pub_0" (wire 2) appears in no constraint` +
+						pub + `unconstrained-input: public input "Pub_1" (wire 3) appears in no constraint` +
+						path + `unconstrained-input: secret input "Path_0" (wire 4) appears in no constraint`,
+					limb + `unconstrained-input: secret input "Keys_1_Limbs_3" (wire 14) appears in no constraint` +
+						limb + `unconstrained-input: secret input "Tail_0_Limbs_0" (wire 15) appears in no constraint`,
+					last + `unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint` + "\n" +
+						loop + "3 unused\n" +
+						"unused-hint-output: output 1 " + unread + "(wire 3)\n" +
+						"unused-hint-output: output 1 " + unread + "(wire 5)\n" +
+						"unused-hint-output: output 1 " + unread + "(wire 7)\n" +
+						"gnarkspect: 2 circuits in 1 package: ",
+				},
+				notStdouts: []string{"*", " inputs \"", " calls "},
+			},
+			{
+				name:       "the lines accepted as they are printed",
+				args:       []string{"-allow", patterns, "./indexed"},
+				code:       exitClean,
+				stdout:     []string{batch + "0 unconstrained, 20 allowed; no hints\n== Loop\n"},
+				notStdouts: []string{"unconstrained-input:"},
+				notStderrs: []string{"patterns.txt"},
+			},
+			{
+				// What is left is put together again, and says what it is
+				// about: the second Tail, and the Path without its middle.
+				name: "entries wider and narrower than the lines",
+				args: []string{"-allow", narrowed, "./indexed"},
+				code: exitFindings,
+				stdout: []string{batch + "6 unconstrained, 14 allowed; no hints\n" +
+					strings.TrimPrefix(limb, "\n") + `unconstrained-input: 4 secret inputs "Tail_1_Limbs_*" (first at wire 19) appear in no constraint` +
+					rows + `unconstrained-input: secret input "Rows_1_0" (wire 25) appears in no constraint` +
+					last + `unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint` + "\n== Loop\n"},
+				notStderrs: []string{"narrowed.txt"},
+			},
+			{
+				// An entry for several inputs is stale like any other, when
+				// not one input is left for it.
+				name:   "entries that match nothing",
+				args:   []string{"-allow", stalePatterns, "-circuit", "Batch", "./indexed"},
+				code:   exitError,
+				stdout: []string{": 17 unconstrained, 3 allowed; no hints\n"},
+				stderr: stalePatterns + ":4: Batch" + noFinding + `"Rows_0_*"; delete the line` + "\n" +
+					stalePatterns + ":5: Batch" + noFinding + `"Keys_2_Limbs_*"; delete the line` + "\n" +
+					stalePatterns + ":6: Batch" + noFinding + `"Path_*_*"; delete the line` + "\n" +
+					stalePatterns + ":7: Batch" + noFinding + `"*_0"; delete the line` + "\n" +
+					stalePatterns + ":8: Batch" + noFinding + `"Pa*_0"; delete the line` + "\n",
+				notStderrs: []string{":3: ", ":9: "},
+			},
+		})
+
+		// The report is its own allow file, with the inputs put together and
+		// with each on a line of its own.
+		for _, each := range [][]string{nil, {"-each"}} {
+			var first, second, stderr bytes.Buffer
+			if code := run(append(each, "./indexed"), &first, &stderr); code != exitFindings {
+				t.Fatalf("%v: exit status %d, want %d\nstderr:\n%s", each, code, exitFindings, stderr.String())
+			}
+			saved := filepath.Join(allowDir, "indexed-report.txt")
+			write(t, saved, first.String())
+			stderr.Reset()
+			if code := run([]string{"-allow", saved, "./indexed"}, &second, &stderr); code != exitClean {
+				t.Errorf("%v: exit status %d, want %d\nstderr:\n%s", each, code, exitClean, stderr.String())
+			}
+			for _, want := range []string{": 0 unconstrained, 20 allowed; no hints\n", "; 6 hint outputs: 0 unused, 3 allowed\n"} {
+				if !strings.Contains(second.String(), want) {
+					t.Errorf("%v: stdout lacks %q:\n%s", each, want, second.String())
+				}
+			}
+			if strings.Contains(second.String(), "unconstrained-input:") || strings.Contains(second.String(), "unused-hint-output:") {
+				t.Errorf("%v: an accepted finding is still listed:\n%s", each, second.String())
+			}
 		}
 	})
 
@@ -1749,6 +1947,33 @@ skipped: nothing to see
 			}
 		})
 
+		// A document has every finding, each under its own name: what the
+		// report puts on one line is not put together here, and an entry for
+		// several inputs accepts each of them.
+		t.Run("inputs that share a line of the report", func(t *testing.T) {
+			allow := filepath.Join(allowDir, "json-indexed.txt")
+			write(t, allow, "# example.org/target/indexed\n== Batch\n"+`unconstrained-input: 3 secret inputs "Path_*" (first at wire 4) appear in no constraint`+"\n")
+			doc, stdout, _ := runJSON(t, exitFindings, "-allow", allow, "-circuit", "Batch", "./indexed")
+			if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 1 {
+				t.Fatalf("the document is not about one circuit:\n%s", stdout)
+			}
+			var got []string
+			for _, f := range doc.Packages[0].Circuits[0].Findings {
+				if f.Position == nil || f.Key != checkInput+":"+f.Name || f.Allowed != strings.HasPrefix(f.Name, "Path_") {
+					t.Errorf("finding %+v has no place, or not its own key, or is accepted when it is not one of Path", f)
+				}
+				got = append(got, f.Name)
+			}
+			want := []string{"Pub_0", "Pub_1", "Path_0", "Path_1", "Path_2",
+				"Keys_1_Limbs_0", "Keys_1_Limbs_1", "Keys_1_Limbs_2", "Keys_1_Limbs_3",
+				"Tail_0_Limbs_0", "Tail_0_Limbs_1", "Tail_0_Limbs_2", "Tail_0_Limbs_3",
+				"Tail_1_Limbs_0", "Tail_1_Limbs_1", "Tail_1_Limbs_2", "Tail_1_Limbs_3",
+				"Rows_1_0", "Rows_1_1", "Last_0"}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("findings:\n%v\nwant:\n%v", got, want)
+			}
+		})
+
 		// The document says which package it was, and the go command says why
 		// on stderr, as it does without -json.
 		t.Run("a generated test that does not build", func(t *testing.T) {
@@ -1819,6 +2044,68 @@ type Leaf struct {
 }
 `
 )
+
+// The source of the package TestRun has inputs that differ only in an index
+// with. Batch uses 7 of its 27 inputs, and Loop drops the same output of a
+// hint three times.
+const indexedSource = `package indexed
+
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/frontend"
+)
+
+// Number is a number in four limbs.
+type Number struct {
+	Limbs [4]frontend.Variable
+}
+
+// Batch adds up its first key and its first row, and leaves the rest alone.
+type Batch struct {
+	Root frontend.Variable    ` + "`gnark:\",public\"`" + `
+	Pub  [2]frontend.Variable ` + "`gnark:\",public\"`" + `
+	Path [3]frontend.Variable
+	Keys [2]Number
+	Tail [2]Number
+	Rows [2][2]frontend.Variable
+	Last [1]frontend.Variable
+}
+
+func (c *Batch) Define(api frontend.API) error {
+	sum := frontend.Variable(0)
+	for _, limb := range c.Keys[0].Limbs {
+		sum = api.Add(sum, limb)
+	}
+	for _, v := range c.Rows[0] {
+		sum = api.Add(sum, v)
+	}
+	api.AssertIsEqual(sum, c.Root)
+	return nil
+}
+
+func pair(_ *big.Int, in, out []*big.Int) error {
+	out[0].Set(in[0])
+	out[1].Set(in[0])
+	return nil
+}
+
+// Loop calls its hint three times and reads the first output each time.
+type Loop struct {
+	In frontend.Variable ` + "`gnark:\",public\"`" + `
+}
+
+func (c *Loop) Define(api frontend.API) error {
+	for i := 0; i < 3; i++ {
+		out, err := api.Compiler().NewHint(pair, 2, c.In)
+		if err != nil {
+			return err
+		}
+		api.AssertIsEqual(out[0], c.In)
+	}
+	return nil
+}
+`
 
 // lineOf returns the number of the line of source on which a struct field is
 // declared, given how its declaration starts.
