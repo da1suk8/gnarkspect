@@ -11,12 +11,15 @@ reading changelogs.
 |---|---|---|
 | v0.8.0, v0.8.1 | not supported | No constraint iterators and no commitment types. gnark's own check is still implemented there and catches an input that appears in no constraint, by rules that differ from gnarkspect's in places (see v0.8.x below) |
 | v0.9.0 – v0.16.5 | supported | Same source, no build tags, full test suite passes on every release tag |
+| after v0.16.5 | not released yet | `master` is tested once a week; see [After v0.16.5](#after-v0165) |
 
 Tags tested, which is every release tag in the range: v0.9.0, v0.9.1, v0.10.0,
 v0.11.0, v0.12.0, v0.13.0, v0.14.0, v0.15.0, v0.16.0, v0.16.1, v0.16.2,
 v0.16.3, v0.16.4, v0.16.5. Untagged commits between them (the pseudo-versions
 some projects pin) were not tested. To check one, pass it to the script:
-`scripts/test-gnark-versions.sh v0.14.1-0.20250101000000-abcdef123456`.
+`scripts/test-gnark-versions.sh v0.14.1-0.20250101000000-abcdef123456`. A
+branch or a commit can be passed as well (`master`, `4807887a14cd`); the script
+turns it into its pseudo-version first.
 
 ## What the analysis reads
 
@@ -172,7 +175,35 @@ version is read from the path the compiler found gnark's source at.
   its inputs checked and its report says `hints not checked`.
 - A gnark fork that changes the constraint types is outside what was tested.
   The report names the fork (`example.com/fork/gnark@v…`) when one is in use.
-- Releases after v0.16.5 are untested. If a later one ships
-  `CheckUnconstrainedWires`, `frontend.Compile` will return the error itself,
-  and the test file will need `frontend.IgnoreUnconstrainedInputs()` to get a
-  system to analyse.
+- Releases after v0.16.5 do not exist yet, so none is tested. What is done
+  about them is under [After v0.16.5](#after-v0165).
+
+## After v0.16.5
+
+Two things are in place for releases that do not exist yet.
+
+**gnark's `master` is tested once a week**, by
+`.github/workflows/gnark-master.yml`, with the same script the release tags go
+through: `scripts/test-gnark-versions.sh master`. A change to the constraint
+API shows there before it is in a release.
+
+**A gnark that makes the input check itself still gets a report.** Upstream's
+implementation of `CheckUnconstrainedWires`
+([Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827))
+makes `frontend.Compile` return an error for a circuit with an unconstrained
+input, and no constraint system. gnarkspect reports from the system, so without
+one it has nothing to say: tried on 2026-12-08 against that branch, the command
+printed `error: compile: 1 unconstrained input(s):` and exited with 2, and
+gnarkspect's own tests could not compile their circuits.
+
+So every compile in this repository passes
+`frontend.IgnoreUnconstrainedInputs()`: the test the command generates,
+`internal/circuits`, and the test file in the README and in `example/`. The
+option has been there since v0.9.0, and from v0.9.0 to v0.16.5 it turns off a
+check that is empty, so nothing changes on those releases. With it, against
+the same branch, the command prints its usual report and exits with 1, for
+R1CS and SparseR1CS.
+
+`internal/evidence` is the one place that also compiles without the option. It
+shows that a forged value for an unconstrained public input verifies, and it
+says first whether the gnark in use lets such a circuit through the compiler.

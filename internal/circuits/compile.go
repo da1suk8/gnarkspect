@@ -21,12 +21,23 @@ import (
 )
 
 // CompileR1CS compiles c over BN254 to R1CS, the shape Groth16 proves.
+//
+// It passes frontend.IgnoreUnconstrainedInputs, as CompileSparseR1CS does. Most
+// circuits in this package leave an input unconstrained on purpose, and a gnark
+// that checks for that itself would return an error and no system to analyse.
+// On the releases where that check is empty the option changes nothing.
 func CompileR1CS(c frontend.Circuit) (constraint.ConstraintSystem, error) {
-	return frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, c)
+	return frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
 }
 
 // CompileSparseR1CS compiles c over BN254 to sparse R1CS, the shape PLONK
 // proves.
 func CompileSparseR1CS(c frontend.Circuit) (constraint.ConstraintSystem, error) {
-	return frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, c)
+	return frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
+}
+
+// CompileR1CSAsIs compiles c the way a project does when it passes no option,
+// so with whatever checks the gnark in use makes by default.
+func CompileR1CSAsIs(c frontend.Circuit) (constraint.ConstraintSystem, error) {
+	return frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, c)
 }

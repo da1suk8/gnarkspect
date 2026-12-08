@@ -26,15 +26,19 @@ func TestGnarkspect(t *testing.T) {
 	// The builders are passed straight to frontend.Compile rather than stored
 	// in a variable first: from gnark v0.13 on they are generic functions, and
 	// an argument position is where Go infers their type argument.
+	//
+	// IgnoreUnconstrainedInputs is for a gnark that checks for unconstrained
+	// inputs itself: there Compile would fail on OneInputUnused and leave no
+	// system to report on. On a gnark without the check it changes nothing.
 	builders := []struct {
 		name    string
 		compile func(frontend.Circuit) (constraint.ConstraintSystem, error)
 	}{
 		{"groth16", func(c frontend.Circuit) (constraint.ConstraintSystem, error) {
-			return frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, c)
+			return frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
 		}},
 		{"plonk", func(c frontend.Circuit) (constraint.ConstraintSystem, error) {
-			return frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, c)
+			return frontend.Compile(ecc.BN254.ScalarField(), scs.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
 		}},
 	}
 	circuits := []struct {

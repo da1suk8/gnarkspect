@@ -228,7 +228,11 @@ What the command does not do yet:
 - It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
   inside one. A module that only builds inside its workspace needs the test
   file below.
-- It compiles with default options: no build tags, no `frontend.CompileOption`.
+- It compiles without build tags and with no `frontend.CompileOption` of the
+  project's. The one option it passes is `frontend.IgnoreUnconstrainedInputs()`:
+  a gnark that checks for unconstrained inputs itself would otherwise fail the
+  compile and leave no system to report on. On v0.9.0 to v0.16.5 that option
+  changes nothing.
 
 ### With a test file
 
@@ -285,8 +289,12 @@ import (
 )
 
 func TestGnarkspect(t *testing.T) {
-	// Compile the way the project does: same field, same builder, same options.
-	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &Transfer{})
+	// Compile the way the project does: same field, same builder, same options,
+	// plus IgnoreUnconstrainedInputs. A gnark that checks for unconstrained
+	// inputs itself fails the compile without it and leaves nothing to report
+	// on; on a gnark without that check the option changes nothing.
+	ccs, err := frontend.Compile(ecc.BN254.ScalarField(), r1cs.NewBuilder, &Transfer{},
+		frontend.IgnoreUnconstrainedInputs())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,6 +482,7 @@ What this check does not cover:
 | gnark | |
 |---|---|
 | v0.9.0 – v0.16.5 | Supported. Every release tag in the range is tested. |
+| after v0.16.5 | Not released yet. gnark's `master` is tested once a week. A gnark that makes the input check itself, as [Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827) does, was tried from that branch: the command still prints its report, because it compiles with `frontend.IgnoreUnconstrainedInputs()`. |
 | v0.8.x | Not supported. gnark's own check is still implemented there: compile without `frontend.IgnoreUnconstrainedInputs()` and `frontend.Compile` fails on an input that appears in no constraint. Its rules are not the same as gnarkspect's in every case. |
 
 Details, and why `go.mod` pins the oldest of these rather than the newest, are
@@ -486,7 +495,10 @@ go test ./...                      # against the gnark in go.mod, the oldest sup
 scripts/test-gnark-versions.sh     # the same tests and the command against every supported gnark, plus example/
 ```
 
-CI runs both on every push, with one job for each gnark release.
+CI runs both on every push, with one job for each gnark release. A second
+workflow runs the script against gnark's `master` once a week
+(`scripts/test-gnark-versions.sh master`), so that a change there shows before
+it is in a release.
 
 - [docs/motivation.md](docs/motivation.md) — why this project exists.
 - [docs/gnark-constraint-api.md](docs/gnark-constraint-api.md) — notes on the

@@ -738,7 +738,11 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			failed = true
 			return
 		}
-		ccs, err := frontend.Compile(gnarkspectECC.{{.Curve}}.ScalarField(), gnarkspectBuilder.NewBuilder, c)
+		// IgnoreUnconstrainedInputs is for a gnark that checks for unconstrained
+		// inputs itself. There Compile would return that error and no system,
+		// and the report is made from the system. On a gnark without the
+		// check the option changes nothing.
+		ccs, err := frontend.Compile(gnarkspectECC.{{.Curve}}.ScalarField(), gnarkspectBuilder.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
 		if err != nil {
 			gnarkspectFmt.Fprintf(&out, "error: compile: %v\n", err)
 			failed = true

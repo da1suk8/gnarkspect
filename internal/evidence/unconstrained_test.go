@@ -11,6 +11,7 @@ package evidence
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/consensys/gnark-crypto/ecc"
@@ -32,14 +33,30 @@ const (
 // gnark v0.9.0 to at least v0.16.5 a public input that appears in no constraint
 // is accepted at any value, and the compiler says nothing about it.
 //
+// A gnark that implements CheckUnconstrainedWires refuses this circuit when it
+// is compiled with no option. The test then says so and goes on with that
+// check turned off, which shows what the check is there to prevent: the proof
+// system itself still accepts any value.
+//
 // The tampered-Square case is the control. Without it a passing test would
 // only prove that the harness never detects tampering at all.
 func TestUnconstrainedPublicInputIsFree(t *testing.T) {
+	// First the way a project compiles when it passes no option. Any error
+	// other than gnark's own finding of the unconstrained input is a failure.
+	if _, err := circuits.CompileR1CSAsIs(&circuits.UnconstrainedPublicInput{}); err == nil {
+		t.Log("compiled without error or warning")
+	} else if strings.Contains(err.Error(), "unconstrained input") {
+		t.Logf("this gnark refuses the circuit when it is compiled: %v", err)
+		t.Log("going on with that check turned off, to show what it prevents")
+	} else {
+		t.Fatalf("compile: %v", err)
+	}
+
 	ccs, err := circuits.CompileR1CS(&circuits.UnconstrainedPublicInput{})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	t.Logf("compiled without error or warning: constraints=%d public=%d secret=%d",
+	t.Logf("constraints=%d public=%d secret=%d",
 		ccs.GetNbConstraints(), ccs.GetNbPublicVariables()-1, ccs.GetNbSecretVariables())
 
 	pk, vk, err := groth16.Setup(ccs)
