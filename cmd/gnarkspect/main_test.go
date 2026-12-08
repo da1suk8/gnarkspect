@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -216,9 +217,7 @@ func TestRenderTest(t *testing.T) {
 		Skipped: []skippedCircuit{
 			{Label: "Transfer", ID: 9, Reason: `sized "elsewhere"`},
 		},
-		ReportFile: `/tmp/a "b"/report.txt`,
-		StaleFile:  "/tmp/stale.txt",
-		StatusFile: "/tmp/status.txt",
+		ResultFile: `/tmp/a "b"/result.json`,
 	}
 	src, err := renderTest(data)
 	if err != nil {
@@ -237,10 +236,11 @@ func TestRenderTest(t *testing.T) {
 		`{4, gnarkspectLib.Finding{Check: "unconstrained-input", Name: "odd\"name", Output: 0}},`,
 		`{7, gnarkspectLib.Finding{Check: "unused-hint-output", Name: "example.org/zk.pair", Output: 2}},`,
 		"skipped := map[string]gnarkspectSkipped{\n\t\t\"Transfer\": {9, \"sized \\\"elsewhere\\\"\"},\n",
-		`gnarkspectFmt.Fprint(&out, report.String())`,
-		`gnarkspectOS.WriteFile("/tmp/a \"b\"/report.txt", `,
-		`gnarkspectOS.WriteFile("/tmp/stale.txt", `,
-		`gnarkspectOS.WriteFile("/tmp/status.txt", `,
+		"Text:         report.String(),\n",
+		// Without -gnark-hints the outputs of gnark's own hints are counted
+		// and not handed over.
+		"r.UnusedInGnark++\n\t\t\t\t}\n\t\t\t\t// Counted, and handed over on request alone",
+		`gnarkspectOS.WriteFile("/tmp/a \"b\"/result.json", data, 0o644)`,
 	} {
 		if !strings.Contains(string(src), want) {
 			t.Errorf("generated test lacks %q", want)
@@ -259,8 +259,11 @@ func TestRenderTest(t *testing.T) {
 	if src, err = renderTest(data); err != nil {
 		t.Fatal(err)
 	}
-	if want := `gnarkspectFmt.Fprint(&out, report.Verbose())`; !strings.Contains(string(src), want) {
+	if want := "Text:         report.Verbose(),\n"; !strings.Contains(string(src), want) {
 		t.Errorf("with -gnark-hints the generated test lacks %q", want)
+	}
+	if unwanted := "handed over on request alone"; strings.Contains(string(src), unwanted) {
+		t.Errorf("with -gnark-hints the generated test still leaves out the outputs of gnark's own hints")
 	}
 
 	data.Listed, data.Sizing = true, sizeInFunc
@@ -282,6 +285,9 @@ func TestRenderTest(t *testing.T) {
 // TestParseAllow: an allow file is the lines of a report. What a line says
 // past the name is not read, so an entry survives the wire ids moving. A
 // "skipped" line leaves out the circuit it is under.
+//
+// The place a report puts in front of an input is not read either, so that a
+// line is the same entry with the place, without it, and after it has moved.
 func TestParseAllow(t *testing.T) {
 	const file = `// Accepted on 2026-12-07.
 # example.org/zk/circuit
@@ -300,7 +306,15 @@ unused-hint-output: outputs 1, 2, 10 of hint "example.org/zk/other.split" are re
 skipped: sized by the benchmark: the one that runs it
 == Bare
 skipped
-gnarkspect: 4 circuits in 2 packages: 1 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped
+== Placed
+circuit.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+../zk/the circuit.go:7:2: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+C:\zk\circuit.go:9: unconstrained-input: "Fee" see fee.go:3: unconstrained-input: "Other"
+// circuit.go:12: unconstrained-input: public input "Commented" (wire 2) appears in no constraint
+error: compile: circuit.go:12: unconstrained-input: public input "NotThis" (wire 2) appears in no constraint
+unconstrained-input: "Rate" as in rate.go:5: unconstrained-input: "Other"
+hints.go:40: unused-hint-output: output 1 of hint "example.org/zk/other.split" is read by no constraint and no other hint (wire 4)
+gnarkspect: 5 circuits in 2 packages: 2 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped
 `
 	got, err := parseAllow("allow.txt", []byte(strings.ReplaceAll(file, "\n", "\r\n")))
 	if err != nil {
@@ -315,6 +329,13 @@ gnarkspect: 4 circuits in 2 packages: 1 with unconstrained inputs, 2 with unused
 		{line: 13, pkg: "example.org/zk/other", circuit: "Wide", check: checkHint, name: "example.org/zk/other.split", output: 10},
 		{line: 15, pkg: "example.org/zk/other", circuit: "Probe", skip: true, reason: "sized by the benchmark: the one that runs it"},
 		{line: 17, pkg: "example.org/zk/other", circuit: "Bare", skip: true},
+		{line: 19, pkg: "example.org/zk/other", circuit: "Placed", check: checkInput, name: "Amount"},
+		{line: 20, pkg: "example.org/zk/other", circuit: "Placed", check: checkInput, name: "Proof_Path_2"},
+		{line: 21, pkg: "example.org/zk/other", circuit: "Placed", check: checkInput, name: "Fee"},
+		// A line that starts with the check has no place in front, whatever
+		// comes after the name.
+		{line: 24, pkg: "example.org/zk/other", circuit: "Placed", check: checkInput, name: "Rate"},
+		{line: 25, pkg: "example.org/zk/other", circuit: "Placed", check: checkHint, name: "example.org/zk/other.split", output: 1},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries, want %d", len(got), len(want))
@@ -339,6 +360,13 @@ gnarkspect: 4 circuits in 2 packages: 1 with unconstrained inputs, 2 with unused
 		// A package is left out by not naming it on the command line.
 		{"# p\nskipped\n", `allow.txt:2: a "skipped" line has to come under a "# package" line and a "== circuit" line`},
 		{"# p\n== C\nskipped for now\n", "allow.txt:3: not a line of a gnarkspect report"},
+		// In front of a finding goes a place and nothing else: a file, a
+		// colon and a line number.
+		{"# p\n== C\ncircuit.go: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
+		{"# p\n== C\n:12: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
+		{"# p\n== C\nnote: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
+		{"# p\ncircuit.go:12: unconstrained-input: \"A\"\n", "allow.txt:2: a finding has to come under"},
+		{"# p\n== C\ncircuit.go:12: unconstrained-input: secret input <unnamed> (wire 4) appears in no constraint\n", "allow.txt:3: no quoted name"},
 	} {
 		if _, err := parseAllow("allow.txt", []byte(tc.file)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("parseAllow(%q) = %v, want an error with %q", tc.file, err, tc.want)
@@ -813,11 +841,15 @@ skipped
 
 	// The same holds for a report that says which circuits were left out, and
 	// ends with the line that counts them: handed back, it leaves the same
-	// circuits out and accepts the findings of the others.
+	// circuits out and accepts the findings of the others. One of those is an
+	// input, whose line has the place it is declared at in front.
 	t.Run("a report with circuits left out, handed back with -allow", func(t *testing.T) {
 		var first, stderr bytes.Buffer
 		if code := run([]string{"-allow", skips}, &first, &stderr); code != exitFindings {
 			t.Fatalf("exit status %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitFindings, first.String(), stderr.String())
+		}
+		if want := "\n" + filepath.Join("zk", "circuit.go") + `:8: unconstrained-input: public input "Nonce"`; !strings.Contains(first.String(), want) {
+			t.Fatalf("stdout lacks %q:\n%s", want, first.String())
 		}
 		saved := filepath.Join(allowDir, "skipped-report.txt")
 		write(t, saved, first.String())
@@ -902,8 +934,10 @@ unconstrained-input: public input "Out" (wire 1) appears in no constraint
 				stdout: []string{
 					// A name that is a type's takes the type's place.
 					"# example.org/target/deep/cube\n== Cube\ngnarkspect: gnark v0.9.0, R1CS, 2 constraints, 1 public and 2 secret inputs: 0 unconstrained; no hints\n",
+					// The line of an input starts with where it is declared, the
+					// file named from the directory the command is run in.
 					"# example.org/target/sum\n== Sum\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 2 public and 3 secret inputs: 1 unconstrained; no hints\n" +
-						`unconstrained-input: public input "Spare" (wire 2) appears in no constraint` + "\n",
+						filepath.Join("sum", "sum.go") + `:8: unconstrained-input: public input "Spare" (wire 2) appears in no constraint` + "\n",
 					"# example.org/target/testonly\n== Echo\ngnarkspect: gnark v0.9.0, R1CS, ",
 					// The circuits of a package come in the order of their
 					// names. Session is still found, and Product is not
@@ -912,7 +946,7 @@ unconstrained-input: public input "Out" (wire 1) appears in no constraint
 					"== Product/1\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n" +
 						"== Product/3\ngnarkspect: gnark v0.9.0, R1CS, 3 constraints, 1 public and 3 secret inputs: 0 unconstrained; no hints\n" +
 						"== Session\ngnarkspect: gnark v0.9.0, R1CS, ",
-					`unconstrained-input: public input "Nonce" (wire 2) appears in no constraint`,
+					"\n" + filepath.Join("zk", "circuit.go") + `:8: unconstrained-input: public input "Nonce" (wire 2) appears in no constraint` + "\n",
 				},
 				once:       []string{"== Cube\n", "== Sum\n"},
 				notStdouts: []string{"error:", "== Product\n", "example.org/target/plain"},
@@ -1108,6 +1142,417 @@ func (c *First) Define(api frontend.API) error {
 			},
 		})
 	})
+
+	// A circuit whose inputs are declared in every kind of place: in its own
+	// struct, in an embedded one, in a struct of another package of the
+	// module, in a struct of gnark's, and in a struct that has no name.
+	write(t, filepath.Join(dir, "where", "where.go"), whereSource)
+	write(t, filepath.Join(dir, "where", "parts", "parts.go"), partsSource)
+	var (
+		whereFile = filepath.Join("where", "where.go")
+		partsFile = filepath.Join("where", "parts", "parts.go")
+		at        = func(file, source, declared string) string {
+			return fmt.Sprintf("\n%s:%d: ", file, lineOf(t, source, declared))
+		}
+		none = `" (wire `
+	)
+	t.Run("with inputs declared in many places", func(t *testing.T) {
+		runCases(t, []runCase{
+			{
+				name: "the run reaches the package a field is declared in",
+				args: []string{"./where/..."},
+				code: exitFindings,
+				stdout: []string{
+					"# example.org/target/where\n== Places\ngnarkspect: gnark v0.9.0, R1CS, 2 constraints, 2 public and 9 secret inputs: 8 unconstrained; no hints\n",
+					at(whereFile, whereSource, "Top ") + `unconstrained-input: public input "Top" (wire 1)`,
+					// Named in its tag, and found by the name of its field.
+					at(whereFile, whereSource, "Named ") + `unconstrained-input: public input "other" (wire 2)`,
+					at(whereFile, whereSource, "Seed ") + `unconstrained-input: secret input "Seed" (wire 3)`,
+					at(whereFile, whereSource, "Row ") + `unconstrained-input: secret input "Row_1" (wire 5)`,
+					at(partsFile, partsSource, "Unused ") + `unconstrained-input: secret input "Leaf_Unused" (wire 8)`,
+					// A struct of gnark's is not in this module: the place is
+					// the field of the circuit that holds it.
+					at(whereFile, whereSource, "Far ") + `unconstrained-input: secret input "Far_X" (wire 9)`,
+					at(whereFile, whereSource, "Far ") + `unconstrained-input: secret input "Far_Y" (wire 10)`,
+					at(whereFile, whereSource, "Deep ") + `unconstrained-input: secret input "Inline_Deep" (wire 11)`,
+				},
+				// The package without a circuit is read, and not reported.
+				notStdouts: []string{"example.org/target/where/parts\n", "twistededwards"},
+			},
+			{
+				// The run is of one package, and the other is out of reach
+				// like any package it was not pointed at.
+				name:   "the run does not reach the package a field is declared in",
+				args:   []string{"./where"},
+				code:   exitFindings,
+				stdout: []string{at(whereFile, whereSource, "Leaf ") + `unconstrained-input: secret input "Leaf_Unused" (wire 8)`},
+			},
+			{
+				name:       "an expression given to -circuit",
+				args:       []string{"-circuit", "&Places{}", "./where"},
+				code:       exitFindings,
+				stdout:     []string{"== &Places{}\n", at(whereFile, whereSource, "Top ") + `unconstrained-input: public input "Top" (wire 1)`},
+				notStdouts: []string{none + "1) appears in no constraint\nunconstrained-input"},
+			},
+		})
+
+		// The report is its own allow file with the places in it.
+		var first, second, stderr bytes.Buffer
+		if code := run([]string{"./where/..."}, &first, &stderr); code != exitFindings {
+			t.Fatalf("exit status %d, want %d\nstderr:\n%s", code, exitFindings, stderr.String())
+		}
+		saved := filepath.Join(allowDir, "where-report.txt")
+		write(t, saved, first.String())
+		stderr.Reset()
+		if code := run([]string{"-allow", saved, "./where/..."}, &second, &stderr); code != exitClean {
+			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
+		}
+		if want := ": 0 unconstrained, 8 allowed; no hints\n"; !strings.Contains(second.String(), want) || strings.Contains(second.String(), "unconstrained-input:") {
+			t.Errorf("stdout lacks %q, or still lists an accepted finding:\n%s", want, second.String())
+		}
+	})
+
+	t.Run("as JSON", func(t *testing.T) {
+		before := snapshot(t, dir)
+		// document is the part of the JSON these tests look at, read the way
+		// a program outside this package reads it: by the names of the fields.
+		type document struct {
+			ExitStatus int `json:"exit_status"`
+			Packages   []struct {
+				Package  string
+				Errors   []string
+				Circuits []struct {
+					Circuit       string
+					UnusedInGnark *int `json:"unused_in_gnark_hints"`
+					Findings      []struct {
+						Check, Kind, Name, Key string
+						Output                 *int
+						Allowed                bool
+						InGnark                bool `json:"in_gnark"`
+						Position               *struct {
+							File         string
+							Line, Column int
+						}
+					}
+				}
+			}
+		}
+		// runJSON runs the command with -json and reads what it printed,
+		// which has to be one document and nothing else.
+		runJSON := func(t *testing.T, code int, args ...string) (document, string, string) {
+			t.Helper()
+			var stdout, stderr bytes.Buffer
+			if got := run(append([]string{"-json"}, args...), &stdout, &stderr); got != code {
+				t.Errorf("exit status %d, want %d\nstderr:\n%s", got, code, stderr.String())
+			}
+			var doc document
+			dec := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
+			if err := dec.Decode(&doc); err != nil {
+				t.Fatalf("stdout is not the document: %v\n%s", err, stdout.String())
+			}
+			if dec.More() {
+				t.Errorf("stdout has more than one document:\n%s", stdout.String())
+			}
+			if doc.ExitStatus != code {
+				t.Errorf("the document gives exit status %d, and the command exits with %d", doc.ExitStatus, code)
+			}
+			if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+				t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
+			}
+			return doc, stdout.String(), stderr.String()
+		}
+
+		// The whole document, so that no field changes its name or its place
+		// unnoticed: programs read this. It has a circuit of each kind, which
+		// are one that was checked, one that could not be and one left out,
+		// and a finding of each kind, one of them accepted.
+		t.Run("the whole document", func(t *testing.T) {
+			allow := filepath.Join(allowDir, "json.txt")
+			write(t, allow, `# example.org/target/hints
+== Dropper
+unused-hint-output: output 1 of hint "example.org/target/hints.pair"
+== Old
+unconstrained-input: public input "X" (wire 1) appears in no constraint
+# example.org/target/testonly
+== Echo
+skipped: nothing to see
+`)
+			_, stdout, stderr := runJSON(t, exitError, "-gnark-hints", "-allow", allow, "./hints", "./odd", "./sum", "./testonly")
+			want := strings.NewReplacer("ALLOW", allow, "\n\t\t", "\n").Replace(`
+		{
+			"exit_status": 2,
+			"summary": {
+				"packages": 4,
+				"circuits": 5,
+				"with_unconstrained_inputs": 1,
+				"with_unused_hint_outputs": 0,
+				"not_checked": 4,
+				"skipped": 1
+			},
+			"packages": [
+				{
+					"package": "example.org/target/hints",
+					"circuits": [
+						{
+							"circuit": "Dropper",
+							"gnark": "v0.9.0",
+							"system": "R1CS",
+							"constraints": 3,
+							"public_inputs": 1,
+							"secret_inputs": 1,
+							"hints_checked": true,
+							"hint_outputs": 3,
+							"unused_in_gnark_hints": 1,
+							"findings": [
+								{
+									"check": "unused-hint-output",
+									"kind": "hint output",
+									"name": "github.com/consensys/gnark/constraint/solver.InvZeroHint",
+									"wire": 4,
+									"output": 0,
+									"key": "unused-hint-output:github.com/consensys/gnark/constraint/solver.InvZeroHint#0",
+									"allowed": false,
+									"in_gnark": true
+								},
+								{
+									"check": "unused-hint-output",
+									"kind": "hint output",
+									"name": "example.org/target/hints.pair",
+									"wire": 6,
+									"output": 1,
+									"key": "unused-hint-output:example.org/target/hints.pair#1",
+									"allowed": true
+								}
+							]
+						}
+					]
+				},
+				{
+					"package": "example.org/target/odd",
+					"errors": [
+						"GnarkspectCircuits: \"\" cannot be the name of a circuit: a name is one line, with no space at either end",
+						"GnarkspectCircuits: \" padded\" cannot be the name of a circuit: a name is one line, with no space at either end",
+						"GnarkspectCircuits: \"two\\nlines\" cannot be the name of a circuit: a name is one line, with no space at either end"
+					],
+					"circuits": [
+						{
+							"circuit": "Fine",
+							"gnark": "v0.9.0",
+							"system": "R1CS",
+							"constraints": 1,
+							"public_inputs": 1,
+							"secret_inputs": 1,
+							"hints_checked": true,
+							"hint_outputs": 0,
+							"unused_in_gnark_hints": 0,
+							"findings": []
+						},
+						{
+							"circuit": "Nothing",
+							"errors": [
+								"the circuit is nil"
+							]
+						}
+					]
+				},
+				{
+					"package": "example.org/target/sum",
+					"circuits": [
+						{
+							"circuit": "Sum",
+							"gnark": "v0.9.0",
+							"system": "R1CS",
+							"constraints": 1,
+							"public_inputs": 2,
+							"secret_inputs": 3,
+							"hints_checked": true,
+							"hint_outputs": 0,
+							"unused_in_gnark_hints": 0,
+							"findings": [
+								{
+									"check": "unconstrained-input",
+									"kind": "public",
+									"name": "Spare",
+									"wire": 2,
+									"key": "unconstrained-input:Spare",
+									"allowed": false,
+									"position": {
+										"file": "sum/sum.go",
+										"line": 8,
+										"column": 2
+									}
+								}
+							]
+						}
+					]
+				},
+				{
+					"package": "example.org/target/testonly",
+					"circuits": [
+						{
+							"circuit": "Echo",
+							"skipped": true,
+							"reason": "nothing to see"
+						}
+					]
+				}
+			],
+			"stale_allow_entries": [
+				{
+					"file": "ALLOW",
+					"line": 5,
+					"message": "example.org/target/hints has no circuit Old; delete the line"
+				}
+			]
+		}
+		`)[1:]
+			if stdout != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", stdout, want)
+			}
+			// What is wrong with the allow file is said where it always was.
+			if want := allow + ":5: example.org/target/hints has no circuit Old; delete the line\n"; stderr != want {
+				t.Errorf("stderr is %q, want %q", stderr, want)
+			}
+		})
+
+		t.Run("a run with nothing to report", func(t *testing.T) {
+			doc, stdout, stderr := runJSON(t, exitClean, "./deep/...")
+			if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 1 || doc.Packages[0].Circuits[0].Circuit != "Cube" {
+				t.Errorf("the document is not about Cube alone:\n%s", stdout)
+			}
+			// A list with nothing in it is a list, for whoever loops over it.
+			if !strings.Contains(stdout, `"findings": []`) || stderr != "" {
+				t.Errorf("stdout lacks an empty list of findings, or stderr has something:\n%s\n%s", stdout, stderr)
+			}
+		})
+
+		t.Run("gnark's own hints, counted and not listed", func(t *testing.T) {
+			doc, stdout, _ := runJSON(t, exitClean, "./hints")
+			c := doc.Packages[0].Circuits[0]
+			if c.UnusedInGnark == nil || *c.UnusedInGnark != 1 || len(c.Findings) != 1 || c.Findings[0].InGnark || c.Findings[0].Name != "example.org/target/hints.pair" {
+				t.Errorf("the document does not count one output of gnark's own hints and list the other finding:\n%s", stdout)
+			}
+		})
+
+		t.Run("the places of the inputs", func(t *testing.T) {
+			allow := filepath.Join(allowDir, "json-where.txt")
+			write(t, allow, "# example.org/target/where\n== Places\n"+whereFile+`:1: unconstrained-input: public input "Top" (wire 1) appears in no constraint`+"\n")
+			doc, stdout, _ := runJSON(t, exitFindings, "-allow", allow, "./where/...")
+			if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 1 {
+				t.Fatalf("the document is not about one circuit:\n%s", stdout)
+			}
+			type found struct {
+				name, kind, file string
+				line             int
+				allowed          bool
+			}
+			var got []found
+			for _, f := range doc.Packages[0].Circuits[0].Findings {
+				if f.Position == nil || f.Check != checkInput || f.Key != checkInput+":"+f.Name || f.Output != nil {
+					t.Errorf("finding %+v has no place, or is not an input with its key", f)
+					continue
+				}
+				got = append(got, found{f.Name, f.Kind, f.Position.File, f.Position.Line, f.Allowed})
+			}
+			// A document names its files with slashes on every system.
+			const where, parts = "where/where.go", "where/parts/parts.go"
+			want := []found{
+				{"Top", "public", where, lineOf(t, whereSource, "Top "), true},
+				{"other", "public", where, lineOf(t, whereSource, "Named "), false},
+				{"Seed", "secret", where, lineOf(t, whereSource, "Seed "), false},
+				{"Row_1", "secret", where, lineOf(t, whereSource, "Row "), false},
+				{"Leaf_Unused", "secret", parts, lineOf(t, partsSource, "Unused "), false},
+				{"Far_X", "secret", where, lineOf(t, whereSource, "Far "), false},
+				{"Far_Y", "secret", where, lineOf(t, whereSource, "Far "), false},
+				{"Inline_Deep", "secret", where, lineOf(t, whereSource, "Deep "), false},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("findings:\n%+v\nwant:\n%+v", got, want)
+			}
+		})
+
+		// The document says which package it was, and the go command says why
+		// on stderr, as it does without -json.
+		t.Run("a generated test that does not build", func(t *testing.T) {
+			doc, stdout, stderr := runJSON(t, exitError, "-circuit", "Missing", "./zk")
+			if len(doc.Packages) != 1 || doc.Packages[0].Package != "example.org/target/zk" ||
+				!reflect.DeepEqual(doc.Packages[0].Errors, []string{"the generated test did not run"}) || !strings.Contains(stdout, `"circuits": []`) {
+				t.Errorf("the document does not say that the test did not run:\n%s", stdout)
+			}
+			if !strings.Contains(stderr, "undefined: Missing") {
+				t.Errorf("stderr lacks the compiler's error:\n%s", stderr)
+			}
+		})
+
+		// A run that fails before there is anything to report prints no
+		// document: stdout is a whole one or empty.
+		t.Run("a run that does not get as far as a report", func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"-json", "-allow", filepath.Join(allowDir, "missing.txt"), "./zk"}, &stdout, &stderr); code != exitError {
+				t.Errorf("exit status %d, want %d", code, exitError)
+			}
+			if stdout.Len() != 0 || !strings.Contains(stderr.String(), "-allow: open ") {
+				t.Errorf("stdout is not empty, or stderr lacks the reason:\n%s\n%s", stdout.String(), stderr.String())
+			}
+		})
+	})
+}
+
+// The sources of the two packages TestRun declares inputs in many places
+// with. Places uses three of its eleven inputs.
+const (
+	whereSource = `package where
+
+import (
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/std/algebra/native/twistededwards"
+
+	"example.org/target/where/parts"
+)
+
+type Base struct {
+	Seed frontend.Variable
+}
+
+type Places struct {
+	Base
+	Top    frontend.Variable ` + "`gnark:\",public\"`" + `
+	Named  frontend.Variable ` + "`gnark:\"other,public\"`" + `
+	Row    [3]frontend.Variable
+	Leaf   parts.Leaf
+	Far    twistededwards.Point
+	Inline struct {
+		Deep frontend.Variable
+	}
+}
+
+func (c *Places) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Row[0], c.Row[2]), c.Leaf.Used)
+	return nil
+}
+`
+	partsSource = `package parts
+
+import "github.com/consensys/gnark/frontend"
+
+type Leaf struct {
+	Used   frontend.Variable
+	Unused frontend.Variable
+}
+`
+)
+
+// lineOf returns the number of the line of source on which a struct field is
+// declared, given how its declaration starts.
+func lineOf(t *testing.T, source, declared string) int {
+	t.Helper()
+	for i, line := range strings.Split(source, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), declared) {
+			return i + 1
+		}
+	}
+	t.Fatalf("no line of the source starts with %q", declared)
+	return 0
 }
 
 // circuitsModule gives the packages of TestRun's module the function that

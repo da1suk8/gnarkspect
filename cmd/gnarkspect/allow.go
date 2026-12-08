@@ -21,6 +21,13 @@ import (
 // skipped, and so are the summary and error lines of a report, so that a whole
 // report can be pasted in.
 //
+// A report puts the place an input is declared at in front of its line:
+//
+//	circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+//
+// The place is not read either. It moves like a wire id does, and a line
+// copied before the report had it is the same entry.
+//
 // A circuit is left out of the run by a line of another kind under its name:
 //
 //	# example.org/zkapp/bench
@@ -90,11 +97,22 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 				return nil, fail(`a "== circuit" line has to come under a "# package" line`)
 			}
 			circuit = strings.TrimSpace(line[3:])
-		case strings.HasPrefix(line, checkInput+": "), strings.HasPrefix(line, checkHint+": "):
+		case line == skipWord, strings.HasPrefix(line, skipWord+": "):
+			if circuit == "" {
+				return nil, fail(`a "%s" line has to come under a "# package" line and a "== circuit" line`, skipWord)
+			}
+			_, reason, _ := strings.Cut(line, ": ")
+			entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, skip: true, reason: strings.TrimSpace(reason)})
+		default:
+			// What is left has to be a finding. It comes last because its
+			// line may start with a file name, which can be anything.
+			check, rest, ok := findingLine(line)
+			if !ok {
+				return nil, fail("not a line of a gnarkspect report: %q", line)
+			}
 			if circuit == "" {
 				return nil, fail(`a finding has to come under a "# package" line and a "== circuit" line`)
 			}
-			check, rest, _ := strings.Cut(line, ": ")
 			name, err := quotedName(rest)
 			if err != nil {
 				return nil, fail("%v", err)
@@ -108,17 +126,35 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 			for _, o := range outputs {
 				entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, check: check, name: name, output: o})
 			}
-		case line == skipWord, strings.HasPrefix(line, skipWord+": "):
-			if circuit == "" {
-				return nil, fail(`a "%s" line has to come under a "# package" line and a "== circuit" line`, skipWord)
-			}
-			_, reason, _ := strings.Cut(line, ": ")
-			entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, skip: true, reason: strings.TrimSpace(reason)})
-		default:
-			return nil, fail("not a line of a gnarkspect report: %q", line)
 		}
 	}
 	return entries, nil
+}
+
+// findingLine splits the line of a finding into its check and what follows
+// it. The line starts with the check, or with the place of the finding and
+// then the check: "file:line: ", as a report prints it, or "file:line:column: ".
+func findingLine(line string) (check, rest string, ok bool) {
+	checks := []string{checkInput, checkHint}
+	for _, c := range checks {
+		if strings.HasPrefix(line, c+": ") {
+			return c, line[len(c)+2:], true
+		}
+	}
+	for _, c := range checks {
+		at := strings.Index(line, ": "+c+": ")
+		if at < 0 {
+			continue
+		}
+		// A place ends in a colon and a number. The file name before them
+		// is not looked at.
+		place := line[:at]
+		number := len(place) - len(strings.TrimRight(place, "0123456789"))
+		if number > 0 && number < len(place)-1 && place[len(place)-number-1] == ':' {
+			return c, line[at+len(c)+4:], true
+		}
+	}
+	return "", "", false
 }
 
 // quotedName returns the first quoted string of a finding line, which is the

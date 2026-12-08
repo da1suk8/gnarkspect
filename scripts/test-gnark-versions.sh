@@ -16,10 +16,10 @@
 # files of example/ are copied into the throwaway module and run there too,
 # because they are what people copy into modules on other gnark versions.
 # Last, cmd/gnarkspect is run on the throwaway module, whose circuits are now
-# the ones of example/: once as it is first tried, and once with its own
-# report as the list of findings to accept. One of the circuits has a slice to
-# size, so the run gets through only if the command takes that circuit from
-# the GnarkspectCircuits function of example/.
+# the ones of example/: once as it is first tried, once with its own report as
+# the list of findings to accept, and once with -json. One of the circuits has
+# a slice to size, so the run gets through only if the command takes that
+# circuit from the GnarkspectCircuits function of example/.
 #
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
@@ -69,11 +69,18 @@ cli="$tmp/gnarkspect"
 # go.sum alone and no file of its own behind. SliceOfInputs has one public and
 # three secret inputs when it is the circuit GnarkspectCircuits returns;
 # compiled from its zero value it would be an error, and the exit status 2.
+# The line of the unconstrained input has to start with where Nonce is declared
+# in OneInputUnused, which the command finds by walking the circuit the way
+# this gnark names its inputs.
 #
 # The report is then handed back with -allow, as the list of findings to
 # accept. That run has to count them, list none and exit with 0.
+#
+# Last comes a run with -json. What it prints has to be the document alone,
+# with the same finding at the same place and the exit status in it.
 check_cli() {
-	local want=$1 before after out status allow="$tmp/allow.txt"
+	local want=$1 before after out status nonce allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
+	nonce=$(awk '/^type OneInputUnused /{found=1} found && /Nonce /{print NR; exit}' circuit.go)
 	before=$(cat go.mod go.sum | cksum)
 	out=$("$cli" 2>&1) && status=0 || status=$?
 	after=$(cat go.mod go.sum | cksum)
@@ -82,7 +89,7 @@ check_cli() {
 		[ -e gnarkspect_generated_test.go ] ||
 		! grep -q "^# $(go list .)\$" <<<"$out" ||
 		! grep -q "^gnarkspect: gnark $want, R1CS, " <<<"$out" ||
-		! grep -q '^unconstrained-input: public input "Nonce" (wire 2) appears in no constraint$' <<<"$out" ||
+		! grep -q "^circuit.go:$nonce: unconstrained-input: public input \"Nonce\" (wire 2) appears in no constraint\$" <<<"$out" ||
 		! grep -q '^== SliceOfInputs$' <<<"$out" ||
 		! grep -q ', 1 public and 3 secret inputs: 0 unconstrained; no hints$' <<<"$out" ||
 		grep -q '^error: ' <<<"$out" ||
@@ -101,9 +108,31 @@ check_cli() {
 		! grep -q ': 0 unconstrained, 1 allowed; ' <<<"$out" ||
 		! grep -q ' hint outputs: 0 unused, 1 allowed$' <<<"$out" ||
 		! grep -q '^gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked$' <<<"$out" ||
-		grep -q -e '^unconstrained-input: ' -e '^unused-hint-output: ' <<<"$out"; then
+		grep -q -e 'unconstrained-input: ' -e 'unused-hint-output: ' <<<"$out"; then
 		echo "cmd/gnarkspect -allow: exit status $status (want 0), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
+		return 1
+	fi
+
+	out=$("$cli" -json 2>"$errors") && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 1 ] ||
+		[ "$before" != "$after" ] ||
+		[ -s "$errors" ] ||
+		[ "$(head -c 1 <<<"$out")" != "{" ] ||
+		[ "$(tail -n 1 <<<"$out")" != "}" ] ||
+		! grep -q '^	"exit_status": 1,$' <<<"$out" ||
+		! grep -q "\"package\": \"$(go list .)\"," <<<"$out" ||
+		[ "$(grep -c "\"gnark\": \"$want\"," <<<"$out")" -ne 4 ] ||
+		! grep -q '"key": "unconstrained-input:Nonce",$' <<<"$out" ||
+		! grep -q '"file": "circuit.go",$' <<<"$out" ||
+		! grep -q "\"line\": $nonce,\$" <<<"$out" ||
+		! grep -q '"key": "unused-hint-output:.*\.divMod#1",$' <<<"$out" ||
+		! grep -q '"output": 1,$' <<<"$out" ||
+		grep -q '"errors": ' <<<"$out"; then
+		echo "cmd/gnarkspect -json: exit status $status (want 1), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		cat "$errors" >&2
 		return 1
 	fi
 	printf 'ok  \tcmd/gnarkspect on a module pinning gnark %s\n' "$want"

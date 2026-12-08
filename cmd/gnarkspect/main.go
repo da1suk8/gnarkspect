@@ -36,7 +36,10 @@
 // -gnark-hints is given. -allow names a file of findings that are accepted as
 // they are, and of circuits to leave out; see allow.go.
 //
-// A report of more than one circuit ends with a line that counts them.
+// A report of more than one circuit ends with a line that counts them. The
+// line of an unconstrained input starts with the file and the line the input
+// is declared at, where that could be found; see position.go. -json prints one
+// JSON document in place of the report; see result.go.
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
 // when a circuit could not be checked or the allow file has an entry that
@@ -61,7 +64,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
-	"strconv"
 	"strings"
 	"text/template"
 )
@@ -93,6 +95,7 @@ type options struct {
 
 	allow      string // file of accepted findings
 	gnarkHints bool   // list the unused outputs of gnark's own hints
+	json       bool   // print one JSON document, not the report
 }
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
@@ -129,6 +132,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"An entry that matches nothing is an error.")
 	fs.BoolVar(&o.gnarkHints, "gnark-hints", false, "list the unused outputs of gnark's own hints as well. By default they are\n"+
 		"only counted: nothing in the circuit can be changed about them.")
+	fs.BoolVar(&o.json, "json", false, "print one JSON document in place of the report: every package and circuit,\n"+
+		"with the numbers of its summary line, its findings and the exit status.")
 	fs.StringVar(&o.lib, "lib", "", "gnarkspect to check with: a directory or a version.\nDefault: the one this command was built from.")
 	fs.BoolVar(&o.verbose, "x", false, "print the go commands as they are run")
 	if err := fs.Parse(args); err != nil {
@@ -179,9 +184,7 @@ type target struct {
 
 	testFile   string // the generated test, in the temporary directory
 	shownAs    string // the name the go command sees it under, in the package
-	reportFile string // what the test writes for the command to print
-	staleFile  string // the allow entries that matched nothing, by number
-	statusFile string // clean, findings or error, and the counts of a tally
+	resultFile string // what the test writes for the command to print
 }
 
 // tally counts the circuits of a run, for the line that ends a report of more
@@ -195,6 +198,15 @@ type tally struct {
 	hints    int // with an unused output of a hint that is not gnark's own
 	errors   int // could not be checked
 	skipped  int
+}
+
+// add counts the circuits of one more package.
+func (n *tally) add(pkg tally) {
+	n.circuits += pkg.circuits
+	n.inputs += pkg.inputs
+	n.hints += pkg.hints
+	n.errors += pkg.errors
+	n.skipped += pkg.skipped
 }
 
 func (n tally) String() string {
@@ -269,9 +281,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			return 0, err
 		}
 		t.testFile = filepath.Join(dir, generatedName)
-		t.reportFile = filepath.Join(dir, "report.txt")
-		t.staleFile = filepath.Join(dir, "stale.txt")
-		t.statusFile = filepath.Join(dir, "status.txt")
+		t.resultFile = filepath.Join(dir, "result.json")
 		t.shownAs = filepath.Join(t.pkg.Dir, generatedName)
 		if _, err := os.Stat(t.shownAs); err == nil {
 			return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", t.shownAs)
@@ -290,9 +300,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Allowed:    t.sortedAllowed(),
 			Skipped:    t.sortedSkipped(),
 			GnarkHints: o.gnarkHints,
-			ReportFile: t.reportFile,
-			StaleFile:  t.staleFile,
-			StatusFile: t.statusFile,
+			ResultFile: t.resultFile,
 		})
 		if err != nil {
 			return 0, err
@@ -338,53 +346,35 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	out, testErr := g.run(nil, concat([]string{"test"}, goFlags,
 		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + testName + "$"}, importPaths)...)
 
+	src := newSources(pkgs)
 	code := exitClean
 	total := tally{packages: len(targets)}
+	doc := &jsonReport{Packages: []jsonPackage{}}
 	var notRun []string
 	for _, t := range targets {
-		fmt.Fprintf(stdout, "# %s\n", t.pkg.ImportPath)
-		written, err := os.ReadFile(t.statusFile)
-		if err != nil {
+		res, err := readResult(t.resultFile)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
 			// The test never got to its last line: it did not build, or it died.
-			fmt.Fprintln(stdout, "error: the generated test did not run")
+			res = &packageResult{Errors: []string{"the generated test did not run"}}
 			notRun = append(notRun, t.pkg.ImportPath)
-			continue
+		case err != nil:
+			return 0, fmt.Errorf("the generated test of %s left a result that cannot be read: %v", t.pkg.ImportPath, err)
 		}
-		var (
-			status string
-			n      tally
-		)
-		if _, err := fmt.Sscan(string(written), &status, &n.circuits, &n.inputs, &n.hints, &n.errors, &n.skipped); err != nil {
-			return 0, fmt.Errorf("the generated test of %s left the status %q", t.pkg.ImportPath, written)
+		res.locate(src)
+		if o.json {
+			doc.Packages = append(doc.Packages, res.json(t.pkg.ImportPath))
+		} else {
+			fmt.Fprintf(stdout, "# %s\n", t.pkg.ImportPath)
+			res.writeText(stdout)
 		}
-		total.circuits += n.circuits
-		total.inputs += n.inputs
-		total.hints += n.hints
-		total.errors += n.errors
-		total.skipped += n.skipped
-		report, err := os.ReadFile(t.reportFile)
-		if err != nil {
-			return 0, err
-		}
-		stdout.Write(report)
-		stale, err := os.ReadFile(t.staleFile)
-		if err != nil {
-			return 0, err
-		}
-		// Each line says what an entry lacks, "finding" or "circuit", and gives
-		// the entry's number.
-		for _, line := range strings.Split(strings.TrimSpace(string(stale)), "\n") {
-			if line == "" {
-				continue
+		for _, s := range res.Stale {
+			if s.ID < 0 || s.ID >= len(allowed) || (s.Lacks != "finding" && s.Lacks != "circuit") {
+				return 0, fmt.Errorf("the generated test of %s named allow entry %+v", t.pkg.ImportPath, s)
 			}
-			lacks, number, _ := strings.Cut(line, " ")
-			id, err := strconv.Atoi(number)
-			if err != nil || id < 0 || id >= len(allowed) || (lacks != "finding" && lacks != "circuit") {
-				return 0, fmt.Errorf("the generated test of %s named allow entry %q", t.pkg.ImportPath, line)
-			}
-			e := allowed[id]
+			e := allowed[s.ID]
 			switch {
-			case lacks == "finding":
+			case s.Lacks == "finding":
 				e.stale = fmt.Sprintf("%s in %s has no finding %s", e.circuit, e.pkg, e.finding())
 			case len(o.circuits) == 0:
 				// With -circuit the run is of a part of the package, and the
@@ -392,17 +382,30 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
 			}
 		}
-		switch status {
-		case "clean":
-		case "findings":
-			if code == exitClean {
-				code = exitFindings
-			}
-		default:
+		n := res.tally()
+		total.add(n)
+		switch {
+		case n.errors > 0:
 			code = exitError
+		case n.inputs > 0 && code == exitClean:
+			code = exitFindings
 		}
 	}
+	// finish prints the document of a -json run, which is whole or not there:
+	// nothing of it is written before this.
+	finish := func(code int) error {
+		if !o.json {
+			return nil
+		}
+		doc.ExitStatus, doc.Summary = code, total.json()
+		return doc.write(stdout)
+	}
 	if len(notRun) > 0 {
+		// The packages whose test did run are in the document, as they are in
+		// the report.
+		if err := finish(exitError); err != nil {
+			return 0, err
+		}
 		// The go command names each generated file by where it really is; show
 		// the name it stands in for, which says which package it belongs to.
 		shown := out.all()
@@ -428,18 +431,20 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	}
 	// One circuit needs no counting. The line starts like the summary of a
 	// circuit, so a report that is saved as an allow file still reads as one.
-	if total.circuits > 1 {
+	if total.circuits > 1 && !o.json {
 		fmt.Fprintln(stdout, total)
 	}
 	// An entry that stands for nothing is an error and not a note: left in
 	// the file, it would hide the finding the day it comes back.
 	for _, e := range allowed {
 		if e.stale != "" {
-			fmt.Fprintf(stderr, "%s:%d: %s; delete the line\n", o.allow, e.line, e.stale)
+			message := e.stale + "; delete the line"
+			fmt.Fprintf(stderr, "%s:%d: %s\n", o.allow, e.line, message)
+			doc.Stale = append(doc.Stale, jsonStale{File: o.allow, Line: e.line, Message: message})
 			code = exitError
 		}
 	}
-	return code, nil
+	return code, finish(code)
 }
 
 // chooseTargets decides what to check in which package. With -circuit it is
@@ -737,12 +742,10 @@ type testData struct {
 	// GnarkHints has the report list the unused outputs of gnark's own hints.
 	GnarkHints bool
 
-	// Where the test leaves its results. They are written into the source
-	// rather than passed in the environment because one go test runs the
-	// tests of several packages, all with the same environment.
-	ReportFile string
-	StaleFile  string
-	StatusFile string
+	// Where the test leaves its result. It is written into the source rather
+	// than passed in the environment because one go test runs the tests of
+	// several packages, all with the same environment.
+	ResultFile string
 }
 
 // The generated file lives in the package under test, so every name it
@@ -757,17 +760,23 @@ type testData struct {
 // What the allow file accepts is handed over by the name of the circuit, and
 // matched to the circuits when the test runs: the names GnarkspectCircuits
 // gives are not known before.
+//
+// The test prints nothing. It writes what it found to a file, as JSON, and the
+// command prints that as text or as a document of its own; see result.go.
 var testTemplate = template.Must(template.New("test").Parse(`// Code generated by gnarkspect. DO NOT EDIT.
 
 package {{.Package}}
 
 import (
+	gnarkspectJSON "encoding/json"
 	gnarkspectFmt "fmt"
 	gnarkspectOS "os"
 	gnarkspectReflect "reflect"
 {{if .Listed}}	gnarkspectSort "sort"
-{{end}}	gnarkspectStrings "strings"
+{{end}}	gnarkspectStrconv "strconv"
+	gnarkspectStrings "strings"
 	gnarkspectTesting "testing"
+	gnarkspectUnicode "unicode"
 
 	gnarkspectECC "github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/frontend"
@@ -797,13 +806,49 @@ type gnarkspectSkipped struct {
 	reason string
 }
 
+// What the test hands back. The command declares the same types, and says
+// there what is in them: see packageResult in result.go.
+type (
+	gnarkspectResult struct {
+		Errors   []string
+		Circuits []*gnarkspectCircuitResult
+		Stale    []gnarkspectStale
+	}
+	gnarkspectCircuitResult struct {
+		Label   string
+		Skipped bool
+		Reason  string
+		Errors  []string
+		Report  *gnarkspectReport
+	}
+	gnarkspectReport struct {
+		Text          string
+		Gnark         string
+		Shape         string
+		Constraints   int
+		Public        int
+		Secret        int
+		HintsChecked  bool
+		HintOutputs   int
+		UnusedInGnark int
+		Findings      []gnarkspectFinding
+	}
+	gnarkspectFinding struct {
+		Check, Kind, Name, Key string
+		Wire, Output           int
+		Allowed, InGnark       bool
+		Text                   string
+		Fields                 []gnarkspectField
+	}
+	gnarkspectField struct{ Pkg, Type, Field string }
+	gnarkspectStale struct {
+		Lacks string
+		ID    int
+	}
+)
+
 func ` + testName + `(t *gnarkspectTesting.T) {
-	var out, stale gnarkspectStrings.Builder
-	// What the command adds up for the line that ends its report: the circuits
-	// named, and how many of them have an unconstrained input, have an unused
-	// output of a hint that is not gnark's own, could not be checked, and were
-	// left out.
-	var count struct{ circuits, inputs, hints, errors, skipped int }
+	var result gnarkspectResult
 	allowed := map[string][]gnarkspectAllowed{
 {{range .Allowed}}		{{printf "%q" .Label}}: {
 {{range .Findings}}			{ {{.ID}}, gnarkspectLib.Finding{Check: {{printf "%q" .Check}}, Name: {{printf "%q" .Name}}, Output: {{.Output}}} },
@@ -814,19 +859,17 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 {{end}}	}
 	checked := map[string]bool{}
 	check := func(label, sizing string, circuit func() frontend.Circuit) {
-		gnarkspectFmt.Fprintf(&out, "== %s\n", label)
+		res := &gnarkspectCircuitResult{Label: label}
+		result.Circuits = append(result.Circuits, res)
 		checked[label] = true
-		count.circuits++
-		// Left out by the allow file, and not compiled. The line is the one
-		// that file has, so that this report can be saved in its place.
+		// Left out by the allow file, and not compiled.
 		if s, ok := skipped[label]; ok {
-			if s.reason == "" {
-				gnarkspectFmt.Fprintln(&out, "skipped")
-			} else {
-				gnarkspectFmt.Fprintf(&out, "skipped: %s\n", s.reason)
-			}
-			count.skipped++
+			res.Skipped, res.Reason = true, s.reason
 			return
+		}
+		// failed says why the circuit could not be checked.
+		failed := func(format string, args ...interface{}) {
+			res.Errors = append(res.Errors, gnarkspectFmt.Sprintf(format, args...))
 		}
 		var c frontend.Circuit
 		// unsized adds, for a circuit that did not compile, that it has an
@@ -836,20 +879,18 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			var empty []string
 			gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
 			if len(empty) > 0 {
-				gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. That may be why the compile failed. %s\n", gnarkspectStrings.Join(empty, ", "), sizing)
+				failed("%s: empty []frontend.Variable. That may be why the compile failed. %s", gnarkspectStrings.Join(empty, ", "), sizing)
 			}
 		}
 		defer func() {
 			if r := recover(); r != nil {
-				gnarkspectFmt.Fprintf(&out, "error: %v\n", r)
+				failed("%v", r)
 				unsized()
-				count.errors++
 			}
 		}()
 		c = circuit()
 		if c == nil {
-			gnarkspectFmt.Fprintln(&out, "error: the circuit is nil")
-			count.errors++
+			failed("the circuit is nil")
 			return
 		}
 		// IgnoreUnconstrainedInputs is for a gnark that checks for unconstrained
@@ -859,9 +900,8 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		ccs, err := frontend.Compile(gnarkspectECC.{{.Curve}}.ScalarField(), gnarkspectBuilder.NewBuilder, c, frontend.IgnoreUnconstrainedInputs())
 		if err != nil {
 			// gnark ends the error of a Define that panicked with a line break.
-			gnarkspectFmt.Fprintf(&out, "error: compile: %s\n", gnarkspectStrings.TrimSpace(err.Error()))
+			failed("compile: %s", gnarkspectStrings.TrimSpace(err.Error()))
 			unsized()
-			count.errors++
 			return
 		}
 		// Looked at after Compile, which is when gnark has sized the fields
@@ -869,14 +909,12 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		var empty []string
 		gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
 		if len(empty) > 0 {
-			gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. %s\n", gnarkspectStrings.Join(empty, ", "), sizing)
-			count.errors++
+			failed("%s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. %s", gnarkspectStrings.Join(empty, ", "), sizing)
 			return
 		}
 		report, err := gnarkspectLib.Analyze(ccs)
 		if err != nil {
-			gnarkspectFmt.Fprintf(&out, "error: %v\n", err)
-			count.errors++
+			failed("%v", err)
 			return
 		}
 		// The library makes the keys, so the command never has to know how
@@ -892,19 +930,10 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		}
 		for i, a := range entries {
 			if unmatched[keys[i]] {
-				gnarkspectFmt.Fprintln(&stale, "finding", a.id)
+				result.Stale = append(result.Stale, gnarkspectStale{"finding", a.id})
 			}
 		}
-		gnarkspectFmt.Fprint(&out, report.{{if .GnarkHints}}Verbose{{else}}String{{end}}())
-		if report.Err() != nil {
-			count.inputs++
-		}
-		for _, f := range report.Findings {
-			if f.Check == gnarkspectLib.CheckUnusedHintOutput && !f.InGnark() {
-				count.hints++
-				break
-			}
-		}
+		res.Report = gnarkspectReportOf(report, c)
 	}
 
 	circuits := []gnarkspectCircuit{
@@ -917,8 +946,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	// circuit of that type, which is then the one to check, or gives a circuit
 	// that name, so that no name is reported twice.
 	if listed, err := gnarkspectListed(); err != nil {
-		gnarkspectFmt.Fprintf(&out, "error: %v\n", err)
-		count.errors++
+		result.Errors = append(result.Errors, err.Error())
 		// Nothing was checked, which says nothing about the allow file.
 		circuits, allowed, skipped = nil, nil, nil
 	} else {
@@ -939,8 +967,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		for _, label := range labels {
 			// The report is read by the line, and so is the allow file.
 			if label == "" || label != gnarkspectStrings.TrimSpace(label) || gnarkspectStrings.ContainsAny(label, "\r\n") {
-				gnarkspectFmt.Fprintf(&out, "error: ` + circuitsFunc + `: %q cannot be the name of a circuit: a name is one line, with no space at either end\n", label)
-				count.errors++
+				result.Errors = append(result.Errors, gnarkspectFmt.Sprintf("` + circuitsFunc + `: %q cannot be the name of a circuit: a name is one line, with no space at either end", label))
 				continue
 			}
 			c := listed[label]
@@ -956,34 +983,195 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	for label, entries := range allowed {
 		if !checked[label] {
 			for _, a := range entries {
-				gnarkspectFmt.Fprintln(&stale, "circuit", a.id)
+				result.Stale = append(result.Stale, gnarkspectStale{"circuit", a.id})
 			}
 		}
 	}
 	for label, s := range skipped {
 		if !checked[label] {
-			gnarkspectFmt.Fprintln(&stale, "circuit", s.id)
+			result.Stale = append(result.Stale, gnarkspectStale{"circuit", s.id})
 		}
 	}
 
-	status := "clean"
-	if count.inputs > 0 {
-		status = "findings"
-	}
-	if count.errors > 0 {
-		status = "error"
-	}
-	if err := gnarkspectOS.WriteFile({{printf "%q" .ReportFile}}, []byte(out.String()), 0o644); err != nil {
+	// Written last, and in one piece: the file being there tells the command
+	// that the test got this far.
+	data, err := gnarkspectJSON.Marshal(result)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gnarkspectOS.WriteFile({{printf "%q" .StaleFile}}, []byte(stale.String()), 0o644); err != nil {
+	if err := gnarkspectOS.WriteFile({{printf "%q" .ResultFile}}, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Written last: its presence tells the command that the report is whole.
-	// The counts follow the status on the same line.
-	if err := gnarkspectOS.WriteFile({{printf "%q" .StatusFile}}, []byte(gnarkspectFmt.Sprintln(status, count.circuits, count.inputs, count.hints, count.errors, count.skipped)), 0o644); err != nil {
-		t.Fatal(err)
+}
+
+// gnarkspectReportOf turns a report into what the command is handed: the text
+// the library prints for it, its numbers, and its findings, the accepted ones
+// among them.
+func gnarkspectReportOf(report *gnarkspectLib.Report, c frontend.Circuit) *gnarkspectReport {
+	r := &gnarkspectReport{
+		Text:         report.{{if .GnarkHints}}Verbose{{else}}String{{end}}(),
+		Gnark:        report.Gnark,
+		Shape:        report.Shape.String(),
+		Constraints:  report.NbConstraints,
+		Public:       report.NbPublic,
+		Secret:       report.NbSecret,
+		HintsChecked: report.HintsChecked,
+		HintOutputs:  report.NbHintOutputs,
 	}
+	inputs := map[string]bool{}
+	add := func(findings []gnarkspectLib.Finding, allowed bool) {
+		for _, f := range findings {
+			if f.InGnark() {
+				if !allowed {
+					r.UnusedInGnark++
+				}
+{{if not .GnarkHints}}				// Counted, and handed over on request alone: a circuit can have
+				// them by the thousand.
+				continue
+{{end}}			}
+			found := gnarkspectFinding{
+				Check:   f.Check,
+				Kind:    f.Kind.String(),
+				Name:    f.Name,
+				Key:     f.Key(),
+				Wire:    f.Wire,
+				Output:  f.Output,
+				Allowed: allowed,
+				InGnark: f.InGnark(),
+			}
+			if f.Check == gnarkspectLib.CheckUnconstrainedInput {
+				found.Text = f.String()
+				if f.Name != "" {
+					inputs[f.Name] = true
+				}
+			}
+			r.Findings = append(r.Findings, found)
+		}
+	}
+	add(report.Findings, false)
+	add(report.Allowed, true)
+	if len(inputs) > 0 {
+		fields := gnarkspectFieldsOf(c, inputs)
+		for i, f := range r.Findings {
+			if f.Check == gnarkspectLib.CheckUnconstrainedInput {
+				r.Findings[i].Fields = fields[f.Name]
+			}
+		}
+	}
+	return r
+}
+
+// gnarkspectFieldsOf returns, for each of the inputs named, the struct fields
+// that lead from the circuit to it, which is what the command needs to say
+// where the input is declared. An input is left out when the walk does not
+// come by its name, or comes by it twice.
+//
+// It is called after Compile, like gnarkspectEmptySlices and for the same
+// reason. Where an input is declared is an extra, so nothing that goes wrong
+// here is an error: the finding is then reported without it.
+func gnarkspectFieldsOf(c frontend.Circuit, inputs map[string]bool) (found map[string][]gnarkspectField) {
+	defer func() {
+		if recover() != nil {
+			found = nil
+		}
+	}()
+	w := &gnarkspectFieldWalk{
+		variable: gnarkspectReflect.TypeOf((*frontend.Variable)(nil)).Elem(),
+		inputs:   inputs,
+		found:    map[string][]gnarkspectField{},
+		twice:    map[string]bool{},
+	}
+	w.walk(gnarkspectReflect.ValueOf(c), 0)
+	for name := range w.twice {
+		delete(w.found, name)
+	}
+	return w.found
+}
+
+// gnarkspectFieldWalk goes through a circuit the way gnark's frontend/schema
+// does when it names the inputs, and that code has not changed since v0.9.0:
+//
+//   - The name of an input is the names of the struct fields on the way to it,
+//     and the indexes of the arrays and slices, joined with underscores.
+//   - A field has the name in its gnark tag, if the tag has one that is made
+//     of letters, digits and some punctuation, and its own name otherwise. A
+//     field tagged "-" is passed over.
+//   - An embedded struct adds no name, and its tag is not read.
+//   - Pointers and interfaces are followed, maps are not.
+//
+// names is the name so far, and fields the struct fields so far.
+type gnarkspectFieldWalk struct {
+	variable gnarkspectReflect.Type
+	inputs   map[string]bool
+	found    map[string][]gnarkspectField
+	twice    map[string]bool
+	names    []string
+	fields   []gnarkspectField
+}
+
+func (w *gnarkspectFieldWalk) walk(v gnarkspectReflect.Value, depth int) {
+	// The bound is for a circuit that Define has tied into a loop.
+	if depth > 100 || !v.IsValid() {
+		return
+	}
+	switch v.Kind() {
+	case gnarkspectReflect.Interface, gnarkspectReflect.Ptr:
+		if v.Type() != w.variable {
+			w.walk(v.Elem(), depth+1)
+			return
+		}
+		name := gnarkspectStrings.Join(w.names, "_")
+		if !w.inputs[name] {
+			return
+		}
+		if _, ok := w.found[name]; ok {
+			w.twice[name] = true
+			return
+		}
+		w.found[name] = append([]gnarkspectField(nil), w.fields...)
+	case gnarkspectReflect.Struct:
+		t := v.Type()
+		// A generic type has its type arguments in its name.
+		typeName := t.Name()
+		if i := gnarkspectStrings.IndexByte(typeName, '['); i >= 0 {
+			typeName = typeName[:i]
+		}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			w.fields = append(w.fields, gnarkspectField{t.PkgPath(), typeName, f.Name})
+			if f.Anonymous {
+				w.walk(v.Field(i), depth+1)
+			} else if tag, tagged := f.Tag.Lookup("gnark"); !tagged || tag != "-" {
+				name := f.Name
+				if i := gnarkspectStrings.IndexByte(tag, ','); i >= 0 {
+					tag = tag[:i]
+				}
+				if gnarkspectValidName(tag) {
+					name = tag
+				}
+				w.names = append(w.names, name)
+				w.walk(v.Field(i), depth+1)
+				w.names = w.names[:len(w.names)-1]
+			}
+			w.fields = w.fields[:len(w.fields)-1]
+		}
+	case gnarkspectReflect.Slice, gnarkspectReflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			w.names = append(w.names, gnarkspectStrconv.Itoa(i))
+			w.walk(v.Index(i), depth+1)
+			w.names = w.names[:len(w.names)-1]
+		}
+	}
+}
+
+// gnarkspectValidName reports whether gnark takes the name in a tag.
+func gnarkspectValidName(name string) bool {
+	for _, c := range name {
+		if !gnarkspectStrings.ContainsRune("!#$%&()*+-./:<=>?@[]^_{|}~ ", c) && !gnarkspectUnicode.IsLetter(c) && !gnarkspectUnicode.IsDigit(c) {
+			return false
+		}
+	}
+	return name != ""
 }
 {{if .Listed}}
 // gnarkspectListed calls the function the package gives its circuits with. It

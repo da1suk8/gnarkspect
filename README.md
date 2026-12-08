@@ -67,13 +67,14 @@ type is passed over.
 # example.org/zkapp/circuit
 == Transfer
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
-unconstrained-input: public input "Amount" (wire 2) appears in no constraint
-unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
 ```
 
 `#` names the package and `==` the circuit. The lines under them are described
-in [What it prints](#what-it-prints). To check less than the whole module, name
-the packages, as for `go test`: `./circuit`, `./zk/...`.
+in [What it prints](#what-it-prints); the line of an input starts with the file
+and the line the input is declared at. To check less than the whole module,
+name the packages, as for `go test`: `./circuit`, `./zk/...`.
 
 Nothing in the module is written to: not `go.mod`, not `go.sum`, and no file is
 added. The command writes the test file of the [next section](#with-a-test-file)
@@ -128,6 +129,7 @@ go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 | `-allow` | A file of findings to accept as they are, and of circuits to leave out. See [Accepting a finding](#accepting-a-finding) and [Leaving a circuit out](#leaving-a-circuit-out). |
 | `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](#unused-hint-outputs). |
+| `-json` | Print one JSON document in place of the report. See [JSON output](#json-output). |
 
 The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
 a circuit could not be checked or the `-allow` file has an entry that matches
@@ -171,8 +173,8 @@ gnarkspect
 # example.org/zkapp/circuit
 == Transfer
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
-unconstrained-input: public input "Amount" (wire 2) appears in no constraint
-unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
 # example.org/zkapp/merkle
 == Merkle
 gnarkspect: gnark v0.14.0, R1CS, 4 constraints, 1 public and 4 secret inputs: 0 unconstrained; no hints
@@ -207,7 +209,7 @@ report into a file, under the `#` and `==` lines it was printed under:
 // Amount is bound by the contract that calls the verifier.
 # example.org/zkapp/circuit
 == Transfer
-unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
 ```
 
 and name the file with `-allow`:
@@ -220,16 +222,17 @@ gnarkspect -allow gnarkspect.allow
 # example.org/zkapp/circuit
 == Transfer
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 1 unconstrained, 1 allowed; no hints
-unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
 ```
 
 - An accepted finding is counted in the summary and no longer listed, and it
   does not change the exit status.
 - A finding is recognised by its check, the name in quotes and, for a hint, the
-  output numbers. The rest of the line is not read, since wire ids move when
-  the circuit changes. A reason can go there, or on a line of its own that
-  starts with `//`. A whole report can be saved as the file: its summary and
-  error lines are not read.
+  output numbers. The file and line in front are not read, and can be left
+  out; the rest of the line is not read either. Both move when the circuit
+  changes, the wire ids with every edit. A reason can go after the name, or on
+  a line of its own that starts with `//`. A whole report can be saved as the
+  file: its summary and error lines are not read.
 - An entry that matches nothing is an error, with exit status 2. Left in the
   file, it would hide its finding the day that comes back:
 
@@ -269,6 +272,144 @@ skipped: sized by the benchmark that runs it
 - Like an accepted finding, the entry is an error once the package has no
   circuit of that name.
 - A whole package is left out by naming the others on the command line.
+
+#### In CI
+
+One step of a GitHub Actions job, after the steps that check out the module
+and set up Go:
+
+```yaml
+      - name: gnarkspect
+        run: go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.5.0 -allow gnarkspect.allow
+```
+
+- Name a release, not `@latest`. A release that reports more would otherwise
+  fail the job on a day the circuits did not change.
+- The step fails when an input is unconstrained, when a circuit could not be
+  checked, and when the allow file has an entry that matches nothing. `go run`
+  exits with 1 for all three, and the report in the log says which it was. For
+  the exit status itself, 1 or 2, install the command in the step and run it:
+
+  ```yaml
+        run: |
+          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.5.0
+          gnarkspect -allow gnarkspect.allow
+  ```
+
+- `gnarkspect.allow` is a file of the repository: the findings that are
+  [accepted](#accepting-a-finding) and the circuits that are
+  [left out](#leaving-a-circuit-out). Leave `-allow` out as long as there are
+  none.
+- For a module that is not at the root of the repository, give the step a
+  `working-directory`. The file names in the report start from there.
+
+#### JSON output
+
+`-json` prints one JSON document in place of the report, for a program to
+read. This is [`example/`](example), with two of its circuits named to keep
+the document short:
+
+```bash
+gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
+```
+
+```json
+{
+	"exit_status": 1,
+	"summary": {
+		"packages": 1,
+		"circuits": 2,
+		"with_unconstrained_inputs": 1,
+		"with_unused_hint_outputs": 1,
+		"not_checked": 0,
+		"skipped": 0
+	},
+	"packages": [
+		{
+			"package": "github.com/da1suk8/gnarkspect/example",
+			"circuits": [
+				{
+					"circuit": "OneHintOutputUnused",
+					"gnark": "v0.10.0",
+					"system": "R1CS",
+					"constraints": 2,
+					"public_inputs": 2,
+					"secret_inputs": 0,
+					"hints_checked": true,
+					"hint_outputs": 2,
+					"unused_in_gnark_hints": 0,
+					"findings": [
+						{
+							"check": "unused-hint-output",
+							"kind": "hint output",
+							"name": "github.com/da1suk8/gnarkspect/example.divMod",
+							"wire": 4,
+							"output": 1,
+							"key": "unused-hint-output:github.com/da1suk8/gnarkspect/example.divMod#1",
+							"allowed": false
+						}
+					]
+				},
+				{
+					"circuit": "OneInputUnused",
+					"gnark": "v0.10.0",
+					"system": "R1CS",
+					"constraints": 2,
+					"public_inputs": 2,
+					"secret_inputs": 1,
+					"hints_checked": true,
+					"hint_outputs": 0,
+					"unused_in_gnark_hints": 0,
+					"findings": [
+						{
+							"check": "unconstrained-input",
+							"kind": "public",
+							"name": "Nonce",
+							"wire": 2,
+							"key": "unconstrained-input:Nonce",
+							"allowed": false,
+							"position": {
+								"file": "circuit.go",
+								"line": 37,
+								"column": 2
+							}
+						}
+					]
+				}
+			]
+		}
+	]
+}
+```
+
+- `exit_status` is the status the command exits with, which means what it
+  means without `-json`. It is in the document because `go run` makes every
+  failure a 1.
+- `summary` counts circuits, like the last line of the report.
+- A circuit that was checked has the numbers of its summary line, and
+  `findings`, a list that may be empty. `system` is `R1CS` or `SparseR1CS`.
+  When `hints_checked` is false, the hints could not be read and
+  `hint_outputs` is 0.
+- A circuit that could not be checked has `errors` in their place: the text of
+  its `error:` lines. A circuit that was [left out](#leaving-a-circuit-out)
+  has `"skipped": true`, and the `reason` if the file gives one. A package has
+  `errors` of its own when its `GnarkspectCircuits` could not be used.
+- A finding has its `check`; the `kind` of its wire, which is `public`,
+  `secret` or `hint output`; the `name` of the input or of the hint function;
+  the `wire`; and its `key`, which is what `Report.Allow` takes. A hint output
+  has its `output` number as well. An input has the `position` it is declared
+  at, with the file named from the current directory, and no `position` if
+  that was not found; see [What it prints](#what-it-prints).
+- An [accepted](#accepting-a-finding) finding is listed with `"allowed": true`.
+- Each unused hint output is a finding of its own: the calls that the report
+  puts on one line are not put together here. The unused outputs of gnark's
+  own hints are counted in `unused_in_gnark_hints` and are listed only with
+  `-gnark-hints`, each with `"in_gnark": true`.
+- Entries of the allow file that match nothing are listed in
+  `stale_allow_entries`, each with its `file`, `line` and `message`. They are
+  printed on standard error as well, as without `-json`.
+- A run that fails before it has anything to report prints no document. The
+  reason is on standard error, and the exit status is 2.
 
 What the command does not do yet:
 
@@ -421,6 +562,22 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - `, 1 allowed` after either count is a finding that was
   [accepted](#accepting-a-finding). It is counted and not listed.
 - A circuit with nothing to report prints the summary line alone.
+- The command starts the line of an input with the place the input is declared
+  at, written the way a compiler writes one, so that an editor or a CI log
+  leads there:
+
+  ```
+  circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+  ```
+
+  The place is the line of the struct field, in a file named from the
+  directory the command is run in. For a field of a struct inside the circuit
+  it is the innermost field that is declared in a package of the run:
+  `Proof_Path_2` is at `Path`, in the struct that `Proof` is. If that struct
+  comes from another module, or from a package the run was not pointed at, it
+  is at `Proof`, in the circuit's own struct. An input whose field was not
+  found has its line without a place. A hint has none: a compiled system does
+  not record where a hint was called from.
 - A run of the command on more than one circuit ends with a line that counts
   them:
 
