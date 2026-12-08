@@ -1002,6 +1002,67 @@ unconstrained-input: public input "Out" (wire 1) appears in no constraint
 		})
 	})
 
+	// A field tagged gnark:"-" is not part of the circuit: gnark passes over
+	// it, and sizes nothing under it. A circuit holds a verifying key it is
+	// built around that way, and an empty slice of the key is not one of the
+	// circuit's inputs gone missing.
+	write(t, filepath.Join(dir, "fixed", "fixed.go"), `package fixed
+
+import "github.com/consensys/gnark/frontend"
+
+// Key is what Scaled is built around, and not an input of it.
+type Key struct {
+	Factors []frontend.Variable
+}
+
+type Scaled struct {
+	Out frontend.Variable `+"`gnark:\",public\"`"+`
+	In  frontend.Variable
+	Key Key `+"`gnark:\"-\"`"+`
+}
+
+func (c *Scaled) Define(api frontend.API) error {
+	p := c.In
+	for _, f := range c.Key.Factors {
+		p = api.Mul(p, f)
+	}
+	api.AssertIsEqual(p, c.Out)
+	return nil
+}
+
+// Listed has a tag as well, and its slice is an input all the same.
+type Listed struct {
+	Sum   frontend.Variable   `+"`gnark:\",public\"`"+`
+	Terms []frontend.Variable `+"`gnark:\"terms,secret\"`"+`
+}
+
+func (c *Listed) Define(api frontend.API) error {
+	sum := frontend.Variable(0)
+	for i := range c.Terms {
+		sum = api.Add(sum, c.Terms[i])
+	}
+	api.AssertIsEqual(sum, c.Sum)
+	return nil
+}
+`)
+	t.Run("with a field gnark leaves out of the circuit", func(t *testing.T) {
+		runCases(t, []runCase{
+			{
+				name:       "an empty slice under it is not reported",
+				args:       []string{"-circuit", "Scaled", "./fixed"},
+				code:       exitClean,
+				stdout:     []string{"== Scaled\ngnarkspect: gnark v0.9.0, R1CS, ", "1 public and 1 secret inputs: 0 unconstrained"},
+				notStdouts: []string{"error:", "Key.Factors"},
+			},
+			{
+				name:   "under any other tag it is",
+				args:   []string{"-circuit", "Listed", "./fixed"},
+				code:   exitError,
+				stdout: []string{"== Listed\nerror: Terms: empty []frontend.Variable." + sizeIt},
+			},
+		})
+	})
+
 	// A Define that takes its slice to be sized does not get as far as the
 	// check for empty slices: it fails on the zero value, and what gnark says
 	// about that does not name the slice.

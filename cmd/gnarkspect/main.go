@@ -1010,6 +1010,11 @@ func gnarkspectTypeOf(c frontend.Circuit) gnarkspectReflect.Type {
 // gnarkspectEmptySlices collects the paths of the empty []frontend.Variable
 // fields of a circuit. gnark compiles such a circuit without complaint and
 // declares no input for the slice.
+//
+// A field tagged gnark:"-" is passed over, as gnark passes over it: nothing
+// under it is an input, and gnark sizes nothing there. A circuit holds a
+// verifying key it is built around that way, and the limbs of the key's
+// elements are still empty after Compile.
 func gnarkspectEmptySlices(v gnarkspectReflect.Value, path string, depth int, found *[]string) {
 	if depth > 32 {
 		return
@@ -1024,6 +1029,9 @@ func gnarkspectEmptySlices(v gnarkspectReflect.Value, path string, depth int, fo
 			f := v.Type().Field(i)
 			if f.PkgPath != "" {
 				continue // unexported: gnark does not look at it either
+			}
+			if f.Tag.Get("gnark") == "-" {
+				continue // left out of the circuit
 			}
 			name := f.Name
 			if path != "" {

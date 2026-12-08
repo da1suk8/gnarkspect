@@ -83,8 +83,10 @@ It stops if adding gnarkspect would move the module's gnark.
 
 The zero value is not always the circuit you run. A circuit with a
 `[]frontend.Variable` field has to be sized first; gnark compiles the empty
-slice without complaint and declares no input for it. The command reports that
-as an error instead of a report on the wrong circuit:
+slice without complaint and declares no input for it. A slice under a field
+tagged `gnark:"-"` is the exception: gnark leaves that field out of the
+circuit, sized or not. The command reports an empty slice as an error instead
+of a report on the wrong circuit:
 
 ```
 # example.org/zkapp/merkle
