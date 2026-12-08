@@ -10,6 +10,17 @@
 // from its zero value and checked; a package without such a type is passed
 // over. -circuit names the circuits of one package instead.
 //
+// A circuit whose zero value is not the circuit that is run, because it has to
+// be sized or set up first, is given by the package itself. It declares, in a
+// _test.go file,
+//
+//	func GnarkspectCircuits() map[string]frontend.Circuit
+//
+// and the circuits that returns are checked under the names it gives them,
+// together with the types that are found. A type is no longer compiled from
+// its zero value once the function returns a circuit of that type, or uses its
+// name.
+//
 // The circuits have to be compiled by the module's own gnark, so this command
 // cannot do the work itself: it is built against a gnark of its own, or none.
 // It writes the test file the README describes, and runs it with `go test`.
@@ -89,13 +100,20 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs.Usage = func() {
 		fmt.Fprint(stderr, "usage: gnarkspect [flags] [packages]\n\n"+
 			"Checks the circuits of the packages named; by default ./..., every package\n"+
-			"below the current directory. The module they are in is not modified.\n\n")
+			"below the current directory. The module they are in is not modified.\n\n"+
+			"A circuit is a type with a Define(frontend.API) error method, compiled from\n"+
+			"its zero value. One that has to be sized or set up first is taken from the\n"+
+			"package itself, which declares in a _test.go file\n\n"+
+			"\t"+circuitsDecl+"\n\n"+
+			"The keys are the names the circuits are reported under.\n\n")
 		fs.PrintDefaults()
 	}
 	fs.Func("circuit", "circuit to check: a type name (`Transfer`) or a Go expression giving a\n"+
 		"frontend.Circuit, written as it would be inside the package (\"NewTransfer(8)\").\n"+
-		"May be repeated. Needs exactly one package.\n"+
-		"Default: every type with a Define(frontend.API) error method.",
+		"May be repeated. Needs exactly one package, whose "+circuitsFunc+" is\n"+
+		"then not called.\n"+
+		"Default: every type with a Define(frontend.API) error method, and what\n"+
+		circuitsFunc+" returns.",
 		func(s string) error {
 			o.circuits = append(o.circuits, s)
 			return nil
@@ -144,6 +162,14 @@ type target struct {
 	pkg      *listedPackage
 	circuits []circuit
 
+	// listed says that the circuits the package's GnarkspectCircuits returns
+	// are checked as well. Their names are not known before the test runs.
+	listed bool
+
+	// allowed holds the findings the allow file accepts in this package, by
+	// the name of the circuit they are about.
+	allowed map[string][]allowedFinding
+
 	testFile   string // the generated test, in the temporary directory
 	shownAs    string // the name the go command sees it under, in the package
 	reportFile string // what the test writes for the command to print
@@ -182,7 +208,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	assignAllowed(allowed, pkgs, targets, len(o.circuits) == 0)
+	assignAllowed(allowed, pkgs, targets)
 
 	tmp, err := os.MkdirTemp("", "gnarkspect-")
 	if err != nil {
@@ -217,11 +243,18 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		if _, err := os.Stat(t.shownAs); err == nil {
 			return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", t.shownAs)
 		}
+		sizing := sizeInFunc
+		if len(o.circuits) > 0 {
+			sizing = sizeInFlag
+		}
 		src, err := renderTest(testData{
 			Package:    t.pkg.Name,
 			Curve:      curve,
 			Builder:    o.builder,
 			Circuits:   t.circuits,
+			Sizing:     sizing,
+			Listed:     t.listed,
+			Allowed:    t.sortedAllowed(),
 			GnarkHints: o.gnarkHints,
 			ReportFile: t.reportFile,
 			StaleFile:  t.staleFile,
@@ -291,13 +324,26 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		for _, field := range strings.Fields(string(stale)) {
-			id, err := strconv.Atoi(field)
-			if err != nil || id < 0 || id >= len(allowed) {
-				return 0, fmt.Errorf("the generated test of %s named allow entry %q", t.pkg.ImportPath, field)
+		// Each line says what an entry lacks, "finding" or "circuit", and gives
+		// the entry's number.
+		for _, line := range strings.Split(strings.TrimSpace(string(stale)), "\n") {
+			if line == "" {
+				continue
+			}
+			lacks, number, _ := strings.Cut(line, " ")
+			id, err := strconv.Atoi(number)
+			if err != nil || id < 0 || id >= len(allowed) || (lacks != "finding" && lacks != "circuit") {
+				return 0, fmt.Errorf("the generated test of %s named allow entry %q", t.pkg.ImportPath, line)
 			}
 			e := allowed[id]
-			e.stale = fmt.Sprintf("%s in %s has no finding %s", e.circuit, e.pkg, e.finding())
+			switch {
+			case lacks == "finding":
+				e.stale = fmt.Sprintf("%s in %s has no finding %s", e.circuit, e.pkg, e.finding())
+			case len(o.circuits) == 0:
+				// With -circuit the run is of a part of the package, and the
+				// circuits it does not name are not missed.
+				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
+			}
 		}
 		switch strings.TrimSpace(string(status)) {
 		case "clean":
@@ -328,6 +374,8 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		hint := ""
 		if len(o.circuits) > 0 {
 			hint = "\nA -circuit expression is compiled inside the package and has to give a frontend.Circuit there."
+		} else if strings.Contains(shown, circuitsFunc) {
+			hint = "\n" + circuitsFunc + " has to be declared as " + circuitsDecl + "."
 		}
 		return 0, fmt.Errorf("go test: %v, in %s%s", testErr, strings.Join(notRun, ", "), hint)
 	}
@@ -344,8 +392,9 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 
 // chooseTargets decides what to check in which package. With -circuit it is
 // those circuits, in the one package named. Without, it is every circuit type
-// of every package that has one; the others are passed over, so that ./... can
-// be pointed at a whole module.
+// of every package that has one, and the circuits of every package that gives
+// its own; the others are passed over, so that ./... can be pointed at a whole
+// module.
 func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 	if len(o.circuits) > 0 {
 		if len(pkgs) != 1 {
@@ -364,14 +413,14 @@ func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 
 	var targets []*target
 	for _, p := range pkgs {
-		names, err := discover(p.Dir, p.GoFiles)
+		names, listed, err := discover(p)
 		if err != nil {
 			return nil, err
 		}
-		if len(names) == 0 {
+		if len(names) == 0 && !listed {
 			continue
 		}
-		t := &target{pkg: p}
+		t := &target{pkg: p, listed: listed}
 		for _, name := range names {
 			c, err := newCircuit(name)
 			if err != nil {
@@ -386,7 +435,7 @@ func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 		if len(pkgs) > 1 {
 			where = fmt.Sprintf("the %d packages matching %s", len(pkgs), strings.Join(o.patterns, " "))
 		}
-		return nil, fmt.Errorf("no type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be named with -circuit", where)
+		return nil, fmt.Errorf("no type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by %s or named with -circuit", where, circuitsFunc)
 	}
 	return targets, nil
 }
@@ -416,9 +465,6 @@ func curveID(name string) (string, error) {
 type circuit struct {
 	Label string
 	Expr  string
-
-	// Allowed holds the findings the allow file accepts for this circuit.
-	Allowed []allowedFinding
 }
 
 // allowedFinding is an allow entry as the generated test is given it. ID is
@@ -429,6 +475,36 @@ type allowedFinding struct {
 	Name   string
 	Output int
 }
+
+// allowedCircuit holds the findings the allow file accepts for the circuit
+// reported under Label.
+type allowedCircuit struct {
+	Label    string
+	Findings []allowedFinding
+}
+
+// sortedAllowed returns the accepted findings of the package in the order of
+// the circuits' names, so that the same run generates the same test.
+func (t *target) sortedAllowed() []allowedCircuit {
+	all := make([]allowedCircuit, 0, len(t.allowed))
+	for label, findings := range t.allowed {
+		all = append(all, allowedCircuit{label, findings})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Label < all[j].Label })
+	return all
+}
+
+// The function a package declares to give its circuits itself, and what a
+// report says to do about an empty slice, which depends on where the circuit
+// came from.
+const (
+	circuitsFunc = "GnarkspectCircuits"
+	circuitsDecl = "func " + circuitsFunc + "() map[string]frontend.Circuit"
+
+	sizeInFunc   = "Declare " + circuitsDecl + " in a _test.go file of the package, and return the circuit from it with the slice sized."
+	sizeInFlag   = "Give -circuit an expression that sizes it."
+	sizeInListed = circuitsFunc + " has to size it."
+)
 
 var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_]*$`)
 
@@ -450,14 +526,19 @@ func newCircuit(s string) (circuit, error) {
 // which is what makes a type a frontend.Circuit. The match is on the syntax:
 // one parameter whose type is written pkg.API, one result written error.
 // Generic types are left out, since there is no telling what to instantiate
-// them with.
-func discover(dir string, files []string) ([]string, error) {
+// them with. The types are looked for in the package's non-test files.
+//
+// listed says whether the package declares GnarkspectCircuits, the function
+// that gives its circuits. That is looked for in the test files as well, which
+// is where it belongs: the generated test is one more test file of the
+// package, and calls it.
+func discover(p *listedPackage) (names []string, listed bool, err error) {
 	fset := token.NewFileSet()
 	seen := map[string]bool{}
-	for _, name := range files {
-		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+	for _, name := range p.GoFiles {
+		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -475,13 +556,72 @@ func discover(dir string, files []string) ([]string, error) {
 				seen[id.Name] = true
 			}
 		}
+		declared, err := declaresCircuits(fset, f)
+		if err != nil {
+			return nil, false, err
+		}
+		listed = listed || declared
 	}
-	names := make([]string, 0, len(seen))
 	for name := range seen {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names, nil
+
+	// A test file is parsed only if it has the name in it: the others are not
+	// this command's to complain about.
+	inTests := func(files []string) (bool, error) {
+		found := false
+		for _, name := range files {
+			path := filepath.Join(p.Dir, name)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return false, err
+			}
+			if !bytes.Contains(src, []byte(circuitsFunc)) {
+				continue
+			}
+			f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+			if err != nil {
+				return false, err
+			}
+			declared, err := declaresCircuits(fset, f)
+			if err != nil {
+				return false, err
+			}
+			found = found || declared
+		}
+		return found, nil
+	}
+	declared, err := inTests(p.TestGoFiles)
+	if err != nil {
+		return nil, false, err
+	}
+	listed = listed || declared
+	// Declared in the external test package, the function would be out of the
+	// generated test's reach, and the package would be checked without it.
+	if declared, err = inTests(p.XTestGoFiles); err != nil {
+		return nil, false, err
+	} else if declared {
+		return nil, false, fmt.Errorf("%s: %s is declared in package %s_test; it has to be in package %s itself, in a _test.go file", p.ImportPath, circuitsFunc, p.Name, p.Name)
+	}
+	return names, listed, nil
+}
+
+// declaresCircuits reports whether the file declares GnarkspectCircuits. Its
+// shape is checked as far as the syntax shows it, for the sake of a message
+// that says what is wanted; the compiler checks the result type.
+func declaresCircuits(fset *token.FileSet, f *ast.File) (bool, error) {
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != circuitsFunc {
+			continue
+		}
+		if fn.Type.TypeParams != nil || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
+			return false, fmt.Errorf("%s: %s has to be declared as %s", fset.Position(fn.Pos()), circuitsFunc, circuitsDecl)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func isDefineSignature(t *ast.FuncType) bool {
@@ -507,6 +647,17 @@ type testData struct {
 	Builder  string
 	Circuits []circuit
 
+	// Sizing is what the report says to do about an empty slice in one of
+	// Circuits.
+	Sizing string
+
+	// Listed has the test call the package's GnarkspectCircuits and check
+	// what it returns as well.
+	Listed bool
+
+	// Allowed holds the findings the allow file accepts in the package.
+	Allowed []allowedCircuit
+
 	// GnarkHints has the report list the unused outputs of gnark's own hints.
 	GnarkHints bool
 
@@ -519,13 +670,17 @@ type testData struct {
 }
 
 // The generated file lives in the package under test, so every name it
-// declares can collide with one of the package's own. Its functions, its type
+// declares can collide with one of the package's own. Its functions, its types
 // and its imports have names no package would use. frontend is the exception
 // and keeps its name, so that a -circuit expression can say frontend.Variable.
 //
 // The builder is passed straight to frontend.Compile because from gnark v0.13
 // on it is a generic function, and that is the one place its type argument is
 // inferred.
+//
+// What the allow file accepts is handed over by the name of the circuit, and
+// matched to the circuits when the test runs: the names GnarkspectCircuits
+// gives are not known before.
 var testTemplate = template.Must(template.New("test").Parse(`// Code generated by gnarkspect. DO NOT EDIT.
 
 package {{.Package}}
@@ -534,7 +689,8 @@ import (
 	gnarkspectFmt "fmt"
 	gnarkspectOS "os"
 	gnarkspectReflect "reflect"
-	gnarkspectStrings "strings"
+{{if .Listed}}	gnarkspectSort "sort"
+{{end}}	gnarkspectStrings "strings"
 	gnarkspectTesting "testing"
 
 	gnarkspectECC "github.com/consensys/gnark-crypto/ecc"
@@ -550,11 +706,26 @@ type gnarkspectAllowed struct {
 	finding gnarkspectLib.Finding
 }
 
+// gnarkspectCircuit is a circuit to check: the name it is reported under, what
+// to say if it has an empty slice, and where it comes from.
+type gnarkspectCircuit struct {
+	label   string
+	sizing  string
+	circuit func() frontend.Circuit
+}
+
 func ` + testName + `(t *gnarkspectTesting.T) {
 	var out, stale gnarkspectStrings.Builder
 	failed, found := false, false
-	check := func(label string, allowed []gnarkspectAllowed, circuit func() frontend.Circuit) {
+	allowed := map[string][]gnarkspectAllowed{
+{{range .Allowed}}		{{printf "%q" .Label}}: {
+{{range .Findings}}			{ {{.ID}}, gnarkspectLib.Finding{Check: {{printf "%q" .Check}}, Name: {{printf "%q" .Name}}, Output: {{.Output}}} },
+{{end}}		},
+{{end}}	}
+	checked := map[string]bool{}
+	check := func(label, sizing string, circuit func() frontend.Circuit) {
 		gnarkspectFmt.Fprintf(&out, "== %s\n", label)
+		checked[label] = true
 		defer func() {
 			if r := recover(); r != nil {
 				gnarkspectFmt.Fprintf(&out, "error: %v\n", r)
@@ -562,6 +733,11 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			}
 		}()
 		c := circuit()
+		if c == nil {
+			gnarkspectFmt.Fprintln(&out, "error: the circuit is nil")
+			failed = true
+			return
+		}
 		ccs, err := frontend.Compile(gnarkspectECC.{{.Curve}}.ScalarField(), gnarkspectBuilder.NewBuilder, c)
 		if err != nil {
 			gnarkspectFmt.Fprintf(&out, "error: compile: %v\n", err)
@@ -573,7 +749,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		var empty []string
 		gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
 		if len(empty) > 0 {
-			gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Give -circuit an expression that sizes it.\n", gnarkspectStrings.Join(empty, ", "))
+			gnarkspectFmt.Fprintf(&out, "error: %s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. %s\n", gnarkspectStrings.Join(empty, ", "), sizing)
 			failed = true
 			return
 		}
@@ -585,17 +761,18 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		}
 		// The library makes the keys, so the command never has to know how
 		// one is spelled. An entry that matches nothing goes back by number.
-		keys := make([]string, len(allowed))
-		for i, a := range allowed {
+		entries := allowed[label]
+		keys := make([]string, len(entries))
+		for i, a := range entries {
 			keys[i] = a.finding.Key()
 		}
 		unmatched := map[string]bool{}
 		for _, key := range report.Allow(keys...) {
 			unmatched[key] = true
 		}
-		for i, a := range allowed {
+		for i, a := range entries {
 			if unmatched[keys[i]] {
-				gnarkspectFmt.Fprintln(&stale, a.id)
+				gnarkspectFmt.Fprintln(&stale, "finding", a.id)
 			}
 		}
 		gnarkspectFmt.Fprint(&out, report.{{if .GnarkHints}}Verbose{{else}}String{{end}}())
@@ -603,10 +780,61 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			found = true
 		}
 	}
-{{range .Circuits}}	check({{printf "%q" .Label}}, {{if .Allowed}}[]gnarkspectAllowed{
-{{range .Allowed}}		{ {{.ID}}, gnarkspectLib.Finding{Check: {{printf "%q" .Check}}, Name: {{printf "%q" .Name}}, Output: {{.Output}}} },
-{{end}}	}{{else}}nil{{end}}, func() frontend.Circuit { return {{.Expr}} })
+
+	circuits := []gnarkspectCircuit{
+{{range .Circuits}}		{ {{printf "%q" .Label}}, {{printf "%q" $.Sizing}}, func() frontend.Circuit { return {{.Expr}} } },
+{{end}}	}
+{{if .Listed}}
+	// The package gives circuits itself, and each is checked under the name it
+	// is given. The ones above are the types that were found, to be compiled
+	// from their zero value. One of them is dropped when the package gives a
+	// circuit of that type, which is then the one to check, or gives a circuit
+	// that name, so that no name is reported twice.
+	if listed, err := gnarkspectListed(); err != nil {
+		gnarkspectFmt.Fprintf(&out, "error: %v\n", err)
+		failed = true
+		// Nothing was checked, which says nothing about the allow file.
+		circuits, allowed = nil, nil
+	} else {
+		given := map[gnarkspectReflect.Type]bool{}
+		labels := make([]string, 0, len(listed))
+		for label, c := range listed {
+			labels = append(labels, label)
+			given[gnarkspectTypeOf(c)] = true
+		}
+		kept := circuits[:0]
+		for _, c := range circuits {
+			if _, named := listed[c.label]; !named && !given[gnarkspectTypeOf(c.circuit())] {
+				kept = append(kept, c)
+			}
+		}
+		circuits = kept
+		gnarkspectSort.Strings(labels)
+		for _, label := range labels {
+			// The report is read by the line, and so is the allow file.
+			if label == "" || label != gnarkspectStrings.TrimSpace(label) || gnarkspectStrings.ContainsAny(label, "\r\n") {
+				gnarkspectFmt.Fprintf(&out, "error: ` + circuitsFunc + `: %q cannot be the name of a circuit: a name is one line, with no space at either end\n", label)
+				failed = true
+				continue
+			}
+			c := listed[label]
+			circuits = append(circuits, gnarkspectCircuit{label, "` + sizeInListed + `", func() frontend.Circuit { return c }})
+		}
+		gnarkspectSort.Slice(circuits, func(i, j int) bool { return circuits[i].label < circuits[j].label })
+	}
 {{end}}
+	for _, c := range circuits {
+		check(c.label, c.sizing, c.circuit)
+	}
+	// An entry about a circuit that was not there goes back as well.
+	for label, entries := range allowed {
+		if !checked[label] {
+			for _, a := range entries {
+				gnarkspectFmt.Fprintln(&stale, "circuit", a.id)
+			}
+		}
+	}
+
 	status := "clean"
 	if found {
 		status = "findings"
@@ -625,7 +853,28 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		t.Fatal(err)
 	}
 }
+{{if .Listed}}
+// gnarkspectListed calls the function the package gives its circuits with. It
+// is the package's own code, and can panic like any other.
+func gnarkspectListed() (listed map[string]frontend.Circuit, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = gnarkspectFmt.Errorf("` + circuitsFunc + `: panic: %v", r)
+		}
+	}()
+	return ` + circuitsFunc + `(), nil
+}
 
+// gnarkspectTypeOf returns the type of a circuit, without the pointer it is
+// handed over by.
+func gnarkspectTypeOf(c frontend.Circuit) gnarkspectReflect.Type {
+	t := gnarkspectReflect.TypeOf(c)
+	for t != nil && t.Kind() == gnarkspectReflect.Ptr {
+		t = t.Elem()
+	}
+	return t
+}
+{{end}}
 // gnarkspectEmptySlices collects the paths of the empty []frontend.Variable
 // fields of a circuit. gnark compiles such a circuit without complaint and
 // declares no input for the slice.
@@ -809,11 +1058,13 @@ func (g *goTool) run(env []string, args ...string) (output, error) {
 
 // listedPackage is the part of `go list -json` this command reads.
 type listedPackage struct {
-	Dir        string
-	ImportPath string
-	Name       string
-	GoFiles    []string
-	Module     *struct {
+	Dir          string
+	ImportPath   string
+	Name         string
+	GoFiles      []string
+	TestGoFiles  []string // of the package itself
+	XTestGoFiles []string // of its external test package
+	Module       *struct {
 		Path  string
 		Main  bool
 		GoMod string

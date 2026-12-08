@@ -4,6 +4,9 @@
 //
 // gnarkspect_test.go in this directory is the one file that has to be added to
 // such a module to check its circuits. See the README.
+//
+// cmd/gnarkspect checks the same circuits and adds no file. What it cannot find
+// out by itself, how SliceOfInputs is sized, it reads from circuits_test.go.
 package example
 
 import (
@@ -66,5 +69,23 @@ func (c *OneHintOutputUnused) Define(api frontend.API) error {
 		return err
 	}
 	api.AssertIsEqual(api.Mul(out[0], c.Parts), c.Total)
+	return nil
+}
+
+// SliceOfInputs proves that its secret terms add up to the public total. How
+// many terms there are is not in the type: the slice has to be made before the
+// circuit is compiled. gnark compiles the zero value without complaint, as a
+// circuit that has no terms, and that is not a circuit anybody runs.
+type SliceOfInputs struct {
+	Total frontend.Variable   `gnark:",public"`
+	Terms []frontend.Variable `gnark:",secret"`
+}
+
+func (c *SliceOfInputs) Define(api frontend.API) error {
+	sum := frontend.Variable(0)
+	for _, term := range c.Terms {
+		sum = api.Add(sum, term)
+	}
+	api.AssertIsEqual(sum, c.Total)
 	return nil
 }

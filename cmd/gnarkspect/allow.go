@@ -129,12 +129,15 @@ func hintOutputs(s string) ([]int, error) {
 	return outputs, nil
 }
 
-// assignAllowed hands each entry to the circuit it is about. An entry about a
-// package this run does not check is left alone: the run may be of a part of
-// the module. An entry about a circuit that is not there is stale, but only
-// when the circuits were looked up; with -circuit the run is of a part of the
-// package.
-func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target, lookedUp bool) {
+// assignAllowed hands each entry to the package it is about, under the name of
+// its circuit. An entry about a package this run does not check is left alone:
+// the run may be of a part of the module.
+//
+// Whether the circuit is there, and has the finding, is for the generated test
+// to say, since a package can name its circuits itself and the names are not
+// known before it runs. A package in which nothing is checked has no test, so
+// its entries are stale here and now.
+func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target) {
 	inRun := map[string]bool{}
 	for _, p := range listed {
 		inRun[p.ImportPath] = true
@@ -147,22 +150,14 @@ func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*ta
 		if !inRun[e.pkg] {
 			continue
 		}
-		at := -1
-		if t := byPkg[e.pkg]; t != nil {
-			for i := range t.circuits {
-				if t.circuits[i].Label == e.circuit {
-					at = i
-					break
-				}
-			}
-		}
-		if at < 0 {
-			if lookedUp {
-				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
-			}
+		t := byPkg[e.pkg]
+		if t == nil {
+			e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
 			continue
 		}
-		c := &byPkg[e.pkg].circuits[at]
-		c.Allowed = append(c.Allowed, allowedFinding{ID: id, Check: e.check, Name: e.name, Output: e.output})
+		if t.allowed == nil {
+			t.allowed = map[string][]allowedFinding{}
+		}
+		t.allowed[e.circuit] = append(t.allowed[e.circuit], allowedFinding{ID: id, Check: e.check, Name: e.name, Output: e.output})
 	}
 }

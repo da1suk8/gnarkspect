@@ -45,9 +45,10 @@ There are two ways, and both compile the circuit with the gnark its module
 pins:
 
 - [One command](#with-one-command), which changes nothing in the module. Use it
-  for a first look.
+  for a first look, and to keep the check running in CI.
 - [A test file](#with-a-test-file) kept in the module. Use it for a circuit
-  that takes some setting up, or to keep the check running in CI.
+  the command does not compile the way the project does: with compile options,
+  build tags, or a compile function of the project's own.
 
 ### With one command
 
@@ -88,12 +89,14 @@ as an error instead of a report on the wrong circuit:
 ```
 # example.org/zkapp/merkle
 == Merkle
-error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Give -circuit an expression that sizes it.
+error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.
 ```
 
-Name the circuit with `-circuit` then, and the package it is in. `-circuit`
-takes a type name, or any Go expression that gives a `frontend.Circuit` inside
-that package:
+That function is where a module says, once, how its circuits are made; see
+[Circuits that have to be set up](#circuits-that-have-to-be-set-up). For one
+run, or in a module you would rather not add a file to, name the circuit with
+`-circuit`, and the package it is in. `-circuit` takes a type name, or any Go
+expression that gives a `frontend.Circuit` inside that package:
 
 ```bash
 go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3)' ./merkle
@@ -101,7 +104,7 @@ go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3
 
 | Flag | |
 |---|---|
-| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package. Default: every type with a `Define` method. |
+| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type with a `Define` method, and what `GnarkspectCircuits` returns. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 | `-allow` | A file of findings to accept as they are. See [Accepting a finding](#accepting-a-finding). |
@@ -119,6 +122,60 @@ go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest
 ```bash
 gnarkspect
 ```
+
+#### Circuits that have to be set up
+
+A run without arguments goes through every package, and `-circuit` serves one
+package at a time. So a circuit that cannot be compiled from its zero value is
+written down in the package it is defined in: add a function named
+`GnarkspectCircuits` to one of the package's `_test.go` files, and the command
+calls it.
+
+```go
+// merkle/circuits_test.go
+package merkle
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{
+		"Merkle": NewMerkle(3),
+	}
+}
+```
+
+```bash
+gnarkspect
+```
+
+```
+# example.org/zkapp/circuit
+== Transfer
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
+unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+# example.org/zkapp/merkle
+== Merkle
+gnarkspect: gnark v0.14.0, R1CS, 4 constraints, 1 public and 4 secret inputs: 0 unconstrained; no hints
+```
+
+- A key is the name its circuit is reported under, after `==`, and the name an
+  [accepted finding](#accepting-a-finding) goes under. To check a circuit at
+  two sizes, return it under two names: `"Merkle/3"`, `"Merkle/20"`. The
+  circuits of a package are printed in the order of their names.
+- The function returns only what the command cannot make itself. The other
+  types of the package that have a `Define` method are still found, and
+  compiled from their zero value. A type is no longer compiled from its zero
+  value once the function returns a circuit of that type, or uses the type's
+  name as a key.
+- It is Go, in the package itself (`package merkle`, not `package merkle_test`).
+  It can use what the package does not export, and return a circuit that is
+  defined in a `_test.go` file.
+- It needs nothing from gnarkspect, so the module does not have to require
+  gnarkspect, and it is compiled every time the package's tests are: a
+  constructor that changes breaks the build there, not the next check.
+
+[`example/circuits_test.go`](example/circuits_test.go) is one such function.
 
 #### Accepting a finding
 
@@ -165,8 +222,9 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 
 What the command does not do yet:
 
-- It looks for circuits in a package's non-test files. A circuit defined in a
-  `_test.go` file has to be named with `-circuit`.
+- It looks for circuit types in a package's non-test files. A circuit defined
+  in a `_test.go` file has to be returned by `GnarkspectCircuits` or named with
+  `-circuit`.
 - It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
   inside one. A module that only builds inside its workspace needs the test
   file below.

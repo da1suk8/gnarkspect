@@ -45,6 +45,7 @@ func TestGnarkspect(t *testing.T) {
 		{&AllInputsUsed{}, nil, 0},
 		{&OneInputUnused{}, []string{"Nonce"}, 0},
 		{&OneHintOutputUnused{}, nil, 1},
+		{GnarkspectCircuits()["SliceOfInputs"], nil, 0},
 	}
 
 	for _, b := range builders {

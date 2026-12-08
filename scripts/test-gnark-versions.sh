@@ -16,7 +16,9 @@
 # because they are what people copy into modules on other gnark versions.
 # Last, cmd/gnarkspect is run on the throwaway module, whose circuits are now
 # the ones of example/: once as it is first tried, and once with its own
-# report as the list of findings to accept.
+# report as the list of findings to accept. One of the circuits has a slice to
+# size, so the run gets through only if the command takes that circuit from
+# the GnarkspectCircuits function of example/.
 #
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
@@ -49,7 +51,9 @@ cli="$tmp/gnarkspect"
 # package has to hold the circuits of example/. It is given no arguments, the
 # way it is first tried. Checked are the exit status, the lines that depend on
 # the circuits, and that the command left go.mod and go.sum alone and no file
-# of its own behind.
+# of its own behind. SliceOfInputs has one public and three secret inputs when
+# it is the circuit GnarkspectCircuits returns; compiled from its zero value it
+# would be an error, and the exit status 2.
 #
 # The report is then handed back with -allow, as the list of findings to
 # accept. That run has to count them, list none and exit with 0.
@@ -64,6 +68,9 @@ check_cli() {
 		! grep -q "^# $(go list .)\$" <<<"$out" ||
 		! grep -q "^gnarkspect: gnark $want, R1CS, " <<<"$out" ||
 		! grep -q '^unconstrained-input: public input "Nonce" (wire 2) appears in no constraint$' <<<"$out" ||
+		! grep -q '^== SliceOfInputs$' <<<"$out" ||
+		! grep -q ', 1 public and 3 secret inputs: 0 unconstrained; no hints$' <<<"$out" ||
+		grep -q '^error: ' <<<"$out" ||
 		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
