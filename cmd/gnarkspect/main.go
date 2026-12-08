@@ -876,11 +876,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		// empty slice. A Define that takes its slices to be sized fails on the
 		// zero value, and what gnark says then does not name the slice.
 		unsized := func() {
-			var empty []string
-			gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
-			if len(empty) > 0 {
-				failed("%s: empty []frontend.Variable. That may be why the compile failed. %s", gnarkspectStrings.Join(empty, ", "), sizing)
-			}
+			res.Errors = append(res.Errors, gnarkspectEmptyErrors(c, "That may be why the compile failed. "+sizing)...)
 		}
 		defer func() {
 			if r := recover(); r != nil {
@@ -906,10 +902,8 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		}
 		// Looked at after Compile, which is when gnark has sized the fields
 		// it sizes itself.
-		var empty []string
-		gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
-		if len(empty) > 0 {
-			failed("%s: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. %s", gnarkspectStrings.Join(empty, ", "), sizing)
+		if empty := gnarkspectEmptyErrors(c, "gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. "+sizing); len(empty) > 0 {
+			res.Errors = append(res.Errors, empty...)
 			return
 		}
 		report, err := gnarkspectLib.Analyze(ccs)
@@ -1195,15 +1189,46 @@ func gnarkspectTypeOf(c frontend.Circuit) gnarkspectReflect.Type {
 	return t
 }
 {{end}}
-// gnarkspectEmptySlices collects the paths of the empty []frontend.Variable
-// fields of a circuit. gnark compiles such a circuit without complaint and
+// gnarkspectEmptySlice is a slice of a circuit that nobody sized: where it is
+// in the circuit, and its type.
+type gnarkspectEmptySlice struct{ path, typ string }
+
+// gnarkspectEmptyErrors is what the report says about the empty slices of a
+// circuit: one line for each type of slice, with where the slices of that
+// type are, and then what the caller has to add.
+func gnarkspectEmptyErrors(c frontend.Circuit, then string) (lines []string) {
+	var empty []gnarkspectEmptySlice
+	gnarkspectEmptySlices(gnarkspectReflect.ValueOf(c), "", 0, &empty)
+	var types []string
+	paths := map[string][]string{}
+	for _, e := range empty {
+		if _, seen := paths[e.typ]; !seen {
+			types = append(types, e.typ)
+		}
+		paths[e.typ] = append(paths[e.typ], e.path)
+	}
+	for _, typ := range types {
+		lines = append(lines, gnarkspectFmt.Sprintf("%s: empty %s. %s", gnarkspectStrings.Join(paths[typ], ", "), typ, then))
+	}
+	return lines
+}
+
+// gnarkspectEmptySlices collects the slices of a circuit that nobody sized and
+// that would hold inputs if somebody had: a []frontend.Variable, and a slice
+// of anything that has a variable in it, a []Leaf or a
+// [][]frontend.Variable. gnark compiles such a circuit without complaint and
 // declares no input for the slice.
+//
+// Nobody sized a slice that is nil, which is what the zero value of a circuit
+// has there. A slice that was made with no element is taken to be meant:
+// gnark's placeholders for a proof and for a verifying key make their slices
+// that way when the circuit that is proved has no commitment.
 //
 // A field tagged gnark:"-" is passed over, as gnark passes over it: nothing
 // under it is an input, and gnark sizes nothing there. A circuit holds a
 // verifying key it is built around that way, and the limbs of the key's
 // elements are still empty after Compile.
-func gnarkspectEmptySlices(v gnarkspectReflect.Value, path string, depth int, found *[]string) {
+func gnarkspectEmptySlices(v gnarkspectReflect.Value, path string, depth int, found *[]gnarkspectEmptySlice) {
 	if depth > 32 {
 		return
 	}
@@ -1228,16 +1253,52 @@ func gnarkspectEmptySlices(v gnarkspectReflect.Value, path string, depth int, fo
 			gnarkspectEmptySlices(v.Field(i), name, depth+1, found)
 		}
 	case gnarkspectReflect.Slice, gnarkspectReflect.Array:
-		if v.Type() == gnarkspectReflect.TypeOf([]frontend.Variable(nil)) {
-			if v.Len() == 0 {
-				*found = append(*found, path)
+		if v.Kind() == gnarkspectReflect.Slice && v.IsNil() {
+			if gnarkspectHoldsVariable(v.Type().Elem(), map[gnarkspectReflect.Type]bool{}) {
+				*found = append(*found, gnarkspectEmptySlice{path, v.Type().String()})
 			}
+			return
+		}
+		// Nothing is looked for in an interface, and a slice of variables
+		// can be a long one.
+		if v.Type().Elem().Kind() == gnarkspectReflect.Interface {
 			return
 		}
 		for i := 0; i < v.Len(); i++ {
 			gnarkspectEmptySlices(v.Index(i), gnarkspectFmt.Sprintf("%s[%d]", path, i), depth+1, found)
 		}
 	}
+}
+
+// gnarkspectHoldsVariable reports whether a value of the type can have a
+// frontend.Variable in it where gnark looks for one: in an exported field
+// that is not tagged gnark:"-", in an element, or behind a pointer. What an
+// interface other than frontend.Variable holds does not show in its type, and
+// it is taken to hold none.
+//
+// seen is the types that were looked at, for a type that leads back to itself.
+func gnarkspectHoldsVariable(t gnarkspectReflect.Type, seen map[gnarkspectReflect.Type]bool) bool {
+	if t == gnarkspectReflect.TypeOf([]frontend.Variable(nil)).Elem() {
+		return true
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case gnarkspectReflect.Ptr, gnarkspectReflect.Slice:
+		return gnarkspectHoldsVariable(t.Elem(), seen)
+	case gnarkspectReflect.Array:
+		return t.Len() > 0 && gnarkspectHoldsVariable(t.Elem(), seen)
+	case gnarkspectReflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if f.PkgPath == "" && f.Tag.Get("gnark") != "-" && gnarkspectHoldsVariable(f.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 `))
 

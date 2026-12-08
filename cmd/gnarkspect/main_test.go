@@ -675,6 +675,17 @@ skipped
 			notStdouts: []string{"GnarkspectCircuits"},
 		},
 		{
+			// A slice that is nil is one nobody sized. One that was made with
+			// no element is somebody's doing: gnark's placeholder for a
+			// verifying key has such a []frontend.Variable when the circuit
+			// that is proved has no commitment.
+			name:       "a slice made with no element is taken to be meant",
+			args:       []string{"-circuit", "NewProduct(0)", "-circuit", "&Product{Factors: []frontend.Variable{}}", "./zk"},
+			code:       exitClean,
+			stdout:     []string{"== NewProduct(0)\ngnarkspect: gnark v0.9.0, R1CS, ", "== &Product{Factors: []frontend.Variable{}}\n", "1 public and 0 secret inputs: 0 unconstrained"},
+			notStdouts: []string{"error:"},
+		},
+		{
 			name:   "sparse R1CS",
 			args:   []string{"-builder", "scs", "-circuit", "Session", "./zk"},
 			code:   exitFindings,
@@ -1139,6 +1150,110 @@ func (c *First) Define(api frontend.API) error {
 				code:       exitClean,
 				stdout:     []string{"0 unconstrained"},
 				notStdouts: []string{"error:"},
+			},
+		})
+	})
+
+	// A slice of inputs does not have to be a []frontend.Variable. gnark
+	// leaves an empty slice of structs out of the circuit as well, and an
+	// empty slice of slices, and the zero value of the circuit has both nil.
+	write(t, filepath.Join(dir, "nested", "nested.go"), `package nested
+
+import "github.com/consensys/gnark/frontend"
+
+// Leaf forgets its salt.
+type Leaf struct{ Value, Salt frontend.Variable }
+
+// Key has no input in it: gnark leaves its one variable out.
+type Key struct {
+	Factor frontend.Variable `+"`gnark:\"-\"`"+`
+	Bits   int
+}
+
+// Table has two slices to size, and neither is a []frontend.Variable. Its
+// other two slices hold no input, sized or not.
+type Table struct {
+	Sum    frontend.Variable `+"`gnark:\",public\"`"+`
+	Leaves []Leaf
+	Rows   [][]frontend.Variable
+	Keys   []Key
+	Sizes  []int
+}
+
+func (c *Table) Define(api frontend.API) error {
+	sum := frontend.Variable(0)
+	for _, leaf := range c.Leaves {
+		sum = api.Add(sum, leaf.Value)
+	}
+	for _, row := range c.Rows {
+		for _, v := range row {
+			sum = api.Add(sum, v)
+		}
+	}
+	api.AssertIsEqual(sum, c.Sum)
+	return nil
+}
+
+// Head reads its first leaf, and does not compile from its zero value.
+type Head struct {
+	Out    frontend.Variable `+"`gnark:\",public\"`"+`
+	Leaves []Leaf
+}
+
+func (c *Head) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Add(c.Leaves[0].Value, c.Leaves[0].Salt), c.Out)
+	return nil
+}
+`)
+	t.Run("with a slice of inputs that is not a []frontend.Variable", func(t *testing.T) {
+		const inFlag = sizeInFlag + "\n"
+		runCases(t, []runCase{
+			{
+				name: "nil, a slice of structs and a slice of slices",
+				args: []string{"-circuit", "Table", "./nested"},
+				code: exitError,
+				stdout: []string{"== Table\n" +
+					"error: Leaves: empty []nested.Leaf." + sizeIt + inFlag +
+					"error: Rows: empty [][]frontend.Variable." + sizeIt + inFlag},
+				// The slices that hold no input are nil too.
+				notStdouts: []string{"Keys", "Sizes"},
+			},
+			{
+				name:       "sized, with empty slices in it",
+				args:       []string{"-circuit", "&Table{Leaves: make([]Leaf, 1), Rows: make([][]frontend.Variable, 2)}", "./nested"},
+				code:       exitError,
+				stdout:     []string{"\nerror: Rows[0], Rows[1]: empty []frontend.Variable." + sizeIt + inFlag},
+				notStdouts: []string{"error: Leaves", "error: Rows:"},
+			},
+			{
+				// gnark's placeholder for a proof makes its slice of
+				// commitments so when the circuit that is proved has none.
+				name:       "made with no element, which is taken to be meant",
+				args:       []string{"-circuit", "&Table{Leaves: []Leaf{}, Rows: [][]frontend.Variable{}}", "./nested"},
+				code:       exitClean,
+				stdout:     []string{"1 public and 0 secret inputs: 0 unconstrained"},
+				notStdouts: []string{"error:"},
+			},
+			{
+				name: "sized all the way",
+				args: []string{"-circuit", "&Table{Leaves: make([]Leaf, 2), Rows: [][]frontend.Variable{make([]frontend.Variable, 1)}}", "./nested"},
+				code: exitFindings,
+				stdout: []string{
+					"1 public and 5 secret inputs: 2 unconstrained",
+					`unconstrained-input: secret input "Leaves_0_Salt" (wire `,
+					`unconstrained-input: secret input "Leaves_1_Salt" (wire `,
+				},
+				notStdouts: []string{"error:"},
+			},
+			{
+				name: "nil in a circuit that does not compile from its zero value",
+				args: []string{"-circuit", "Head", "./nested"},
+				code: exitError,
+				stdout: []string{
+					"== Head\nerror: compile: ",
+					"index out of range [0] with length 0",
+					"\nerror: Leaves: empty []nested.Leaf. That may be why the compile failed. " + inFlag,
+				},
 			},
 		})
 	})

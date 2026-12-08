@@ -19,7 +19,8 @@
 # the ones of example/: once as it is first tried, once with its own report as
 # the list of findings to accept, and once with -json. One of the circuits has
 # a slice to size, so the run gets through only if the command takes that
-# circuit from the GnarkspectCircuits function of example/.
+# circuit from the GnarkspectCircuits function of example/. A last run names
+# that circuit by its type, and has to end with the slice reported as empty.
 #
 # After the versions that are supported comes one that is not: on a module
 # pinning gnark v0.8.1 the command has to refuse, because adding gnarkspect
@@ -76,8 +77,12 @@ cli="$tmp/gnarkspect"
 # The report is then handed back with -allow, as the list of findings to
 # accept. That run has to count them, list none and exit with 0.
 #
-# Last comes a run with -json. What it prints has to be the document alone,
+# Then comes a run with -json. What it prints has to be the document alone,
 # with the same finding at the same place and the exit status in it.
+#
+# Last, SliceOfInputs is named by its type, to be compiled from its zero
+# value. The command tells a slice nobody sized by its being nil, so this
+# gnark has to have left the slice nil when it compiled the circuit.
 check_cli() {
 	local want=$1 before after out status nonce allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
 	nonce=$(awk '/^type OneInputUnused /{found=1} found && /Nonce /{print NR; exit}' circuit.go)
@@ -133,6 +138,17 @@ check_cli() {
 		echo "cmd/gnarkspect -json: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
 		cat "$errors" >&2
+		return 1
+	fi
+
+	out=$("$cli" -circuit SliceOfInputs 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 2 ] ||
+		[ "$before" != "$after" ] ||
+		! grep -q '^error: Terms: empty \[\]frontend\.Variable\. gnark leaves an empty slice out of the circuit, ' <<<"$out" ||
+		grep -q '^gnarkspect: ' <<<"$out"; then
+		echo "cmd/gnarkspect -circuit SliceOfInputs: exit status $status (want 2), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
 		return 1
 	fi
 	printf 'ok  \tcmd/gnarkspect on a module pinning gnark %s\n' "$want"

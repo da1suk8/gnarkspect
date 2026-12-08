@@ -82,18 +82,25 @@ into a temporary directory and has the go command read it from there, together
 with a copy of `go.mod` that has gnarkspect in it (`go test -overlay -modfile`).
 It stops if adding gnarkspect would move the module's gnark.
 
-The zero value is not always the circuit you run. A circuit with a
-`[]frontend.Variable` field has to be sized first; gnark compiles the empty
-slice without complaint and declares no input for it. A slice under a field
-tagged `gnark:"-"` is the exception: gnark leaves that field out of the
-circuit, sized or not. The command reports an empty slice as an error instead
-of a report on the wrong circuit:
+The zero value is not always the circuit you run. A circuit with a slice of
+inputs has to be sized first; gnark compiles the empty slice without complaint
+and declares no input for it. That goes for a `[]frontend.Variable` and for a
+slice of anything that has one in it, a `[]Leaf` or a `[][]frontend.Variable`.
+The command reports an empty slice as an error instead of a report on the
+wrong circuit:
 
 ```
 # example.org/zkapp/merkle
 == Merkle
 error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.
 ```
+
+Two slices are not reported. One is a slice under a field tagged `gnark:"-"`:
+gnark leaves that field out of the circuit, sized or not. The other is a slice
+that was made with no element, as `make([]frontend.Variable, 0)` is and the
+nil slice of a zero value is not. That one is taken to be meant: gnark's own
+placeholders for a proof and for a verifying key make their slices so when
+the circuit that is proved has no commitment.
 
 A `Define` that reads an element of the slice does not get that far: it fails
 on the empty slice, and gnark's error does not name the slice. The report then
