@@ -95,8 +95,9 @@ type NoConstraints struct {
 
 func (c *NoConstraints) Define(api frontend.API) error { return nil }
 
-// IdentityHint copies its input to its output. The fixtures below are only
-// ever compiled, so it is never run and does not need registering.
+// IdentityHint copies its input to its output. It is not registered with
+// gnark: most fixtures are only ever compiled, and a test that solves one
+// passes the hint to the solver itself.
 func IdentityHint(_ *big.Int, inputs, outputs []*big.Int) error {
 	outputs[0].Set(inputs[0])
 	return nil
@@ -121,7 +122,7 @@ func (c *HintInputOnly) Define(api frontend.API) error {
 	return nil
 }
 
-// PairHint returns its input twice. Like IdentityHint it is only ever compiled.
+// PairHint returns its input twice. Like IdentityHint it is not registered.
 func PairHint(_ *big.Int, inputs, outputs []*big.Int) error {
 	outputs[0].Set(inputs[0])
 	outputs[1].Set(inputs[0])

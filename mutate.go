@@ -1,0 +1,650 @@
+package gnarkspect
+
+import (
+	"fmt"
+	"math/big"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/consensys/gnark/backend/witness"
+	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/logger"
+)
+
+// This file is a prototype. Analyze reads a compiled system and never runs it;
+// MutateHints runs it, many times, and needs a witness to do so.
+
+// CheckFreeHintOutput is the identifier reported for values a hint returned
+// that MutateHints replaced with other values without any constraint failing.
+//
+// The inputs were the same in both solves, so the constraints do not decide
+// what those values are: a prover is free to pick them. That is not always a
+// defect. A value the circuit only needs to exist, a square root of either
+// sign or the inverse of something that happens to be zero, is free on
+// purpose. It is reported because a value that is meant to be computed from
+// the inputs and is free instead is a missing constraint.
+const CheckFreeHintOutput = "free-hint-output"
+
+// DefaultMaxRuns is how many mutations MutateHints tries when MutateOptions
+// does not say.
+const DefaultMaxRuns = 1000
+
+const (
+	// Two outputs are changed together only in a call with at most this many
+	// outputs, and by at most this many of the call's inputs. The number of
+	// such mutations grows with the square of the first and with the second.
+	maxPairOutputs = 4
+	maxPairInputs  = 4
+
+	// A finding prints at most this many inputs of the call it is about.
+	maxListedInputs = 4
+)
+
+// Solvable is the part of a compiled constraint system MutateHints runs. The
+// value frontend.Compile returns satisfies it on every gnark release from
+// v0.9.0 on.
+type Solvable interface {
+	IsSolved(w witness.Witness, opts ...solver.Option) error
+}
+
+// MutateOptions says how MutateHints is to run. The zero value is usable.
+type MutateOptions struct {
+	// Hints are the hint functions the circuit calls that are not registered
+	// with solver.RegisterHint: the ones a project passes to the prover with
+	// backend.WithSolverOptions(solver.WithHints(...)).
+	Hints []solver.Hint
+	// GnarkHints has the hints declared in the gnark module mutated as well.
+	// By default they are run as they are: a value one of them leaves free is
+	// how the library is written, and bit decompositions alone are most of
+	// the outputs of a circuit. A circuit that uses a gadget outside the
+	// conditions the gadget states can still leave such a value free, and
+	// this is how to look for that.
+	GnarkHints bool
+	// MaxRuns bounds how many mutations are tried; each one is a solve of the
+	// whole system. 0 means DefaultMaxRuns. The report says how many
+	// mutations there were, so a run that stopped short shows.
+	MaxRuns int
+}
+
+// A FreeHintOutput is one finding of MutateHints: outputs of one hint call
+// that took other values with every constraint still satisfied.
+type FreeHintOutput struct {
+	// Hint is the name of the hint function, as solver.GetHintName gives it.
+	Hint string
+	// Inputs are the values the call was given. A compiled system does not
+	// record where a hint was called from, so the inputs are what tells one
+	// call from another.
+	Inputs []*big.Int
+	// Calls is how many calls of the hint had exactly those inputs. They were
+	// all changed together.
+	Calls int
+	// Outputs are the positions of the changed values among those the call
+	// returned, counting from 0. From and To are those values as the hint
+	// returned them and as they were replaced, reduced modulo the field.
+	Outputs []int
+	From    []*big.Int
+	To      []*big.Int
+
+	field *big.Int
+}
+
+// InGnark reports whether the finding is about one of gnark's own hints. See
+// Finding.InGnark.
+func (f FreeHintOutput) InGnark() bool {
+	return strings.HasPrefix(f.Hint, gnarkPackages)
+}
+
+// String is the one line a finding is reported as.
+func (f FreeHintOutput) String() string {
+	subject := "output"
+	if len(f.Outputs) > 1 {
+		subject = "outputs"
+	}
+	positions := make([]string, len(f.Outputs))
+	for i, o := range f.Outputs {
+		positions[i] = strconv.Itoa(o)
+	}
+	inputs := f.Inputs
+	more := ""
+	if len(inputs) > maxListedInputs {
+		inputs, more = inputs[:maxListedInputs], ", ..."
+	}
+	where := "inputs " + f.values(inputs) + more
+	if len(f.Inputs) == 0 {
+		where = "no inputs"
+	}
+	if f.Calls > 1 {
+		where += fmt.Sprintf(", in %d calls", f.Calls)
+	}
+	return fmt.Sprintf("%s: %s %s of hint %q can be %s in place of %s with every constraint still satisfied (%s)",
+		CheckFreeHintOutput, subject, strings.Join(positions, ", "), f.Hint, f.values(f.To), f.values(f.From), where)
+}
+
+// values prints field elements the way they are easiest to recognise: an
+// element in the upper half of the field as the negative number it stands for,
+// so that p-1 reads -1.
+func (f FreeHintOutput) values(vs []*big.Int) string {
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = v.String()
+		if f.field == nil {
+			continue
+		}
+		if negated := new(big.Int).Sub(f.field, v); negated.Cmp(v) < 0 {
+			out[i] = "-" + negated.String()
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// A MutationReport is the result of MutateHints on one constraint system and
+// one witness.
+type MutationReport struct {
+	// Gnark is the gnark release the running binary was built against.
+	Gnark string
+	// NbCalls counts the hint calls the solver made. NbGnarkCalls counts those
+	// among them that call a hint of gnark's own.
+	NbCalls      int
+	NbGnarkCalls int
+	// GnarkHints repeats the option: whether gnark's own hints were mutated.
+	GnarkHints bool
+	// NbUnseen counts the hint calls of the system that the solver made
+	// without MutateHints seeing them, so that they were not mutated. It is 0
+	// when the system is not laid out the way gnark lays one out, because its
+	// hint calls could not be counted then.
+	NbUnseen int
+	// NbMutations is how many mutations there were to try and NbTried how
+	// many were tried. They differ when MaxRuns was reached.
+	NbMutations int
+	NbTried     int
+	// A mutation that was tried is accepted when the system is still solved,
+	// rejected when a constraint fails, and undecided when a hint returned an
+	// error or panicked on what the mutation made of its inputs. An honest
+	// hint giving up says nothing about what the constraints allow.
+	NbAccepted  int
+	NbRejected  int
+	NbUndecided int
+	// Findings holds what the accepted mutations changed, one finding for
+	// each set of outputs of each call, ordered by the name of the hint and
+	// then by the inputs of the call. The mutation kept is the first that was
+	// accepted. A pair of outputs is left out when one of the two is free on
+	// its own.
+	Findings []FreeHintOutput
+}
+
+// String is a summary line, then one line per finding. The findings about
+// gnark's own hints are counted and not listed; Verbose lists them.
+func (r *MutationReport) String() string { return r.format(false) }
+
+// Verbose is String with the findings about gnark's own hints listed too.
+func (r *MutationReport) Verbose() string { return r.format(true) }
+
+func (r *MutationReport) format(gnarkToo bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "gnarkspect: gnark %s, %s", orUnknown(r.Gnark), plural(r.NbCalls, "hint call"))
+	if r.NbGnarkCalls > 0 && !r.GnarkHints {
+		fmt.Fprintf(&b, ", %d of gnark's own left as they are", r.NbGnarkCalls)
+	}
+	if r.NbUnseen > 0 {
+		fmt.Fprintf(&b, ", %d not seen", r.NbUnseen)
+	}
+	fmt.Fprintf(&b, "; %d of %s tried: %d accepted", r.NbTried, plural(r.NbMutations, "mutation"), r.NbAccepted)
+	if r.NbUndecided > 0 {
+		fmt.Fprintf(&b, ", %d undecided", r.NbUndecided)
+	}
+	inGnark := 0
+	for _, f := range r.Findings {
+		if f.InGnark() {
+			inGnark++
+		}
+	}
+	if inGnark > 0 {
+		fmt.Fprintf(&b, "; %s in gnark's own hints", plural(inGnark, "finding"))
+	}
+	b.WriteByte('\n')
+	for _, f := range r.Findings {
+		if f.InGnark() && !gnarkToo {
+			continue
+		}
+		b.WriteString(f.String())
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return strconv.Itoa(n) + " " + noun + "s"
+}
+
+// MutateHints solves cs with w over and over, each time with the outputs of
+// one hint call replaced, and reports the replacements no constraint objected
+// to.
+//
+// A hint is computed by the prover, outside the circuit. A prover who wants to
+// cheat returns something else, and the constraints are all that stands in the
+// way. MutateHints plays that prover in the plainest way there is: it lets the
+// hint compute its values, changes one of them, or two of them together, and
+// asks the solver whether the system is still solved.
+//
+// What it reports is evidence, and what it does not report is not. An accepted
+// mutation is a second assignment that satisfies every constraint with the
+// same inputs. A rejected one only says that this value was not allowed; there
+// is no end of other values. The mutations tried are:
+//
+//   - one output replaced by itself plus 1, itself minus 1, its negation, 0
+//     and 1;
+//   - two outputs of one call changed together, one moved by 1 and the other
+//     by an input of the call the other way. That is what a quotient and a
+//     remainder do when the remainder is not held below the divisor:
+//     q⋅b + r == (q-1)⋅b + (r+b).
+//
+// Three things it cannot see:
+//
+//   - A value pinned by a public input. If the circuit asserts that a
+//     quotient equals a public input, no other quotient is accepted with that
+//     input, however loose the remainder is. The circuit still accepts a
+//     wrong quotient as its public input; nothing here says so.
+//   - A branch the witness does not take. A value that only matters when a
+//     selector is 1 is free under a witness where it is 0. The finding is
+//     true of that witness and may be how the circuit is meant to work.
+//   - Instructions the solver computes that are not hints: lookup tables, and
+//     batch inversion from gnark v0.15.0.
+//
+// Calls are told apart by the hint they call and the values they are given. A
+// compiled system does not say where a hint was called from, and the solver
+// does not say which call it is making. Calls of one hint with equal inputs
+// are therefore changed together and reported as one.
+//
+// While it runs, gnark's logger is turned off, for the whole process: the
+// solver logs every solve that fails as an error, and here nearly all of them
+// fail by design. It is put back before MutateHints returns.
+//
+// The error is non-nil when w does not solve cs to begin with.
+func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationReport, error) {
+	maxRuns := opts.MaxRuns
+	if maxRuns <= 0 {
+		maxRuns = DefaultMaxRuns
+	}
+
+	previous := logger.Logger()
+	logger.Disable()
+	defer logger.Set(previous)
+
+	hints := wrappable(opts.Hints)
+
+	baseline := &solveRun{}
+	if err := cs.IsSolved(w, baseline.options(hints)...); err != nil {
+		return nil, fmt.Errorf("gnarkspect: the witness does not solve the system as it is: %w", err)
+	}
+	groups := baseline.groups()
+
+	r := &MutationReport{Gnark: GnarkVersion(), GnarkHints: opts.GnarkHints}
+	for _, g := range groups {
+		r.NbCalls += g.calls
+		if g.inGnark() {
+			r.NbGnarkCalls += g.calls
+		}
+	}
+	// The solver has just run every instruction of the system, so every hint
+	// call there is has been made. One that did not come through a wrapper
+	// was made with a function MutateHints does not know under that id.
+	if sys := coreSystem(cs); sys != nil {
+		if n := len(hintCalls(sys, newMarker(0))); n > r.NbCalls {
+			r.NbUnseen = n - r.NbCalls
+		}
+	}
+
+	// The mutations of one output come before the pairs, for every call, so
+	// that a run cut short by MaxRuns has at least tried each output alone.
+	var mutations []mutation
+	for _, pairs := range []bool{false, true} {
+		for _, g := range groups {
+			if g.inGnark() && !opts.GnarkHints {
+				continue
+			}
+			if pairs {
+				mutations = append(mutations, g.pairMutations()...)
+			} else {
+				mutations = append(mutations, g.singleMutations()...)
+			}
+		}
+	}
+	r.NbMutations = len(mutations)
+
+	var accepted []mutation
+	for i := range mutations {
+		if r.NbTried == maxRuns {
+			break
+		}
+		r.NbTried++
+		run := &solveRun{target: &mutations[i]}
+		err := cs.IsSolved(w, run.options(hints)...)
+		switch {
+		case run.hintFailed || run.applied == 0:
+			// applied is 0 when the call was not made with these inputs. No
+			// mutation changes what comes before the call it is about, so
+			// that is a hint that does not return the same thing twice.
+			r.NbUndecided++
+		case err == nil:
+			r.NbAccepted++
+			accepted = append(accepted, mutations[i])
+		default:
+			r.NbRejected++
+		}
+	}
+	r.Findings = findings(accepted)
+	return r, nil
+}
+
+// A wrappedHint is a hint function MutateHints runs in place of the solver.
+type wrappedHint struct {
+	id   solver.HintID
+	name string
+	fn   solver.Hint
+}
+
+// wrappable lists the hint functions that can be put in the solver's place:
+// the ones given, then the ones registered with gnark.
+func wrappable(given []solver.Hint) []wrappedHint {
+	var (
+		hints []wrappedHint
+		seen  = map[solver.HintID]bool{}
+	)
+	for _, list := range [][]solver.Hint{given, solver.GetRegisteredHints()} {
+		for _, fn := range list {
+			id := solver.GetHintID(fn)
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			hints = append(hints, wrappedHint{id: id, name: solver.GetHintName(fn), fn: fn})
+		}
+	}
+	return hints
+}
+
+// A hintGroup is the calls of one hint that were given the same inputs, which
+// is as far as one call can be told from another.
+type hintGroup struct {
+	hint    *wrappedHint
+	key     string
+	field   *big.Int
+	inputs  []*big.Int // reduced modulo field
+	outputs []*big.Int // reduced modulo field
+	calls   int
+	order   int // position among the groups of the solve, as groups sorts them
+}
+
+func (g *hintGroup) inGnark() bool {
+	return strings.HasPrefix(g.hint.name, gnarkPackages)
+}
+
+// A mutation replaces some outputs of the calls in one group.
+type mutation struct {
+	group   *hintGroup
+	outputs []int
+	to      []*big.Int
+}
+
+// add returns v + delta modulo the field of the group.
+func (g *hintGroup) add(v, delta *big.Int) *big.Int {
+	sum := new(big.Int).Add(v, delta)
+	return sum.Mod(sum, g.field)
+}
+
+// singleMutations replaces each output in turn, by itself plus 1, itself minus
+// 1, its negation, 0 and 1. A value that comes out the same as the output, or
+// as an earlier one in that list, is left out.
+func (g *hintGroup) singleMutations() []mutation {
+	var (
+		out      []mutation
+		one      = big.NewInt(1)
+		minusOne = big.NewInt(-1)
+	)
+	for i, v := range g.outputs {
+		candidates := []*big.Int{
+			g.add(v, one),
+			g.add(v, minusOne),
+			g.add(new(big.Int).Neg(v), new(big.Int)),
+			new(big.Int),
+			g.add(one, new(big.Int)),
+		}
+		tried := []*big.Int{v}
+	next:
+		for _, c := range candidates {
+			for _, t := range tried {
+				if c.Cmp(t) == 0 {
+					continue next
+				}
+			}
+			tried = append(tried, c)
+			out = append(out, mutation{group: g, outputs: []int{i}, to: []*big.Int{c}})
+		}
+	}
+	return out
+}
+
+// pairMutations moves one output by 1 and another by an input of the call the
+// other way, for every ordered pair of outputs, the first few distinct inputs
+// that are not zero, and both directions.
+func (g *hintGroup) pairMutations() []mutation {
+	if len(g.outputs) < 2 || len(g.outputs) > maxPairOutputs {
+		return nil
+	}
+	var steps []*big.Int
+	for _, in := range g.inputs {
+		if len(steps) == maxPairInputs {
+			break
+		}
+		known := in.Sign() == 0
+		for _, s := range steps {
+			known = known || s.Cmp(in) == 0
+		}
+		if !known {
+			steps = append(steps, in)
+		}
+	}
+	var (
+		out      []mutation
+		one      = big.NewInt(1)
+		minusOne = big.NewInt(-1)
+	)
+	for i := range g.outputs {
+		for j := range g.outputs {
+			if i == j {
+				continue
+			}
+			for _, step := range steps {
+				back := new(big.Int).Neg(step)
+				out = append(out,
+					mutation{group: g, outputs: []int{i, j}, to: []*big.Int{g.add(g.outputs[i], minusOne), g.add(g.outputs[j], step)}},
+					mutation{group: g, outputs: []int{i, j}, to: []*big.Int{g.add(g.outputs[i], one), g.add(g.outputs[j], back)}},
+				)
+			}
+		}
+	}
+	return out
+}
+
+// A solveRun is one solve of the system. Without a target it records the hint
+// calls the solver makes. With one, it changes what the calls of the target's
+// group return. The solver runs instructions on several goroutines.
+type solveRun struct {
+	target *mutation
+
+	mu         sync.Mutex
+	recorded   map[string]*hintGroup // without a target: the calls, by key
+	applied    int                   // with a target: how many calls were changed
+	hintFailed bool
+}
+
+// options puts a wrapper in the place of every hint function.
+func (r *solveRun) options(hints []wrappedHint) []solver.Option {
+	opts := make([]solver.Option, len(hints))
+	for i := range hints {
+		h := &hints[i]
+		opts[i] = solver.OverrideHint(h.id, func(field *big.Int, inputs, outputs []*big.Int) (err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					err = fmt.Errorf("hint %s panicked: %v", h.name, p)
+				}
+				if err != nil {
+					r.mu.Lock()
+					r.hintFailed = true
+					r.mu.Unlock()
+				}
+			}()
+			// The key is taken before the call, in case the function writes
+			// to its inputs.
+			key := callKey(h.id, field, inputs, len(outputs))
+			if err := h.fn(field, inputs, outputs); err != nil {
+				return err
+			}
+			r.after(h, key, field, inputs, outputs)
+			return nil
+		})
+	}
+	return opts
+}
+
+// after is called with what a hint function returned, and either records the
+// call or changes its outputs.
+func (r *solveRun) after(h *wrappedHint, key string, field *big.Int, inputs, outputs []*big.Int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.target == nil {
+		if r.recorded == nil {
+			r.recorded = map[string]*hintGroup{}
+		}
+		g := r.recorded[key]
+		if g == nil {
+			g = &hintGroup{hint: h, key: key, field: new(big.Int).Set(field), inputs: reduced(inputs, field), outputs: reduced(outputs, field)}
+			r.recorded[key] = g
+		}
+		g.calls++
+		return
+	}
+	if r.target.group.key != key {
+		return
+	}
+	for i, o := range r.target.outputs {
+		outputs[o].Set(r.target.to[i])
+	}
+	r.applied++
+}
+
+// groups returns the recorded calls ordered by the name of the hint, then by
+// the number of inputs, then by the inputs. The order the solver made them in
+// is not the same from one solve to the next.
+func (r *solveRun) groups() []*hintGroup {
+	out := make([]*hintGroup, 0, len(r.recorded))
+	for _, g := range r.recorded {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(a, b int) bool {
+		x, y := out[a], out[b]
+		if x.hint.name != y.hint.name {
+			return x.hint.name < y.hint.name
+		}
+		if len(x.inputs) != len(y.inputs) {
+			return len(x.inputs) < len(y.inputs)
+		}
+		for i := range x.inputs {
+			if c := x.inputs[i].Cmp(y.inputs[i]); c != 0 {
+				return c < 0
+			}
+		}
+		return len(x.outputs) < len(y.outputs)
+	})
+	for i, g := range out {
+		g.order = i
+	}
+	return out
+}
+
+// callKey names the calls that cannot be told apart: one hint, the same
+// inputs, the same number of outputs.
+func callKey(id solver.HintID, field *big.Int, inputs []*big.Int, nbOutputs int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d/%d", id, nbOutputs)
+	for _, in := range reduced(inputs, field) {
+		b.WriteByte('/')
+		b.WriteString(in.Text(16))
+	}
+	return b.String()
+}
+
+// reduced copies vs, each reduced modulo field.
+func reduced(vs []*big.Int, field *big.Int) []*big.Int {
+	out := make([]*big.Int, len(vs))
+	for i, v := range vs {
+		out[i] = new(big.Int).Mod(v, field)
+	}
+	return out
+}
+
+// findings folds the accepted mutations into what is reported: for each call,
+// the first accepted mutation of each set of outputs. A pair is dropped when
+// one of its two outputs was accepted alone, since it then says nothing more.
+func findings(accepted []mutation) []FreeHintOutput {
+	type set struct {
+		group   *hintGroup
+		outputs string
+	}
+	name := func(outputs []int) string { return fmt.Sprint(outputs) }
+
+	alone := map[set]bool{}
+	for _, m := range accepted {
+		if len(m.outputs) == 1 {
+			alone[set{m.group, name(m.outputs)}] = true
+		}
+	}
+	var (
+		kept []mutation
+		seen = map[set]bool{}
+	)
+next:
+	for _, m := range accepted {
+		s := set{m.group, name(m.outputs)}
+		if seen[s] {
+			continue
+		}
+		if len(m.outputs) > 1 {
+			for _, o := range m.outputs {
+				if alone[set{m.group, name([]int{o})}] {
+					continue next
+				}
+			}
+		}
+		seen[s] = true
+		kept = append(kept, m)
+	}
+	// Singles were tried before pairs, for every call. Put what is about one
+	// call back together, in the order of the calls.
+	sort.SliceStable(kept, func(a, b int) bool {
+		return kept[a].group.order < kept[b].group.order
+	})
+
+	out := make([]FreeHintOutput, len(kept))
+	for i, m := range kept {
+		from := make([]*big.Int, len(m.outputs))
+		for j, o := range m.outputs {
+			from[j] = m.group.outputs[o]
+		}
+		out[i] = FreeHintOutput{
+			Hint:    m.group.hint.name,
+			Inputs:  m.group.inputs,
+			Calls:   m.group.calls,
+			Outputs: m.outputs,
+			From:    from,
+			To:      m.to,
+			field:   m.group.field,
+		}
+	}
+	return out
+}
