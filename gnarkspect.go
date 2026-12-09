@@ -685,6 +685,22 @@ func (r *Report) Err() error {
 	return errors.New(b.String())
 }
 
+// shapeOf reads the shape off the commitment container, which gnark allocates
+// from the system type when the builder creates the system, before any
+// constraint exists. It cannot be read off the constraint walks instead: the
+// concrete system implements both, and an iterator asked for the shape the
+// system does not have skips every instruction by recursing, which overflows
+// the stack past roughly ten million instructions.
+func shapeOf(commitments constraint.Commitments) Shape {
+	switch commitments.(type) {
+	case constraint.Groth16Commitments:
+		return ShapeR1CS
+	case constraint.PlonkCommitments:
+		return ShapeSparseR1CS
+	}
+	return ShapeUnknown
+}
+
 // Analyze walks every constraint in cs and reports declared inputs that none of
 // them reference. It then walks the hints and reports the outputs that nothing
 // reads.
@@ -697,20 +713,8 @@ func Analyze(cs System) (*Report, error) {
 	nbInternal := cs.GetNbInternalVariables()
 	m := newMarker(nbPublic + nbSecret + nbInternal)
 
-	// The shape is read off the commitment container, which gnark allocates
-	// from the system type when the builder creates the system, before any
-	// constraint exists. It cannot be read off the constraint walks instead:
-	// the concrete system implements both, and an iterator asked for the shape
-	// the system does not have skips every instruction by recursing, which
-	// overflows the stack past roughly ten million instructions.
 	commitments := cs.GetCommitments()
-	shape := ShapeUnknown
-	switch commitments.(type) {
-	case constraint.Groth16Commitments:
-		shape = ShapeR1CS
-	case constraint.PlonkCommitments:
-		shape = ShapeSparseR1CS
-	}
+	shape := shapeOf(commitments)
 
 	switch shape {
 	case ShapeR1CS:

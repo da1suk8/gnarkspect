@@ -3,12 +3,14 @@ package gnarkspect
 import (
 	"fmt"
 	"math/big"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/consensys/gnark/backend/witness"
+	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/logger"
 )
@@ -26,6 +28,16 @@ import (
 // purpose. It is reported because a value that is meant to be computed from
 // the inputs and is free instead is a missing constraint.
 const CheckFreeHintOutput = "free-hint-output"
+
+// CheckFreePublicOutput is the identifier reported for a public input that
+// MutateOptions.Outputs named as a result of the circuit, and that MutateHints
+// moved, together with values a hint returned, without any constraint failing.
+//
+// The secret inputs and the other public inputs were the same in both solves,
+// so the circuit proves two results for them, and the prover picks which one
+// to publish. For a value the verifier reads as what the circuit computed,
+// that is a soundness defect: nothing tells the verifier the two apart.
+const CheckFreePublicOutput = "free-public-output"
 
 // DefaultMaxRuns is how many mutations MutateHints tries when MutateOptions
 // does not say.
@@ -66,11 +78,30 @@ type MutateOptions struct {
 	// whole system. 0 means DefaultMaxRuns. The report says how many
 	// mutations there were, so a run that stopped short shows.
 	MaxRuns int
+	// Outputs names the public inputs that are results of the circuit: values
+	// the prover computes and the verifier reads, rather than values the
+	// verifier chooses. gnark has no outputs of its own, so a result is a
+	// public input like any other, fixed by the witness, and a mutation that
+	// keeps the witness as it is can never move one. For each name here,
+	// MutateHints also tries mutations that move that public input together
+	// with the outputs of a hint call, and reports the accepted ones under
+	// CheckFreePublicOutput.
+	//
+	// A name is the one gnark records for the input, which is what Analyze
+	// prints: the field's name, or for a field of a nested struct or an
+	// element of an array the path to it joined with underscores. A name that
+	// is no public input of the system is an error.
+	Outputs []string
 }
 
 // A FreeHintOutput is one finding of MutateHints: outputs of one hint call
-// that took other values with every constraint still satisfied.
+// that took other values with every constraint still satisfied, on their own
+// or together with a public input named in MutateOptions.Outputs.
 type FreeHintOutput struct {
+	// Check is which check produced this: CheckFreeHintOutput when the
+	// witness was kept as it is, CheckFreePublicOutput when a public input
+	// was moved as well.
+	Check string
 	// Hint is the name of the hint function, as solver.GetHintName gives it.
 	Hint string
 	// Inputs are the values the call was given. A compiled system does not
@@ -86,6 +117,13 @@ type FreeHintOutput struct {
 	Outputs []int
 	From    []*big.Int
 	To      []*big.Int
+	// Public is, for CheckFreePublicOutput, the name of the public input that
+	// was moved with the outputs; PublicFrom and PublicTo are its value in
+	// the witness and the value it was moved to, reduced modulo the field.
+	// All three are empty for CheckFreeHintOutput.
+	Public     string
+	PublicFrom *big.Int
+	PublicTo   *big.Int
 
 	field *big.Int
 }
@@ -117,6 +155,11 @@ func (f FreeHintOutput) String() string {
 	}
 	if f.Calls > 1 {
 		where += fmt.Sprintf(", in %d calls", f.Calls)
+	}
+	if f.Check == CheckFreePublicOutput {
+		return fmt.Sprintf("%s: public input %q can be %s in place of %s for the same secret inputs, with %s %s of hint %q %s in place of %s (%s)",
+			CheckFreePublicOutput, f.Public, f.values([]*big.Int{f.PublicTo}), f.values([]*big.Int{f.PublicFrom}),
+			subject, strings.Join(positions, ", "), f.Hint, f.values(f.To), f.values(f.From), where)
 	}
 	return fmt.Sprintf("%s: %s %s of hint %q can be %s in place of %s with every constraint still satisfied (%s)",
 		CheckFreeHintOutput, subject, strings.Join(positions, ", "), f.Hint, f.values(f.To), f.values(f.From), where)
@@ -150,6 +193,9 @@ type MutationReport struct {
 	NbGnarkCalls int
 	// GnarkHints repeats the option: whether gnark's own hints were mutated.
 	GnarkHints bool
+	// Outputs repeats the option: the public inputs named as results, each
+	// once, in the order given.
+	Outputs []string
 	// NbUnseen counts the hint calls of the system that the solver made
 	// without MutateHints seeing them, so that they were not mutated. It is 0
 	// when the system is not laid out the way gnark lays one out, because its
@@ -167,10 +213,10 @@ type MutationReport struct {
 	NbRejected  int
 	NbUndecided int
 	// Findings holds what the accepted mutations changed, one finding for
-	// each set of outputs of each call, ordered by the name of the hint and
-	// then by the inputs of the call. The mutation kept is the first that was
-	// accepted. A pair of outputs is left out when one of the two is free on
-	// its own.
+	// each set of outputs of each call, and for each public input moved with
+	// them, ordered by the name of the hint and then by the inputs of the
+	// call. The mutation kept is the first that was accepted. A pair of
+	// outputs is left out when one of the two is free on its own.
 	Findings []FreeHintOutput
 }
 
@@ -189,6 +235,13 @@ func (r *MutationReport) format(gnarkToo bool) string {
 	}
 	if r.NbUnseen > 0 {
 		fmt.Fprintf(&b, ", %d not seen", r.NbUnseen)
+	}
+	if len(r.Outputs) > 0 {
+		noun := "an output"
+		if len(r.Outputs) > 1 {
+			noun = "outputs"
+		}
+		fmt.Fprintf(&b, ", %s named as %s", quotedList(r.Outputs), noun)
 	}
 	fmt.Fprintf(&b, "; %d of %s tried: %d accepted", r.NbTried, plural(r.NbMutations, "mutation"), r.NbAccepted)
 	if r.NbUndecided > 0 {
@@ -221,6 +274,15 @@ func plural(n int, noun string) string {
 	return strconv.Itoa(n) + " " + noun + "s"
 }
 
+// quotedList prints names as "A", "B".
+func quotedList(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = strconv.Quote(n)
+	}
+	return strings.Join(out, ", ")
+}
+
 // MutateHints solves cs with w over and over, each time with the outputs of
 // one hint call replaced, and reports the replacements no constraint objected
 // to.
@@ -243,12 +305,30 @@ func plural(n int, noun string) string {
 //     remainder do when the remainder is not held below the divisor:
 //     q⋅b + r == (q-1)⋅b + (r+b).
 //
+// Both keep the witness as it is. gnark has no outputs: what a circuit
+// computes and publishes is a public input, fixed by the witness, so a result
+// asserted equal to a hint output pins the output, and neither kind can move
+// it. For each public input that MutateOptions.Outputs names as a result,
+// three more kinds are tried, each moving that input along:
+//
+//   - one output replaced as above, and the public input set to the same
+//     value: for a result that is the output itself;
+//   - the pair above, with the public input moved by what one of the two
+//     outputs is moved by: for a result that is the quotient, or the
+//     remainder;
+//   - one output replaced as above, and the public input set to 0, 1, itself
+//     plus 1 or itself minus 1: for a result computed from the output, as a
+//     flag is from an inverse.
+//
+// An accepted mutation of those kinds is a second public result for the same
+// secret inputs, and is reported under CheckFreePublicOutput.
+//
 // Three things it cannot see:
 //
-//   - A value pinned by a public input. If the circuit asserts that a
-//     quotient equals a public input, no other quotient is accepted with that
-//     input, however loose the remainder is. The circuit still accepts a
-//     wrong quotient as its public input; nothing here says so.
+//   - A result that is not named in Outputs, or that is computed from a hint
+//     output in a way the kinds above do not cover. If the circuit asserts
+//     that a public input equals twice the quotient, no mutation moves the
+//     two together.
 //   - A branch the witness does not take. A value that only matters when a
 //     selector is 1 is free under a witness where it is 0. The finding is
 //     true of that witness and may be how the circuit is meant to work.
@@ -264,7 +344,9 @@ func plural(n int, noun string) string {
 // solver logs every solve that fails as an error, and here nearly all of them
 // fail by design. It is put back before MutateHints returns.
 //
-// The error is non-nil when w does not solve cs to begin with.
+// The error is non-nil when w does not solve cs to begin with, or when a name
+// in Outputs is no public input of cs. w itself is never written to: a
+// mutation that moves a public input is solved with a witness of its own.
 func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationReport, error) {
 	maxRuns := opts.MaxRuns
 	if maxRuns <= 0 {
@@ -283,7 +365,24 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 	}
 	groups := baseline.groups()
 
+	// The public inputs named as outputs are looked up after the baseline
+	// solve: a witness that does not solve the system is what to report
+	// first.
+	var (
+		values  *witnessValues
+		publics []publicInput
+	)
+	if len(opts.Outputs) > 0 {
+		var err error
+		if values, publics, err = namedPublicInputs(cs, w, opts.Outputs); err != nil {
+			return nil, err
+		}
+	}
+
 	r := &MutationReport{Gnark: GnarkVersion(), GnarkHints: opts.GnarkHints}
+	for _, p := range publics {
+		r.Outputs = append(r.Outputs, p.name)
+	}
 	for _, g := range groups {
 		r.NbCalls += g.calls
 		if g.inGnark() {
@@ -299,18 +398,36 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 		}
 	}
 
-	// The mutations of one output come before the pairs, for every call, so
-	// that a run cut short by MaxRuns has at least tried each output alone.
-	var mutations []mutation
+	// The mutations of one output come before the pairs, for every call, and
+	// every mutation that keeps the witness before the ones that move a
+	// public input, so that a run cut short by MaxRuns has at least tried
+	// each output alone.
+	var (
+		mutations []mutation
+		mutable   []*hintGroup
+	)
+	for _, g := range groups {
+		if !g.inGnark() || opts.GnarkHints {
+			mutable = append(mutable, g)
+		}
+	}
 	for _, pairs := range []bool{false, true} {
-		for _, g := range groups {
-			if g.inGnark() && !opts.GnarkHints {
-				continue
-			}
+		for _, g := range mutable {
 			if pairs {
 				mutations = append(mutations, g.pairMutations()...)
 			} else {
 				mutations = append(mutations, g.singleMutations()...)
+			}
+		}
+	}
+	if len(publics) > 0 {
+		byKind := make([][3][]mutation, len(mutable))
+		for i, g := range mutable {
+			byKind[i] = g.outputMutations(publics)
+		}
+		for kind := 0; kind < 3; kind++ {
+			for i := range mutable {
+				mutations = append(mutations, byKind[i][kind]...)
 			}
 		}
 	}
@@ -322,17 +439,26 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 			break
 		}
 		r.NbTried++
-		run := &solveRun{target: &mutations[i]}
-		err := cs.IsSolved(w, run.options(hints)...)
+		m := &mutations[i]
+		solved := w
+		if m.public != nil {
+			var err error
+			if solved, err = values.with(m.public.index, m.publicTo); err != nil {
+				return nil, fmt.Errorf("gnarkspect: building a witness with %s set to %s: %w", m.public.name, m.publicTo, err)
+			}
+		}
+		run := &solveRun{target: m}
+		err := cs.IsSolved(solved, run.options(hints)...)
 		switch {
 		case run.hintFailed || run.applied == 0:
 			// applied is 0 when the call was not made with these inputs. No
 			// mutation changes what comes before the call it is about, so
-			// that is a hint that does not return the same thing twice.
+			// that is a hint that does not return the same thing twice, or a
+			// public input that is an input of the call and was moved.
 			r.NbUndecided++
 		case err == nil:
 			r.NbAccepted++
-			accepted = append(accepted, mutations[i])
+			accepted = append(accepted, *m)
 		default:
 			r.NbRejected++
 		}
@@ -368,6 +494,142 @@ func wrappable(given []solver.Hint) []wrappedHint {
 	return hints
 }
 
+// A publicInput is one of the public inputs MutateOptions.Outputs named.
+type publicInput struct {
+	name  string
+	index int      // its position in the public part of the witness
+	value *big.Int // its value in the witness
+}
+
+// An outputSystem is what MutateHints needs from the system to move a public
+// input: the names of the public inputs, to find the one named, and the
+// field, to build a witness. The value frontend.Compile returns has both on
+// every supported release.
+type outputSystem interface {
+	Field() *big.Int
+	GetNbPublicVariables() int
+	GetCommitments() constraint.Commitments
+	VariableToString(vID int) string
+}
+
+// namedPublicInputs takes w apart and finds the public inputs that cs calls
+// by the names given, each once. A name that is no public input is an error:
+// a name mistyped would otherwise have nothing tried for it, and the report
+// would say so only through the count of mutations.
+func namedPublicInputs(cs Solvable, w witness.Witness, names []string) (*witnessValues, []publicInput, error) {
+	sys, ok := cs.(outputSystem)
+	if !ok {
+		return nil, nil, fmt.Errorf("gnarkspect: %T does not name its public inputs, so none can be moved as an output", cs)
+	}
+	values, err := takeApart(w, sys.Field())
+	if err != nil {
+		return nil, nil, err
+	}
+	// The R1CS builder reserves wire 0 for the constant 1, which the witness
+	// has no value for; see Analyze.
+	nbPublic := sys.GetNbPublicVariables()
+	first := 0
+	if shapeOf(sys.GetCommitments()) == ShapeR1CS && nbPublic > 0 {
+		first = 1
+	}
+	if nbPublic-first != values.nbPublic {
+		return nil, nil, fmt.Errorf("gnarkspect: the system has %d public inputs and the witness %d", nbPublic-first, values.nbPublic)
+	}
+	var publics []publicInput
+next:
+	for _, name := range names {
+		for _, p := range publics {
+			if p.name == name {
+				continue next
+			}
+		}
+		for wire := first; wire < nbPublic; wire++ {
+			if sys.VariableToString(wire) == name {
+				i := wire - first
+				publics = append(publics, publicInput{name: name, index: i, value: values.values[i]})
+				continue next
+			}
+		}
+		all := make([]string, 0, nbPublic-first)
+		for wire := first; wire < nbPublic; wire++ {
+			all = append(all, sys.VariableToString(wire))
+		}
+		return nil, nil, fmt.Errorf("gnarkspect: no public input is named %q; the public inputs are %s", name, quotedList(all))
+	}
+	return values, publics, nil
+}
+
+// A witnessValues is a witness taken apart into integers, so that one value
+// can be replaced and a witness put back together. The vector a witness holds
+// is of a type that depends on the field, and witness.Witness gives it back
+// as an interface; what every element type has in common is a BigInt method.
+type witnessValues struct {
+	field    *big.Int
+	nbPublic int
+	values   []*big.Int // the public inputs, then the secret ones, as the witness orders them
+}
+
+func takeApart(w witness.Witness, field *big.Int) (*witnessValues, error) {
+	all, err := elements(w.Vector())
+	if err != nil {
+		return nil, err
+	}
+	public, err := w.Public()
+	if err != nil {
+		return nil, fmt.Errorf("gnarkspect: reading the public part of the witness: %w", err)
+	}
+	publicValues, err := elements(public.Vector())
+	if err != nil {
+		return nil, err
+	}
+	if len(publicValues) > len(all) {
+		return nil, fmt.Errorf("gnarkspect: the witness has %d values, %d of them public", len(all), len(publicValues))
+	}
+	return &witnessValues{field: field, nbPublic: len(publicValues), values: all}, nil
+}
+
+// elements reads a witness vector, a slice of field elements of whichever
+// type the field calls for, as integers.
+func elements(vector interface{}) ([]*big.Int, error) {
+	v := reflect.ValueOf(vector)
+	for v.Kind() == reflect.Ptr {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Slice {
+		return nil, fmt.Errorf("gnarkspect: the witness holds a %T, not a slice of field elements", vector)
+	}
+	out := make([]*big.Int, v.Len())
+	for i := range out {
+		e, ok := v.Index(i).Addr().Interface().(interface{ BigInt(*big.Int) *big.Int })
+		if !ok {
+			return nil, fmt.Errorf("gnarkspect: the witness holds elements of type %s, which have no BigInt method", v.Type().Elem())
+		}
+		out[i] = e.BigInt(new(big.Int))
+	}
+	return out, nil
+}
+
+// with returns a witness with the value at index replaced by to and the rest
+// as they are. The witness MutateHints was given is not touched.
+func (v *witnessValues) with(index int, to *big.Int) (witness.Witness, error) {
+	w, err := witness.New(v.field)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan interface{}, len(v.values))
+	for i, x := range v.values {
+		if i == index {
+			x = to
+		}
+		ch <- x
+	}
+	close(ch)
+	if err := w.Fill(v.nbPublic, len(v.values)-v.nbPublic, ch); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
 // A hintGroup is the calls of one hint that were given the same inputs, which
 // is as far as one call can be told from another.
 type hintGroup struct {
@@ -384,11 +646,16 @@ func (g *hintGroup) inGnark() bool {
 	return strings.HasPrefix(g.hint.name, gnarkPackages)
 }
 
-// A mutation replaces some outputs of the calls in one group.
+// A mutation replaces some outputs of the calls in one group, and may move one
+// public input of the witness along with them.
 type mutation struct {
 	group   *hintGroup
 	outputs []int
 	to      []*big.Int
+	// public is the public input moved, or nil when the witness is kept as
+	// it is, and publicTo the value it is moved to.
+	public   *publicInput
+	publicTo *big.Int
 }
 
 // add returns v + delta modulo the field of the group.
@@ -467,6 +734,84 @@ func (g *hintGroup) pairMutations() []mutation {
 				)
 			}
 		}
+	}
+	return out
+}
+
+// outputMutations returns, by kind, the mutations that move one of the public
+// inputs named as outputs together with outputs of the group's calls:
+//
+//  0. one output replaced as singleMutations replaces it, and the public
+//     input set to the same value, for a result that is the output itself;
+//  1. a pair of pairMutations, with the public input moved by what one of the
+//     two outputs is moved by, for a result that is either of them;
+//  2. one output replaced as in 0, and the public input set to 0, 1, itself
+//     plus 1 or itself minus 1, for a result computed from the output.
+//
+// A mutation an earlier kind already has is left out, and so is one that
+// leaves the public input as it is, which singleMutations has tried.
+func (g *hintGroup) outputMutations(publics []publicInput) [3][]mutation {
+	var (
+		out  [3][]mutation
+		seen = map[string]bool{}
+	)
+	add := func(kind int, m mutation) {
+		if m.publicTo.Cmp(m.public.value) == 0 {
+			return
+		}
+		var key strings.Builder
+		fmt.Fprintf(&key, "%v/%d/%s", m.outputs, m.public.index, m.publicTo.Text(16))
+		for _, t := range m.to {
+			key.WriteByte('/')
+			key.WriteString(t.Text(16))
+		}
+		if seen[key.String()] {
+			return
+		}
+		seen[key.String()] = true
+		out[kind] = append(out[kind], m)
+	}
+	singles := g.singleMutations()
+	pairs := g.pairMutations()
+	for i := range publics {
+		p := &publics[i]
+		for _, s := range singles {
+			add(0, mutation{group: g, outputs: s.outputs, to: s.to, public: p, publicTo: s.to[0]})
+		}
+		for _, pair := range pairs {
+			for k, o := range pair.outputs {
+				moved := new(big.Int).Sub(pair.to[k], g.outputs[o])
+				add(1, mutation{group: g, outputs: pair.outputs, to: pair.to, public: p, publicTo: g.add(p.value, moved)})
+			}
+		}
+		for _, c := range g.publicCandidates(p) {
+			for _, s := range singles {
+				add(2, mutation{group: g, outputs: s.outputs, to: s.to, public: p, publicTo: c})
+			}
+		}
+	}
+	return out
+}
+
+// publicCandidates lists the values a public input is moved to on its own
+// account: 0, 1, itself plus 1 and itself minus 1, each once and none of them
+// its value.
+func (g *hintGroup) publicCandidates(p *publicInput) []*big.Int {
+	var (
+		out      []*big.Int
+		one      = big.NewInt(1)
+		minusOne = big.NewInt(-1)
+		tried    = []*big.Int{p.value}
+	)
+next:
+	for _, c := range []*big.Int{new(big.Int), g.add(one, new(big.Int)), g.add(p.value, one), g.add(p.value, minusOne)} {
+		for _, t := range tried {
+			if c.Cmp(t) == 0 {
+				continue next
+			}
+		}
+		tried = append(tried, c)
+		out = append(out, c)
 	}
 	return out
 }
@@ -589,19 +934,28 @@ func reduced(vs []*big.Int, field *big.Int) []*big.Int {
 }
 
 // findings folds the accepted mutations into what is reported: for each call,
-// the first accepted mutation of each set of outputs. A pair is dropped when
-// one of its two outputs was accepted alone, since it then says nothing more.
+// and for each public input moved with it or none, the first accepted mutation
+// of each set of outputs. A pair is dropped when one of its two outputs was
+// accepted alone, with the same public input moved or none, since it then says
+// nothing more.
 func findings(accepted []mutation) []FreeHintOutput {
 	type set struct {
 		group   *hintGroup
 		outputs string
+		public  string // the name of the public input moved, or ""
 	}
 	name := func(outputs []int) string { return fmt.Sprint(outputs) }
+	publicOf := func(m mutation) string {
+		if m.public == nil {
+			return ""
+		}
+		return m.public.name
+	}
 
 	alone := map[set]bool{}
 	for _, m := range accepted {
 		if len(m.outputs) == 1 {
-			alone[set{m.group, name(m.outputs)}] = true
+			alone[set{m.group, name(m.outputs), publicOf(m)}] = true
 		}
 	}
 	var (
@@ -610,13 +964,13 @@ func findings(accepted []mutation) []FreeHintOutput {
 	)
 next:
 	for _, m := range accepted {
-		s := set{m.group, name(m.outputs)}
+		s := set{m.group, name(m.outputs), publicOf(m)}
 		if seen[s] {
 			continue
 		}
 		if len(m.outputs) > 1 {
 			for _, o := range m.outputs {
-				if alone[set{m.group, name([]int{o})}] {
+				if alone[set{m.group, name([]int{o}), s.public}] {
 					continue next
 				}
 			}
@@ -624,8 +978,9 @@ next:
 		seen[s] = true
 		kept = append(kept, m)
 	}
-	// Singles were tried before pairs, for every call. Put what is about one
-	// call back together, in the order of the calls.
+	// Singles were tried before pairs, for every call, and the mutations that
+	// keep the witness before those that move a public input. Put what is
+	// about one call back together, in the order of the calls.
 	sort.SliceStable(kept, func(a, b int) bool {
 		return kept[a].group.order < kept[b].group.order
 	})
@@ -636,7 +991,8 @@ next:
 		for j, o := range m.outputs {
 			from[j] = m.group.outputs[o]
 		}
-		out[i] = FreeHintOutput{
+		f := FreeHintOutput{
+			Check:   CheckFreeHintOutput,
 			Hint:    m.group.hint.name,
 			Inputs:  m.group.inputs,
 			Calls:   m.group.calls,
@@ -645,6 +1001,13 @@ next:
 			To:      m.to,
 			field:   m.group.field,
 		}
+		if m.public != nil {
+			f.Check = CheckFreePublicOutput
+			f.Public = m.public.name
+			f.PublicFrom = m.public.value
+			f.PublicTo = m.publicTo
+		}
+		out[i] = f
 	}
 	return out
 }

@@ -1,8 +1,9 @@
 # Hint mutation (prototype)
 
 What `gnarkspect.MutateHints` was measured to find and not to find, and what
-it has to work around in gnark. Run on 2026-12-08; nothing here is from
-memory. The function is a prototype: the library has it, the command does not.
+it has to work around in gnark. Run on 2026-12-08, and on 2026-12-09 for the
+public inputs named as outputs; nothing here is from memory. The function is a
+prototype: the library has it, the command does not.
 
 ## What it is
 
@@ -19,6 +20,16 @@ free-hint-output: outputs 0, 1 of hint "github.com/da1suk8/gnarkspect/internal/c
 
 That is `internal/circuits.UnboundedRemainder`: a quotient and a remainder
 from a hint, both held to 8 bits, the remainder not held below the divisor.
+
+A second kind of finding needs to be asked for. `MutateOptions.Outputs` names
+the public inputs that are results of the circuit, and for each of them
+mutations that move it along with a hint output are tried as well
+([below](#public-inputs-named-as-outputs)):
+
+```
+gnarkspect: gnark v0.9.0, 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted
+free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "github.com/da1suk8/gnarkspect/internal/circuits.DivModHint" 2, 7 in place of 3, 2 (inputs 17, 5)
+```
 
 ## Changing one output is not enough
 
@@ -41,17 +52,77 @@ goes unseen.
 
 ## What it cannot see
 
-- **A value pinned by a public input.** gnark has no outputs: what a circuit
-  computes and publishes is a public input like any other, fixed by the
-  witness. If the quotient above were asserted equal to a public input, no
-  mutation would be accepted, and the circuit would still accept 2 as the
-  quotient of 17 by 5 when given 2. Tools for circom ask whether the outputs
-  are determined by the inputs; that question cannot be put to a gnark system
-  without being told which public inputs are the outputs.
+- **A result pinned by a public input that is not named as an output.** gnark
+  has no outputs: what a circuit computes and publishes is a public input like
+  any other, fixed by the witness, and a mutation that keeps the witness as it
+  is cannot move it. With the quotient above asserted equal to a public input
+  (`internal/circuits.PublishedQuotient`), none of the 17 mutations is
+  accepted, and the circuit still accepts 2 as the quotient of 17 by 5 when
+  given 2. Tools for circom ask whether the outputs are determined by the
+  inputs; a gnark system has to be told which public inputs are the outputs,
+  and `MutateOptions.Outputs` is where. With `Quotient` named, the mutations
+  of the [next section](#public-inputs-named-as-outputs) move it along with
+  the hint, and the case is seen: `Quotient` can be 2 with the hint returning
+  2 and 7. Still not seen: a result nobody named; a result computed from a
+  hint output in a way the catalogue has no entry for (twice the quotient, a
+  hash of it); and a result that is also an input of the hint whose output it
+  pins, since moving it changes the call's inputs and the mutation comes out
+  undecided.
 - **A branch the witness does not take.** A finding is about one witness.
 - **What is not a hint.** `api.Div` calls no hint on v0.16.5: the solver gets
   the quotient from the constraint itself. Lookup tables and batch inversion
   are instructions of their own.
+
+## Public inputs named as outputs
+
+For each public input named in `MutateOptions.Outputs`, three more kinds of
+mutation are tried after the two above, each moving that input in the witness
+together with outputs of one hint call:
+
+| Kind | What moves | For a result that is |
+|---|---|---|
+| one output replaced by one of its five values, the public input set to the same value | the output and the input together | the hint output itself (`hint-raw`, `ci-smoke`) |
+| the pair above, the public input moved by what one of the two outputs is moved by | the pair and the input | the quotient, or the remainder (`hint-remainder`) |
+| one output replaced by one of its five values, the public input set to 0, 1, itself plus 1 or itself minus 1 | the output and the input, apart | computed from the output, as a flag is from an inverse (`zero-test`) |
+
+A mutation that leaves the public input as it is, or that an earlier kind
+already has, is left out. The witness is taken apart with `Vector()` and put
+back together with `witness.New` and `Fill` for each such mutation; the one
+given to `MutateHints` is never written to. An accepted mutation is reported
+as `free-public-output`, with the input and both values: the same secret
+inputs prove another public result.
+
+Measured on 2026-12-09 on the labelled fixtures of
+[shramee/zk-audit](https://github.com/shramee/zk-audit) (`testdata/`), each
+compiled to R1CS on BN254 with the gnark the fixture pins (v0.14.0), with a
+valid assignment made by hand. "Before" is the run of the same day with the
+witness fixed, where 4 of the 6 defective circuits went unseen for the reason
+above; the two safe circuits are the control. The output named is the public
+input each circuit's comment calls its result.
+
+| Fixture | Label | Output named | Before: mutations, accepted, findings | After: mutations, accepted, findings |
+|---|---|---|---|---|
+| hint-remainder, 17 / 5 | bug: remainder never bounded, `Quotient` published | `Quotient` | 17, 0, 0 | 71, 2, **1**: `Quotient` 2 with (q, r) = (2, 7) |
+| safe-hint, 17 / 5 | ok: r < Size | `Quotient` | 17, 0, 0 | 71, 0, 0 |
+| hint-raw, Seed 41 | bug: `Score` is the hint output, nothing ties it to Seed | `Score` | 5, 0, 0 | 26, 5, **1**: `Score` 43 in place of 42 |
+| ci-smoke, Square 49 | bug: `RootVal` never squared | `RootVal` | 5, 0, 0 | 26, 5, **1**: `RootVal` 8 in place of 7 |
+| zero-test, Value 7 Blocked 0 | bug: `Value⋅blocked == 0` missing | `Blocked` | 5, 0, 0 | 18, 1, **1**: `Blocked` 1 with the inverse 0 |
+| zero-test, Value 0 Blocked 1 | the same | `Blocked` | 2, 2, 1 (the inverse of 0) | 7, 2, the same 1 |
+| safe-zero, Value 7 Blocked 0 | ok | `Blocked` | 5, 0, 0 | 18, 0, 0 |
+| safe-zero, Value 0 Blocked 1 | ok | `Blocked` | 2, 2, 1 (the inverse of 0) | 7, 2, the same 1 |
+| hint-helper, Reading 5 | bug: bits neither boolean nor recomposed | `Parity` | 18, 15, 7 (bits 0 to 6) | 62, 18, 8: the 7, and `Parity` 2 with bit 7 as 2 |
+| limb-unchecked, Amount 2^32 + 5 | bug: high limb never bounded | none: `Amount` is an input | 12, 0, 0 | 12, 0, 0 |
+
+The four that were unseen are seen, and the safe circuits accept nothing new.
+The finding about the inverse of 0 under Value 0 is the one `IsZero` is known
+for, in the defective and the safe circuit alike; it is `free-hint-output`,
+not a result that moved. `limb-unchecked` needs a mutation that moves the low
+limb by 1 and the high one by 1/2^32, which no kind has.
+
+The same three kinds on `internal/circuits`, on R1CS and SparseR1CS, on
+gnark v0.9.0 and v0.16.5: `PublishedQuotient` 71 mutations, 1 accepted;
+`PublishedHintOutput` 26 and 5; `PublishedZeroFlag` 10 and 2, one finding
+each. The counts are in `mutate_test.go`, with how they come about.
 
 ## What gnark offers, v0.9.0 to v0.16.5
 
@@ -63,6 +134,8 @@ goes unseen.
 | `System.Levels` | `[][]int` in v0.9.0 and v0.10.0, `[][]uint32` from v0.11.0 |
 | `UnsatisfiedConstraintError` | one type for each curve |
 | `Groth16Commitment.HintID`, `PlonkCommitment.HintID` | in v0.9.0, gone in v0.16.5 |
+| `witness.Witness.Vector()`, `Public()`; `witness.New`, `Witness.Fill` | every release, same signatures. `Vector()` is a slice of the field's own element type, one per curve, so it is read through reflection and the `BigInt` method every element type has; `Fill` takes `*big.Int` through `SetInterface` |
+| `Field()`, `GetNbPublicVariables()`, `VariableToString()` on the compiled system | every release. The names are the ones `Analyze` prints, and what `Outputs` takes; R1CS has the constant wire first, SparseR1CS does not |
 
 What follows from it:
 
@@ -121,11 +194,17 @@ mutations.
 
 ## Not done
 
-- The command has no flag for it. It would need a witness for each circuit,
-  which a module would have to supply the way it supplies
-  `GnarkspectCircuits`.
-- A finding has no key, so it cannot be accepted in an `-allow` file, and
-  `-json` does not carry it.
+- The command has no flag for it, nor for the outputs. It would need a
+  witness for each circuit, which a module would have to supply the way it
+  supplies `GnarkspectCircuits`; the outputs could be a flag, since they are
+  names.
+- A finding of either kind has no key, so it cannot be accepted in an
+  `-allow` file, and `-json` does not carry it.
+- A finding about the inverse of 0, or a value a selector of 0 drops, reads
+  like one about a defect. Telling them apart would take looking at whether
+  the accepted mutation changed any wire but the hint's outputs.
+- A result computed from a hint output outside the catalogue: twice the
+  quotient, a limb moved by 1/2^32.
 - An output that nothing reads is reported by both checks.
 - The path that counts calls as not seen has no test: which hints take it
   depends on the gnark release.

@@ -145,3 +145,78 @@ func (c *LooseHints) Define(api frontend.API) error {
 	api.AssertIsDifferent(pair[1], 0)
 	return nil
 }
+
+// PublishedQuotient is UnboundedRemainder with its quotient published: a third
+// public input that the circuit asserts equal to the hint's quotient, which is
+// how a gnark circuit returns a result. Under a witness that is kept as it is,
+// that pins the quotient and with it the remainder: with Dividend 17, Divisor
+// 5 and Quotient 3, no mutation of the hint alone is accepted. The circuit is
+// as wrong as UnboundedRemainder: it proves Quotient 2 for the same 17 and 5,
+// with the hint returning 2 and 7, and only a mutation that moves Quotient
+// along with the hint sees that.
+type PublishedQuotient struct {
+	Dividend frontend.Variable `gnark:",public"`
+	Divisor  frontend.Variable `gnark:",public"`
+	Quotient frontend.Variable `gnark:",public"`
+}
+
+func (c *PublishedQuotient) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(DivModHint, 2, c.Dividend, c.Divisor)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Add(api.Mul(out[0], c.Divisor), out[1]), c.Dividend)
+	api.ToBinary(out[0], 8)
+	api.ToBinary(out[1], 8)
+	api.AssertIsEqual(c.Quotient, out[0])
+	return nil
+}
+
+// PublishedHintOutput asserts a public input equal to what a hint made of a
+// secret input, and nothing else: a result taken from the hint on trust. With
+// Seed 3 and Score 3 the output cannot move alone, Score pins it; moved
+// together, the two take any value.
+type PublishedHintOutput struct {
+	Score frontend.Variable `gnark:",public"`
+	Seed  frontend.Variable `gnark:",secret"`
+}
+
+func (c *PublishedHintOutput) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(IdentityHint, 1, c.Seed)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(c.Score, out[0])
+	return nil
+}
+
+// InverseHint returns the inverse of its input in the field, or 0 for 0. It
+// does what solver.InvZeroHint does, and is declared here so that it counts
+// as the circuit's own.
+func InverseHint(field *big.Int, inputs, outputs []*big.Int) error {
+	if inputs[0].Sign() == 0 {
+		outputs[0].SetUint64(0)
+		return nil
+	}
+	outputs[0].ModInverse(inputs[0], field)
+	return nil
+}
+
+// PublishedZeroFlag publishes whether Value is zero, computed from an inverse
+// the way api.IsZero computes it, less the constraint that pins the inverse
+// when Value is not zero: Value⋅(1 - Value⋅inv) == 0. With Value 1 and
+// Blocked 0 the inverse is 1 and cannot move alone, Blocked pins it. With
+// Blocked moved to 1 the inverse can be 0: the circuit proves that 1 is zero.
+type PublishedZeroFlag struct {
+	Value   frontend.Variable `gnark:",public"`
+	Blocked frontend.Variable `gnark:",public"`
+}
+
+func (c *PublishedZeroFlag) Define(api frontend.API) error {
+	inv, err := api.Compiler().NewHint(InverseHint, 1, c.Value)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(c.Blocked, api.Sub(1, api.Mul(c.Value, inv[0])))
+	return nil
+}
