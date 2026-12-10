@@ -31,20 +31,10 @@ The rules of upstream's `CheckUnconstrainedWires`:
 - In R1CS, wire 0 holds the constant 1. It is not an input and is never
   reported. In SparseR1CS there is no such wire, and wire 0 is checked like any
   other input.
-
-And two rules where gnarkspect is stricter than upstream. Each can add a
-finding that upstream would not report, and never removes one.
-
-- In an R1CS constraint `L ⋅ R == O`, a factor that is identically zero (it has
-  no term with a non-zero coefficient) does not constrain the other factor.
-  `L ⋅ 0 == O` only says that `O` is zero, so the wires of `L` are not counted.
-  Upstream counts them. gnark's frontend is not known to emit such a
-  constraint; the rule is there so that one would not hide an input.
 - Under Groth16, an input the circuit only commits to (`Commit` of
   `frontend.Committer`) is constrained in one case: it is public, and a
   constraint reads the commitment, directly or through a later commitment that
-  includes it. Upstream counts every wire a commitment includes. The other
-  cases are reported:
+  includes it. The other cases are reported:
   - A public input whose commitment no constraint reads. The verifier hashes
     the input into the commitment's value, but nothing depends on that value,
     and a proof verifies against any value of the input.
@@ -57,6 +47,15 @@ finding that upstream would not report, and never removes one.
   `internal/evidence` shows each case with a proof, on every supported gnark.
   Under PLONK the builder writes a constraint for every committed wire, and
   the rules above are all there is.
+
+And one rule where gnarkspect is stricter than upstream. It can add a finding
+that upstream would not report, and never removes one.
+
+- In an R1CS constraint `L ⋅ R == O`, a factor that is identically zero (it has
+  no term with a non-zero coefficient) does not constrain the other factor.
+  `L ⋅ 0 == O` only says that `O` is zero, so the wires of `L` are not counted.
+  Upstream counts them. gnark's frontend is not known to emit such a
+  constraint; the rule is there so that one would not hide an input.
 
 This is a structural check. It does not ask whether the constraints that
 mention a wire pin it to one value.

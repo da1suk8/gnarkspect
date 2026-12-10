@@ -83,9 +83,8 @@ func TestR1CConstrainsBothOperandsAndOutput(t *testing.T) {
 	assertUnmarked(t, got)
 }
 
-// The two tests below pin one of the two rules where gnarkspect is stricter
-// than upstream's CheckUnconstrainedWires, which would mark the non-zero
-// factor. The other is the rule for Groth16 commitments, further down.
+// The two tests below pin the one rule where gnarkspect is stricter than
+// upstream's CheckUnconstrainedWires, which would mark the non-zero factor.
 
 func TestR1CWithZeroFactorDoesNotConstrainTheOther(t *testing.T) {
 	// L ⋅ 0 == O degenerates to 0 == O and says nothing about L.

@@ -108,7 +108,7 @@ func isZero(l constraint.LinearExpression) bool {
 // but marking through one would be a false negative in the direction that
 // matters, so the check is cheap insurance.
 //
-// This is one of the two rules where gnarkspect is stricter than upstream's
+// This is the one rule where gnarkspect is stricter than upstream's
 // CheckUnconstrainedWires, which marks L, R and O independently of each other.
 // It marks a subset of what upstream marks, so it can add a finding but never
 // hide one.
@@ -167,10 +167,8 @@ func (m *marker) sparseR1C(c constraint.SparseR1C) {
 // Every wire a commitment includes counts as read, whichever list it is in.
 // That is the rule for hint outputs and says nothing about inputs.
 //
-// This is the other rule where gnarkspect is stricter than upstream's
-// CheckUnconstrainedWires, which marks every wire a commitment includes. It
-// marks a subset of those, so it can add a finding but never hide one.
-// internal/evidence has a proof for each case.
+// Upstream's CheckUnconstrainedWires has the same rule. internal/evidence has
+// a proof for each case.
 //
 // With two or more commitments in a circuit, gnark's verifier folds their
 // proofs of knowledge with a challenge derived from the commitments' values,

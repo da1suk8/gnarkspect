@@ -36,11 +36,11 @@ circuit is compiled by that module's own gnark.
 The input check is proposed upstream in
 [Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827),
 a pull request that is not merged yet. gnarkspect follows its rules and is
-stricter in two places, described under
+stricter in one place, described under
 [What counts as constrained](docs/checks.md#what-counts-as-constrained). Apart
-from findings that come from those two rules, an unconstrained input reported
-here is a circuit that patch would refuse to compile. For hint outputs that
-patch logs a warning with a count; gnarkspect says which hint and which output.
+from findings that come from that rule, an unconstrained input reported here is
+a circuit that patch would refuse to compile. For hint outputs that patch logs
+a warning with a count; gnarkspect says which hint and which output.
 
 ## Checking a circuit in another module
 
