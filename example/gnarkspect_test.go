@@ -49,6 +49,9 @@ func TestGnarkspect(t *testing.T) {
 		{&AllInputsUsed{}, nil, 0},
 		{&OneInputUnused{}, []string{"Nonce"}, 0},
 		{&OneHintOutputUnused{}, nil, 1},
+		// What is wrong with it is not in the compiled system; see
+		// GnarkspectWitnesses in circuits_test.go.
+		{&RemainderNotBounded{}, nil, 0},
 		{GnarkspectCircuits()["SliceOfInputs"], nil, 0},
 	}
 

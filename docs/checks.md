@@ -104,9 +104,9 @@ What this check does not cover:
   the harder problem `Analyze` leaves alone. The library has a prototype that
   goes after it one case at a time, `MutateHints`: it solves the system with a
   witness, replaces what one hint call returned, and reports a replacement
-  that every constraint accepts. The command does not run it yet.
-  [hint-mutation.md](hint-mutation.md) has what it was measured to
-  find and not to find.
+  that every constraint accepts. The command runs it with `-mutate`, on the
+  circuits a module gives a witness for. [hint-mutation.md](hint-mutation.md)
+  has how to run it, and what it was measured to find and not to find.
 - Only hints made with `NewHint` are checked. gnark has other instructions the
   solver computes without a constraint of their own (lookup tables, and batch
   inversion from v0.15.0). Their outputs are not checked, and a hint

@@ -2,7 +2,9 @@ package gnarkspect_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -430,14 +432,220 @@ func TestMutateHintsOnGnarkHints(t *testing.T) {
 func TestMutateHintsNeedsASolvedSystem(t *testing.T) {
 	for _, b := range builders {
 		// 3⋅3 is not 10.
-		if r, err := mutate(t, b.compile, &circuits.FullyConstrained{},
-			&circuits.FullyConstrained{Square: 10, Cube: 27, Preimage: 3}, gnarkspect.MutateOptions{}); err == nil {
+		r, err := mutate(t, b.compile, &circuits.FullyConstrained{},
+			&circuits.FullyConstrained{Square: 10, Cube: 27, Preimage: 3}, gnarkspect.MutateOptions{})
+		if err == nil {
 			t.Errorf("%s: no error for a witness that does not solve the system:\n%s", b.name, r)
 		}
-		// DivModHint is neither registered nor given.
-		if r, err := mutate(t, b.compile, &circuits.UnboundedRemainder{},
-			&circuits.UnboundedRemainder{Dividend: 17, Divisor: 5}, gnarkspect.MutateOptions{}); err == nil {
-			t.Errorf("%s: no error for a hint the solver does not have:\n%s", b.name, r)
+		var missing *gnarkspect.MissingHintError
+		if errors.As(err, &missing) {
+			t.Errorf("%s: a witness that does not solve the system is reported as a missing hint: %v", b.name, err)
+		}
+	}
+}
+
+// A hint that is neither registered nor given is the mistake a caller makes
+// first, and the solver's own error does not say which hint it is.
+func TestMutateHintsNamesTheHintsTheSolverLacks(t *testing.T) {
+	const (
+		divMod = "github.com/da1suk8/gnarkspect/internal/circuits.DivModHint"
+		pair   = "github.com/da1suk8/gnarkspect/internal/circuits.PairHint"
+	)
+	cases := []struct {
+		name       string
+		circuit    frontend.Circuit
+		assignment frontend.Circuit
+		want       []string
+	}{
+		{"one hint", &circuits.UnboundedRemainder{}, &circuits.UnboundedRemainder{Dividend: 17, Divisor: 5}, []string{divMod}},
+		// LooseHints calls a hint of gnark's own as well, which gnark has
+		// registered and the error has to leave out.
+		{"next to a hint of gnark's own", &circuits.LooseHints{}, &circuits.LooseHints{Square: 9, Preimage: 3}, []string{pair}},
+	}
+	for _, b := range builders {
+		for _, c := range cases {
+			r, err := mutate(t, b.compile, c.circuit, c.assignment, gnarkspect.MutateOptions{})
+			if err == nil {
+				t.Errorf("%s, %s: no error for a hint the solver does not have:\n%s", b.name, c.name, r)
+				continue
+			}
+			var missing *gnarkspect.MissingHintError
+			if !errors.As(err, &missing) {
+				t.Errorf("%s, %s: the error is %v, want a *MissingHintError", b.name, c.name, err)
+				continue
+			}
+			if !equal(missing.Hints, c.want) {
+				t.Errorf("%s, %s: hints = %q, want %q", b.name, c.name, missing.Hints, c.want)
+			}
+			if !strings.Contains(err.Error(), c.want[0]) || !strings.Contains(err.Error(), "MutateOptions.Hints") {
+				t.Errorf("%s, %s: the error is %q", b.name, c.name, err)
+			}
+		}
+	}
+}
+
+func keys(r *gnarkspect.MutationReport) []string {
+	var out []string
+	for _, f := range r.Findings {
+		if !f.InGnark() {
+			out = append(out, f.Key())
+		}
+	}
+	return out
+}
+
+// A key has the hint and the outputs and nothing that comes from the witness,
+// so the same finding has the same key under another witness.
+func TestFreeHintOutputKey(t *testing.T) {
+	const (
+		divMod = "github.com/da1suk8/gnarkspect/internal/circuits.DivModHint"
+		pair   = "github.com/da1suk8/gnarkspect/internal/circuits.PairHint"
+	)
+	cases := []struct {
+		name       string
+		circuit    frontend.Circuit
+		assignment frontend.Circuit
+		outputs    []string
+		want       []string
+	}{
+		{"two outputs moved together", &circuits.UnboundedRemainder{},
+			&circuits.UnboundedRemainder{Dividend: 17, Divisor: 5}, nil,
+			[]string{"free-hint-output:" + divMod + "#0,1"}},
+		// 23 = 4⋅5 + 3, and 3⋅5 + 8 is accepted.
+		{"the same under another witness", &circuits.UnboundedRemainder{},
+			&circuits.UnboundedRemainder{Dividend: 23, Divisor: 5}, nil,
+			[]string{"free-hint-output:" + divMod + "#0,1"}},
+		{"each output on its own", &circuits.LooseHints{},
+			&circuits.LooseHints{Square: 9, Preimage: 3}, nil,
+			[]string{"free-hint-output:" + pair + "#0", "free-hint-output:" + pair + "#1"}},
+		{"a public input moved with them", &circuits.PublishedQuotient{},
+			&circuits.PublishedQuotient{Dividend: 17, Divisor: 5, Quotient: 3}, []string{"Quotient"},
+			[]string{"free-public-output:Quotient@" + divMod + "#0,1"}},
+	}
+	for _, b := range builders {
+		for _, c := range cases {
+			r, err := mutate(t, b.compile, c.circuit, c.assignment, gnarkspect.MutateOptions{Hints: fixtureHints, Outputs: c.outputs})
+			if err != nil {
+				t.Fatalf("%s, %s: MutateHints: %v", b.name, c.name, err)
+			}
+			if got := keys(r); !equal(got, c.want) {
+				t.Errorf("%s, %s: keys = %q, want %q", b.name, c.name, got, c.want)
+			}
+		}
+	}
+}
+
+func TestMutationReportAllow(t *testing.T) {
+	const (
+		pair    = "github.com/da1suk8/gnarkspect/internal/circuits.PairHint"
+		first   = "free-hint-output:" + pair + "#0"
+		second  = "free-hint-output:" + pair + "#1"
+		renamed = "free-hint-output:" + pair + "Renamed#0"
+		both    = "free-hint-output:" + pair + "#0,1"
+	)
+	for _, b := range builders {
+		r, err := mutate(t, b.compile, &circuits.LooseHints{}, &circuits.LooseHints{Square: 9, Preimage: 3},
+			gnarkspect.MutateOptions{Hints: fixtureHints})
+		if err != nil {
+			t.Fatalf("%s: MutateHints: %v", b.name, err)
+		}
+		// Neither the hint under another name nor the two outputs as one
+		// finding is what the report has. A key given twice comes back once.
+		unmatched := r.Allow(renamed, first, both, renamed)
+		if want := []string{renamed, both}; !equal(unmatched, want) {
+			t.Errorf("%s: unmatched = %q, want %q", b.name, unmatched, want)
+		}
+		if got, want := keys(r), []string{second}; !equal(got, want) {
+			t.Errorf("%s: the keys left are %q, want %q", b.name, got, want)
+		}
+		if len(r.Allowed) != 1 || r.Allowed[0].Key() != first {
+			t.Errorf("%s: Allowed = %v, want the finding with key %q", b.name, r.Allowed, first)
+		}
+		got := r.String()
+		if !strings.Contains(got, ": 10 accepted; 1 finding allowed\n") {
+			t.Errorf("%s: the summary line does not count the allowed finding:\n%s", b.name, got)
+		}
+		if strings.Contains(got, "output 0 of hint") || !strings.Contains(got, "output 1 of hint") {
+			t.Errorf("%s: the report after Allow is\n%s", b.name, got)
+		}
+
+		if unmatched := r.Allow(second); len(unmatched) != 0 {
+			t.Errorf("%s: unmatched = %q, want none", b.name, unmatched)
+		}
+		if got := keys(r); len(got) != 0 || len(r.Allowed) != 2 {
+			t.Errorf("%s: %q left and %d allowed, want none and 2", b.name, got, len(r.Allowed))
+		}
+		if got := r.String(); strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, "; 2 findings allowed\n") {
+			t.Errorf("%s: the report with every finding allowed is\n%s", b.name, got)
+		}
+		// An entry that outlives its finding: the second run has nothing
+		// under the key any more.
+		if unmatched := r.Allow(first); !equal(unmatched, []string{first}) {
+			t.Errorf("%s: unmatched = %q, want %q", b.name, unmatched, []string{first})
+		}
+	}
+}
+
+// A circuit that calls a hint in a loop has a finding for every turn, the
+// calls being told apart by their inputs. One line stands for all of them.
+func TestMutationReportLines(t *testing.T) {
+	one := func(v int64) []*big.Int { return []*big.Int{big.NewInt(v)} }
+	finding := func(hint string, output int, input int64, calls int) gnarkspect.FreeHintOutput {
+		return gnarkspect.FreeHintOutput{
+			Check: gnarkspect.CheckFreeHintOutput, Hint: hint, Inputs: one(input), Calls: calls,
+			Outputs: []int{output}, From: one(input), To: one(input + 1),
+		}
+	}
+	r := &gnarkspect.MutationReport{Findings: []gnarkspect.FreeHintOutput{
+		finding("example.org/zk.step", 0, 3, 1),
+		finding("example.org/zk.once", 0, 3, 1),
+		finding("example.org/zk.step", 0, 4, 2),
+		finding("example.org/zk.step", 1, 4, 1),
+		finding("example.org/zk.step", 0, 5, 1),
+		finding("example.org/zk.step", 1, 6, 1),
+	}}
+	want := []struct {
+		text     string
+		findings int
+	}{
+		{`free-hint-output: output 0 of hint "example.org/zk.step" can be 4 in place of 3 with every constraint still satisfied (inputs 3); likewise in 3 other calls`, 3},
+		{`free-hint-output: output 0 of hint "example.org/zk.once" can be 4 in place of 3 with every constraint still satisfied (inputs 3)`, 1},
+		{`free-hint-output: output 1 of hint "example.org/zk.step" can be 5 in place of 4 with every constraint still satisfied (inputs 4); likewise in 1 other call`, 2},
+	}
+	lines := r.Lines()
+	if len(lines) != len(want) {
+		t.Fatalf("%d lines, want %d:\n%s", len(lines), len(want), r)
+	}
+	text := ""
+	for i, l := range lines {
+		if l.Text != want[i].text || len(l.Findings) != want[i].findings {
+			t.Errorf("line %d is of %d findings and reads\n%s\nwant %d and\n%s", i, len(l.Findings), l.Text, want[i].findings, want[i].text)
+		}
+		text += want[i].text + "\n"
+	}
+	if got := r.String(); !strings.HasSuffix(got, " accepted\n"+text) {
+		t.Errorf("the report is\n%swant the summary line and\n%s", got, text)
+	}
+	if len(r.Findings) != 6 {
+		t.Errorf("Lines left %d findings in the report, want the 6 it had", len(r.Findings))
+	}
+}
+
+func TestPublicInputs(t *testing.T) {
+	for _, b := range builders {
+		ccs, err := b.compile(&circuits.PublishedQuotient{})
+		if err != nil {
+			t.Fatalf("%s: compile: %v", b.name, err)
+		}
+		if got, want := gnarkspect.PublicInputs(ccs), []string{"Dividend", "Divisor", "Quotient"}; !equal(got, want) {
+			t.Errorf("%s: public inputs = %q, want %q", b.name, got, want)
+		}
+		ccs, err = b.compile(&circuits.HintOutputInDeadEnd{})
+		if err != nil {
+			t.Fatalf("%s: compile: %v", b.name, err)
+		}
+		if got, want := gnarkspect.PublicInputs(ccs), []string{"Square"}; !equal(got, want) {
+			t.Errorf("%s: public inputs = %q, want %q", b.name, got, want)
 		}
 	}
 }

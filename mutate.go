@@ -134,7 +134,31 @@ func (f FreeHintOutput) InGnark() bool {
 	return strings.HasPrefix(f.Hint, gnarkPackages)
 }
 
-// String is the one line a finding is reported as.
+// Key names what a finding is about, apart from the values it was found with:
+// "free-hint-output:example.org/zk.divMod#0,1" for outputs 0 and 1 of a hint
+// that took other values together, and
+// "free-public-output:Quotient@example.org/zk.divMod#0,1" when the public
+// input Quotient moved with them. It is what MutationReport.Allow takes.
+//
+// The inputs of the call and the values are left out. They come from the
+// witness, and a witness made with random values has others on every run. So
+// a key stands for those outputs in every call of the hint, the way the key
+// of an unused hint output does.
+func (f FreeHintOutput) Key() string {
+	positions := make([]string, len(f.Outputs))
+	for i, o := range f.Outputs {
+		positions[i] = strconv.Itoa(o)
+	}
+	outputs := f.Hint + "#" + strings.Join(positions, ",")
+	if f.Check == CheckFreePublicOutput {
+		return CheckFreePublicOutput + ":" + f.Public + "@" + outputs
+	}
+	return CheckFreeHintOutput + ":" + outputs
+}
+
+// String is the one line a finding is reported as when it has the line to
+// itself. A report puts the findings that have one key on one line; see
+// MutationReport.Lines.
 func (f FreeHintOutput) String() string {
 	subject := "output"
 	if len(f.Outputs) > 1 {
@@ -218,10 +242,91 @@ type MutationReport struct {
 	// call. The mutation kept is the first that was accepted. A pair of
 	// outputs is left out when one of the two is free on its own.
 	Findings []FreeHintOutput
+	// Allowed holds the findings Allow has set aside, in the same order. They
+	// are counted in the summary line and otherwise left out.
+	Allowed []FreeHintOutput
 }
 
-// String is a summary line, then one line per finding. The findings about
-// gnark's own hints are counted and not listed; Verbose lists them.
+// A MutationLine is one line of a MutationReport under its summary line, with
+// the findings it is about. Findings is never empty.
+type MutationLine struct {
+	Text     string
+	Findings []FreeHintOutput
+}
+
+// Lines returns the lines under the summary line, the ones about gnark's own
+// hints among them. The findings that have one key share a line: they are
+// about the same outputs of the same hint, in calls that were given other
+// inputs, and a circuit that calls a hint in a loop has one for every turn.
+// The line is that of the first of them, and says how many calls the others
+// are. To print every finding on a line of its own, print each of Findings.
+func (r *MutationReport) Lines() []MutationLine {
+	var (
+		lines []MutationLine
+		index = map[string]int{} // from a key to its position in lines
+	)
+	for _, f := range r.Findings {
+		k := f.Key()
+		if at, ok := index[k]; ok {
+			lines[at].Findings = append(lines[at].Findings, f)
+			continue
+		}
+		index[k] = len(lines)
+		lines = append(lines, MutationLine{Findings: []FreeHintOutput{f}})
+	}
+	for i := range lines {
+		lines[i].Text = lines[i].Findings[0].String()
+		others := 0
+		for _, f := range lines[i].Findings[1:] {
+			others += f.Calls
+		}
+		if others > 0 {
+			lines[i].Text += "; likewise in " + plural(others, "other call")
+		}
+	}
+	return lines
+}
+
+// Allow sets aside the findings the caller accepts as they are. A key is what
+// FreeHintOutput.Key returns. The findings that have one of the keys move
+// from Findings to Allowed, and String counts them instead of listing them.
+// A key stands for its outputs in every call of the hint.
+//
+// Allow returns the keys that matched no finding, in the order given. A list
+// of accepted findings kept next to a circuit should fail on those: an entry
+// that outlives the finding it was written for hides that finding when it
+// comes back. What a run finds depends on its witness and on
+// MutateOptions.Outputs, so a list holds for the runs that are made the same
+// way.
+func (r *MutationReport) Allow(keys ...string) (unmatched []string) {
+	matched := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		matched[k] = false
+	}
+	var kept []FreeHintOutput
+	for _, f := range r.Findings {
+		k := f.Key()
+		if _, ok := matched[k]; ok {
+			matched[k] = true
+			r.Allowed = append(r.Allowed, f)
+			continue
+		}
+		kept = append(kept, f)
+	}
+	r.Findings = kept
+	for _, k := range keys {
+		if hit, ok := matched[k]; ok && !hit {
+			unmatched = append(unmatched, k)
+			delete(matched, k) // a key given twice is reported once
+		}
+	}
+	return unmatched
+}
+
+// String is a summary line, then the lines of the findings, as Lines puts
+// them together. The findings about gnark's own hints are counted and not
+// listed; Verbose lists them. Findings set aside with Allow are counted as
+// well, and listed by neither.
 func (r *MutationReport) String() string { return r.format(false) }
 
 // Verbose is String with the findings about gnark's own hints listed too.
@@ -247,6 +352,9 @@ func (r *MutationReport) format(gnarkToo bool) string {
 	if r.NbUndecided > 0 {
 		fmt.Fprintf(&b, ", %d undecided", r.NbUndecided)
 	}
+	if n := len(r.Allowed); n > 0 {
+		fmt.Fprintf(&b, "; %s allowed", plural(n, "finding"))
+	}
 	inGnark := 0
 	for _, f := range r.Findings {
 		if f.InGnark() {
@@ -257,11 +365,11 @@ func (r *MutationReport) format(gnarkToo bool) string {
 		fmt.Fprintf(&b, "; %s in gnark's own hints", plural(inGnark, "finding"))
 	}
 	b.WriteByte('\n')
-	for _, f := range r.Findings {
-		if f.InGnark() && !gnarkToo {
+	for _, l := range r.Lines() {
+		if l.Findings[0].InGnark() && !gnarkToo {
 			continue
 		}
-		b.WriteString(f.String())
+		b.WriteString(l.Text)
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -361,6 +469,11 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 
 	baseline := &solveRun{}
 	if err := cs.IsSolved(w, baseline.options(hints)...); err != nil {
+		if strings.Contains(err.Error(), missingHint) {
+			if names := missingHints(cs, hints); len(names) > 0 {
+				return nil, &MissingHintError{Hints: names}
+			}
+		}
 		return nil, fmt.Errorf("gnarkspect: the witness does not solve the system as it is: %w", err)
 	}
 	groups := baseline.groups()
@@ -467,6 +580,57 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 	return r, nil
 }
 
+// A MissingHintError is the error of MutateHints when the system calls a hint
+// the solver has no function for: one that is neither registered with
+// solver.RegisterHint nor given in MutateOptions.Hints. No witness solves the
+// system until it has one.
+type MissingHintError struct {
+	// Hints are the names of those hints as the system records them, each
+	// once, in the order the circuit first called them.
+	Hints []string
+}
+
+func (e *MissingHintError) Error() string {
+	noun := "hint"
+	if len(e.Hints) > 1 {
+		noun = "hints"
+	}
+	return fmt.Sprintf("gnarkspect: the solver has no function for %s %s: give it in MutateOptions.Hints, or register it with solver.RegisterHint", noun, quotedList(e.Hints))
+}
+
+// missingHint is in what the solver says when the system needs a hint it has
+// no function for, on every release from v0.9.0 on: "solver missing hint(s):"
+// with the names before it starts, in the order of a map, and "missing hint
+// function" without a name should it come to calling one.
+const missingHint = "missing hint"
+
+// missingHints names the hints the system calls that are not among the
+// functions MutateHints can put in the solver's place. The hints of gnark's
+// own are left out: gnark registers those itself, some of them under an id
+// that the function does not give away (see MutationReport.NbUnseen), and a
+// hint the solver lacks is one of the circuit's.
+func missingHints(cs Solvable, hints []wrappedHint) []string {
+	sys := coreSystem(cs)
+	if sys == nil {
+		return nil
+	}
+	known := make(map[solver.HintID]bool, len(hints))
+	for _, h := range hints {
+		known[h.id] = true
+	}
+	var names []string
+	for _, call := range hintCalls(sys, newMarker(0)) {
+		if known[call.id] {
+			continue
+		}
+		known[call.id] = true
+		if name := sys.MHintsDependencies[call.id]; name != "" && !strings.HasPrefix(name, gnarkPackages) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // A wrappedHint is a hint function MutateHints runs in place of the solver.
 type wrappedHint struct {
 	id   solver.HintID
@@ -525,15 +689,9 @@ func namedPublicInputs(cs Solvable, w witness.Witness, names []string) (*witness
 	if err != nil {
 		return nil, nil, err
 	}
-	// The R1CS builder reserves wire 0 for the constant 1, which the witness
-	// has no value for; see Analyze.
-	nbPublic := sys.GetNbPublicVariables()
-	first := 0
-	if shapeOf(sys.GetCommitments()) == ShapeR1CS && nbPublic > 0 {
-		first = 1
-	}
-	if nbPublic-first != values.nbPublic {
-		return nil, nil, fmt.Errorf("gnarkspect: the system has %d public inputs and the witness %d", nbPublic-first, values.nbPublic)
+	all := publicNames(sys)
+	if len(all) != values.nbPublic {
+		return nil, nil, fmt.Errorf("gnarkspect: the system has %d public inputs and the witness %d", len(all), values.nbPublic)
 	}
 	var publics []publicInput
 next:
@@ -543,20 +701,43 @@ next:
 				continue next
 			}
 		}
-		for wire := first; wire < nbPublic; wire++ {
-			if sys.VariableToString(wire) == name {
-				i := wire - first
+		for i, public := range all {
+			if public == name {
 				publics = append(publics, publicInput{name: name, index: i, value: values.values[i]})
 				continue next
 			}
 		}
-		all := make([]string, 0, nbPublic-first)
-		for wire := first; wire < nbPublic; wire++ {
-			all = append(all, sys.VariableToString(wire))
-		}
 		return nil, nil, fmt.Errorf("gnarkspect: no public input is named %q; the public inputs are %s", name, quotedList(all))
 	}
 	return values, publics, nil
+}
+
+// PublicInputs returns the names of the public inputs of cs, in the order a
+// witness has their values. They are the names Analyze prints, and the ones
+// MutateOptions.Outputs takes: a caller that has a name for some circuits and
+// not for others can ask which circuits have it.
+func PublicInputs(cs System) []string {
+	return publicNames(cs)
+}
+
+// publicNames is PublicInputs for the part of a system that names its inputs.
+func publicNames(sys interface {
+	GetNbPublicVariables() int
+	GetCommitments() constraint.Commitments
+	VariableToString(vID int) string
+}) []string {
+	// The R1CS builder reserves wire 0 for the constant 1, which the witness
+	// has no value for; see Analyze.
+	nbPublic := sys.GetNbPublicVariables()
+	first := 0
+	if shapeOf(sys.GetCommitments()) == ShapeR1CS && nbPublic > 0 {
+		first = 1
+	}
+	names := make([]string, 0, nbPublic-first)
+	for wire := first; wire < nbPublic; wire++ {
+		names = append(names, sys.VariableToString(wire))
+	}
+	return names
 }
 
 // A witnessValues is a witness taken apart into integers, so that one value

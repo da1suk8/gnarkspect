@@ -40,6 +40,23 @@
 // -gnark-hints is given. -allow names a file of findings that are accepted as
 // they are, and of circuits to leave out; see allow.go.
 //
+// Those checks read a compiled system. -mutate runs one as well: for each
+// circuit the package gives a witness for, the system is solved with it, and
+// then solved again with what one hint call returned replaced, once for each
+// replacement the library has. A replacement that every constraint accepts is
+// a finding. The witnesses come from the package the way the circuits do. It
+// declares, in a _test.go file,
+//
+//	func GnarkspectWitnesses() map[string][]frontend.Circuit
+//
+// where a key is the name a circuit is reported under and the values are that
+// circuit with its inputs set, as gnark's own tests give an assignment. A
+// hint the module hands to the prover with solver.WithHints has to be
+// registered for the test, with solver.RegisterHint in an init function of a
+// _test.go file. -output names a public input that is a result of the
+// circuit, to be moved together with what the hints return; it goes for every
+// circuit that has a public input of that name. See docs/hint-mutation.md.
+//
 // A report of more than one circuit ends with a line that counts them. The
 // line of an unconstrained input starts with the file and the line the input
 // is declared at, where that could be found; see position.go. Findings that
@@ -52,7 +69,11 @@
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
 // when a circuit could not be checked or the allow file has an entry that
-// matches nothing.
+// matches nothing. With -mutate it is 1 as well when a public input named
+// with -output took another value, and 2 when a witness does not solve its
+// circuit or an -output names nothing. A value of a hint that is free on its
+// own is reported and does not change the status, like an output that nothing
+// reads.
 package main
 
 import (
@@ -112,9 +133,13 @@ type options struct {
 	patterns []string
 
 	allow      string // file of accepted findings
-	gnarkHints bool   // list the unused outputs of gnark's own hints
+	gnarkHints bool   // list the unused outputs of gnark's own hints, and mutate those hints
 	each       bool   // print every finding on a line of its own
 	json       bool   // print one JSON document, not the report
+
+	mutate     bool     // solve the circuits that have a witness, with what their hints return replaced
+	outputs    []string // public inputs to move with what the hints return
+	mutateRuns int      // how many replacements to try with one witness; 0 is the library's number
 }
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
@@ -165,7 +190,37 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"A line \""+skipWord+": reason\" under a circuit leaves that circuit out.\n"+
 		"An entry that matches nothing is an error.")
 	fs.BoolVar(&o.gnarkHints, "gnark-hints", false, "list the unused outputs of gnark's own hints as well. By default they are\n"+
-		"only counted: nothing in the circuit can be changed about them.")
+		"only counted: nothing in the circuit can be changed about them.\n"+
+		"With -mutate, what gnark's own hints return is replaced as well. By default\n"+
+		"it is left as it is.")
+	fs.BoolVar(&o.mutate, "mutate", false, "solve each circuit that has a witness, then solve it again with what one\n"+
+		"hint call returned replaced by other values, and report the replacements\n"+
+		"that every constraint accepts. The witnesses are taken from the package,\n"+
+		"which declares in a _test.go file\n\n"+
+		"\t"+witnessesDecl+"\n\n"+
+		"A key is the name a circuit is reported under, and the values are that\n"+
+		"circuit with its inputs set. A circuit without a witness is checked as it\n"+
+		"is without -mutate.")
+	fs.Func("output", "public input that is a result of the circuit, by the `name` a report has\n"+
+		"for it. With -mutate, it is moved together with what the hints return, in\n"+
+		"every circuit that has a public input of that name, and reported if it\n"+
+		"takes another value. An input that takes one makes the exit status 1.\n"+
+		"May be repeated. A name no circuit with a witness has is an error.",
+		func(s string) error {
+			if s == "" {
+				return errors.New("want the name of a public input")
+			}
+			for _, name := range o.outputs {
+				if name == s {
+					return nil
+				}
+			}
+			o.outputs = append(o.outputs, s)
+			return nil
+		})
+	fs.IntVar(&o.mutateRuns, "mutate-runs", 0, "how many replacements -mutate tries with one witness, each a solve of the\n"+
+		"whole system. The report says how many there were to try.\n"+
+		"Default: the library's, 1000.")
 	fs.BoolVar(&o.each, "each", false, "print every finding on a line of its own. By default the inputs whose names\n"+
 		"differ only in an index share a line, and so do the calls of a hint that\n"+
 		"leave the same outputs unused.")
@@ -192,6 +247,14 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	}
 	if len(o.imports) > 0 && len(o.circuits) == 0 {
 		return nil, fmt.Errorf("-import %s says what a name stands for in a -circuit expression, and there is no -circuit", o.imports[0].arg)
+	}
+	switch {
+	case o.mutateRuns < 0:
+		return nil, fmt.Errorf("-mutate-runs %d: want how many replacements to try", o.mutateRuns)
+	case len(o.outputs) > 0 && !o.mutate:
+		return nil, fmt.Errorf("-output %s names a public input for -mutate to move, and there is no -mutate", o.outputs[0])
+	case o.mutateRuns > 0 && !o.mutate:
+		return nil, errors.New("-mutate-runs says how many replacements -mutate tries, and there is no -mutate")
 	}
 	return o, nil
 }
@@ -221,13 +284,17 @@ type target struct {
 	// are checked as well. Their names are not known before the test runs.
 	listed bool
 
+	// witnessed says that the package declares GnarkspectWitnesses, which a
+	// run with -mutate calls.
+	witnessed bool
+
 	// imports holds the packages the -circuit expressions name, for the
 	// generated test to import under the names the expressions use.
 	imports []importSpec
 
 	// allowed holds the findings the allow file accepts in this package, by
 	// the name of the circuit they are about.
-	allowed map[string][]allowedFinding
+	allowed map[string]*allowedCircuit
 
 	// skipped holds the circuits the allow file leaves out of this package,
 	// by name.
@@ -249,6 +316,12 @@ type tally struct {
 	hints    int // with an unused output of a hint that is not gnark's own
 	errors   int // could not be checked
 	skipped  int
+
+	// What a run with -mutate counts as well, and whether it is one.
+	mutate     bool
+	mutated    int // solved with a witness, and with replacements
+	freeHints  int // with a free output of a hint that is not gnark's own
+	freePublic int // with a public input named as an output that took another value
 }
 
 // add counts the circuits of one more package.
@@ -258,6 +331,9 @@ func (n *tally) add(pkg tally) {
 	n.hints += pkg.hints
 	n.errors += pkg.errors
 	n.skipped += pkg.skipped
+	n.mutated += pkg.mutated
+	n.freeHints += pkg.freeHints
+	n.freePublic += pkg.freePublic
 }
 
 func (n tally) String() string {
@@ -269,6 +345,9 @@ func (n tally) String() string {
 		n.circuits, n.packages, packages, n.inputs, n.hints, n.errors)
 	if n.skipped > 0 {
 		s += fmt.Sprintf(", %d skipped", n.skipped)
+	}
+	if n.mutate {
+		s += fmt.Sprintf("; %d mutated: %d with free hint outputs, %d with free public outputs", n.mutated, n.freeHints, n.freePublic)
 	}
 	return s
 }
@@ -310,7 +389,16 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			return 0, err
 		}
 	}
-	assignAllowed(allowed, pkgs, targets)
+	assignAllowed(allowed, pkgs, targets, o.mutate)
+	if o.mutate {
+		witnessed := false
+		for _, t := range targets {
+			witnessed = witnessed || t.witnessed
+		}
+		if !witnessed {
+			return 0, fmt.Errorf("-mutate needs a witness to solve a circuit with, and no package gives one. Declare %s in a _test.go file of the package: a key is the name a circuit is reported under, and the values are that circuit with its inputs set", witnessesDecl)
+		}
+	}
 
 	tmp, err := os.MkdirTemp("", "gnarkspect-")
 	if err != nil {
@@ -365,6 +453,10 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Skipped:    t.sortedSkipped(),
 			GnarkHints: o.gnarkHints,
 			Each:       o.each,
+			Mutate:     o.mutate && t.witnessed,
+			Partial:    len(o.circuits) > 0,
+			Outputs:    o.outputs,
+			MaxRuns:    o.mutateRuns,
 			ResultFile: t.resultFile,
 		})
 		if err != nil {
@@ -413,9 +505,11 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 
 	src := newSources(pkgs)
 	code := exitClean
-	total := tally{packages: len(targets)}
+	total := tally{packages: len(targets), mutate: o.mutate}
 	doc := &jsonReport{Packages: []jsonPackage{}}
 	var notRun []string
+	// The names given with -output that some circuit with a witness has.
+	moved := map[string]bool{}
 	for _, t := range targets {
 		res, err := readResult(t.resultFile)
 		switch {
@@ -447,12 +541,15 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
 			}
 		}
+		for _, name := range res.Outputs {
+			moved[name] = true
+		}
 		n := res.tally()
 		total.add(n)
 		switch {
 		case n.errors > 0:
 			code = exitError
-		case n.inputs > 0 && code == exitClean:
+		case (n.inputs > 0 || n.freePublic > 0) && code == exitClean:
 			code = exitFindings
 		}
 	}
@@ -487,9 +584,12 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			testErr = errors.New("the generated test did not run")
 		}
 		hint := ""
-		if len(o.circuits) > 0 {
+		switch {
+		case strings.Contains(shown, witnessesFunc):
+			hint = "\n" + witnessesFunc + " has to be declared as " + witnessesDecl + "."
+		case len(o.circuits) > 0:
 			hint = "\nA -circuit expression is compiled inside the package and has to give a frontend.Circuit there."
-		} else if strings.Contains(shown, circuitsFunc) {
+		case strings.Contains(shown, circuitsFunc):
 			hint = "\n" + circuitsFunc + " has to be declared as " + circuitsDecl + "."
 		}
 		return 0, fmt.Errorf("go test: %v, in %s%s", testErr, strings.Join(notRun, ", "), hint)
@@ -509,6 +609,16 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			code = exitError
 		}
 	}
+	// A name given with -output that nothing was moved under is an error for
+	// the same reason: mistyped, it would have the run look for nothing and
+	// say that it found nothing.
+	for _, name := range o.outputs {
+		if !moved[name] {
+			fmt.Fprintf(stderr, "gnarkspect: -output %s: no circuit that has a witness has a public input of that name\n", name)
+			doc.Unmoved = append(doc.Unmoved, name)
+			code = exitError
+		}
+	}
 	return code, finish(code)
 }
 
@@ -523,6 +633,12 @@ func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 			return nil, fmt.Errorf("-circuit names circuits of one package, and %s matches %d", strings.Join(o.patterns, " "), len(pkgs))
 		}
 		t := &target{pkg: pkgs[0]}
+		if o.mutate {
+			var err error
+			if t.witnessed, err = declares(pkgs[0], witnessesFunc, witnessesDecl); err != nil {
+				return nil, err
+			}
+		}
 		for _, s := range o.circuits {
 			c, err := newCircuit(s)
 			if err != nil {
@@ -543,6 +659,11 @@ func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 			continue
 		}
 		t := &target{pkg: p, listed: listed}
+		if o.mutate {
+			if t.witnessed, err = declares(p, witnessesFunc, witnessesDecl); err != nil {
+				return nil, err
+			}
+		}
 		for _, name := range names {
 			c, err := newCircuit(name)
 			if err != nil {
@@ -598,19 +719,32 @@ type allowedFinding struct {
 	Output int
 }
 
+// allowedFree is an allow entry about a finding of -mutate, as the generated
+// test is given it: the hint, the outputs that took other values together,
+// and the public input that moved with them, if one did.
+type allowedFree struct {
+	ID      int
+	Check   string
+	Hint    string
+	Outputs []int
+	Public  string
+}
+
 // allowedCircuit holds the findings the allow file accepts for the circuit
-// reported under Label.
+// reported under Label: Findings those of the checks that read the system,
+// and Free those of -mutate.
 type allowedCircuit struct {
 	Label    string
 	Findings []allowedFinding
+	Free     []allowedFree
 }
 
 // sortedAllowed returns the accepted findings of the package in the order of
 // the circuits' names, so that the same run generates the same test.
 func (t *target) sortedAllowed() []allowedCircuit {
 	all := make([]allowedCircuit, 0, len(t.allowed))
-	for label, findings := range t.allowed {
-		all = append(all, allowedCircuit{label, findings})
+	for _, c := range t.allowed {
+		all = append(all, *c)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Label < all[j].Label })
 	return all
@@ -647,6 +781,15 @@ const (
 	sizeInFunc   = "Declare " + circuitsDecl + " in a _test.go file of the package, and return the circuit from it with the slice sized."
 	sizeInFlag   = "Give -circuit an expression that sizes it."
 	sizeInListed = circuitsFunc + " has to size it."
+)
+
+// The function a package declares to give the witnesses that -mutate solves
+// its circuits with. A key is the name a circuit is reported under, and the
+// values are that circuit with its inputs set: several, for a circuit whose
+// branches no one witness takes.
+const (
+	witnessesFunc = "GnarkspectWitnesses"
+	witnessesDecl = "func " + witnessesFunc + "() map[string][]frontend.Circuit"
 )
 
 var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_]*$`)
@@ -993,9 +1136,7 @@ func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, 
 // them with. The types are looked for in the package's non-test files.
 //
 // listed says whether the package declares GnarkspectCircuits, the function
-// that gives its circuits. That is looked for in the test files as well, which
-// is where it belongs: the generated test is one more test file of the
-// package, and calls it.
+// that gives its circuits; see declares.
 func discover(p *listedPackage) (names []string, listed bool, err error) {
 	fset := token.NewFileSet()
 	var files []*ast.File
@@ -1027,35 +1168,44 @@ func discover(p *listedPackage) (names []string, listed bool, err error) {
 				seen[id.Name] = true
 			}
 		}
-		declared, err := declaresCircuits(fset, f)
-		if err != nil {
-			return nil, false, err
-		}
-		listed = listed || declared
 	}
 	for name := range seen {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 
-	// A test file is parsed only if it has the name in it: the others are not
-	// this command's to complain about.
-	inTests := func(files []string) (bool, error) {
+	if listed, err = declares(p, circuitsFunc, circuitsDecl); err != nil {
+		return nil, false, err
+	}
+	return names, listed, nil
+}
+
+// declares reports whether the package declares the function name, which is
+// GnarkspectCircuits or GnarkspectWitnesses: a function the generated test
+// calls. decl is how it has to be declared, for the message that says so.
+//
+// The function is looked for in the files of the package and in its test
+// files, which is where it belongs: the generated test is one more test file
+// of the package. A file is parsed only if it has the name in it: the others
+// are not this command's to complain about.
+func declares(p *listedPackage, name, decl string) (bool, error) {
+	fset := token.NewFileSet()
+	in := func(files []string) (bool, error) {
 		found := false
-		for _, name := range files {
-			path := filepath.Join(p.Dir, name)
+		for _, file := range files {
+			path := filepath.Join(p.Dir, file)
 			src, err := os.ReadFile(path)
 			if err != nil {
 				return false, err
 			}
-			if !bytes.Contains(src, []byte(circuitsFunc)) {
+			if !bytes.Contains(src, []byte(name)) {
 				continue
 			}
 			f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 			if err != nil {
 				return false, err
 			}
-			declared, err := declaresCircuits(fset, f)
+			declared, err := declaresFunc(fset, f, name, decl)
 			if err != nil {
 				return false, err
 			}
@@ -1063,32 +1213,31 @@ func discover(p *listedPackage) (names []string, listed bool, err error) {
 		}
 		return found, nil
 	}
-	declared, err := inTests(p.TestGoFiles)
+	found, err := in(concat(p.GoFiles, p.TestGoFiles))
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	listed = listed || declared
 	// Declared in the external test package, the function would be out of the
 	// generated test's reach, and the package would be checked without it.
-	if declared, err = inTests(p.XTestGoFiles); err != nil {
-		return nil, false, err
+	if declared, err := in(p.XTestGoFiles); err != nil {
+		return false, err
 	} else if declared {
-		return nil, false, fmt.Errorf("%s: %s is declared in package %s_test; it has to be in package %s itself, in a _test.go file", p.ImportPath, circuitsFunc, p.Name, p.Name)
+		return false, fmt.Errorf("%s: %s is declared in package %s_test; it has to be in package %s itself, in a _test.go file", p.ImportPath, name, p.Name, p.Name)
 	}
-	return names, listed, nil
+	return found, nil
 }
 
-// declaresCircuits reports whether the file declares GnarkspectCircuits. Its
-// shape is checked as far as the syntax shows it, for the sake of a message
-// that says what is wanted; the compiler checks the result type.
-func declaresCircuits(fset *token.FileSet, f *ast.File) (bool, error) {
-	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Name.Name != circuitsFunc {
+// declaresFunc reports whether the file declares the function name. Its shape
+// is checked as far as the syntax shows it, for the sake of a message that
+// says what is wanted; the compiler checks the result type.
+func declaresFunc(fset *token.FileSet, f *ast.File, name, decl string) (bool, error) {
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != name {
 			continue
 		}
 		if fn.Type.TypeParams != nil || fn.Type.Params.NumFields() != 0 || fn.Type.Results.NumFields() != 1 {
-			return false, fmt.Errorf("%s: %s has to be declared as %s", fset.Position(fn.Pos()), circuitsFunc, circuitsDecl)
+			return false, fmt.Errorf("%s: %s has to be declared as %s", fset.Position(fn.Pos()), name, decl)
 		}
 		return true, nil
 	}
@@ -1183,6 +1332,20 @@ type testData struct {
 	// Each has the report print every finding on a line of its own.
 	Each bool
 
+	// Mutate has the test call the package's GnarkspectWitnesses, and solve
+	// each circuit that has a witness with what its hints return replaced.
+	// GnarkHints then has the hints of gnark's own replaced as well.
+	Mutate bool
+
+	// Partial says the run is of the circuits named with -circuit, so that a
+	// witness for another circuit of the package is not one for nothing.
+	Partial bool
+
+	// Outputs are the public inputs named with -output, and MaxRuns is how
+	// many replacements to try with one witness, 0 for the library's number.
+	Outputs []string
+	MaxRuns int
+
 	// Where the test leaves its result. It is written into the source rather
 	// than passed in the environment because one go test runs the tests of
 	// several packages, all with the same environment.
@@ -1210,6 +1373,12 @@ type testData struct {
 // matched to the circuits when the test runs: the names GnarkspectCircuits
 // gives are not known before.
 //
+// With -mutate, a package that gives witnesses has each circuit that has one
+// solved with it, by the library's MutateHints: once for every witness, after
+// the report on the system is made. What the allow file accepts of those
+// findings is matched over all the witnesses of a circuit, since a finding one
+// witness has another may not.
+//
 // The test prints nothing. It writes what it found to a file, as JSON, and the
 // command prints that as text or as a document of its own; see result.go.
 var testTemplate = template.Must(template.New("test").Parse(`// Code generated by gnarkspect. DO NOT EDIT.
@@ -1218,10 +1387,12 @@ package {{.Package}}
 
 import (
 	gnarkspectJSON "encoding/json"
-	gnarkspectFmt "fmt"
-	gnarkspectOS "os"
+{{if .Mutate}}	gnarkspectErrors "errors"
+{{end}}	gnarkspectFmt "fmt"
+{{if .Mutate}}	gnarkspectBig "math/big"
+{{end}}	gnarkspectOS "os"
 	gnarkspectReflect "reflect"
-{{if .Listed}}	gnarkspectSort "sort"
+{{if or .Listed .Mutate}}	gnarkspectSort "sort"
 {{end}}	gnarkspectStrconv "strconv"
 	gnarkspectStrings "strings"
 	gnarkspectTesting "testing"
@@ -1240,6 +1411,13 @@ import (
 type gnarkspectAllowed struct {
 	id      int
 	finding gnarkspectLib.Finding
+}
+
+// gnarkspectAllowedFree is a finding of -mutate the allow file accepts: the
+// number of the entry it comes from, and the key the library has for it.
+type gnarkspectAllowedFree struct {
+	id  int
+	key string
 }
 
 // gnarkspectCircuit is a circuit to check: the name it is reported under, what
@@ -1264,13 +1442,15 @@ type (
 		Errors   []string
 		Circuits []*gnarkspectCircuitResult
 		Stale    []gnarkspectStale
+		Outputs  []string
 	}
 	gnarkspectCircuitResult struct {
-		Label   string
-		Skipped bool
-		Reason  string
-		Errors  []string
-		Report  *gnarkspectReport
+		Label     string
+		Skipped   bool
+		Reason    string
+		Errors    []string
+		Report    *gnarkspectReport
+		Mutations []*gnarkspectMutation
 	}
 	gnarkspectReport struct {
 		Summary       string
@@ -1296,6 +1476,26 @@ type (
 		Lacks string
 		ID    int
 	}
+	gnarkspectMutation struct {
+		Witness, Of                                     int
+		Error                                           string
+		Summary                                         string
+		Lines                                           []string
+		Calls, GnarkCalls, Unseen                       int
+		GnarkHints                                      bool
+		Outputs                                         []string
+		Mutations, Tried, Accepted, Rejected, Undecided int
+		Findings                                        []gnarkspectFree
+	}
+	gnarkspectFree struct {
+		Check, Hint, Key             string
+		Outputs                      []int
+		Inputs, From, To             []string
+		Calls                        int
+		Public, PublicFrom, PublicTo string
+		Line                         int
+		Allowed, InGnark             bool
+	}
 )
 
 func ` + testName + `(t *gnarkspectTesting.T) {
@@ -1305,10 +1505,24 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 {{range .Findings}}			{ {{.ID}}, gnarkspectLib.Finding{Check: {{printf "%q" .Check}}, Name: {{printf "%q" .Name}}, Output: {{.Output}}} },
 {{end}}		},
 {{end}}	}
+	allowedFree := map[string][]gnarkspectAllowedFree{
+{{range .Allowed}}{{if .Free}}		{{printf "%q" .Label}}: {
+{{range .Free}}			{ {{.ID}}, gnarkspectLib.FreeHintOutput{Check: {{printf "%q" .Check}}, Hint: {{printf "%q" .Hint}}, Outputs: []int{ {{range $i, $o := .Outputs}}{{if $i}}, {{end}}{{$o}}{{end}} }, Public: {{printf "%q" .Public}}}.Key() },
+{{end}}		},
+{{end}}{{end}}	}
 	skipped := map[string]gnarkspectSkipped{
 {{range .Skipped}}		{{printf "%q" .Label}}: { {{.ID}}, {{printf "%q" .Reason}} },
 {{end}}	}
-	checked := map[string]bool{}
+{{if .Mutate}}	// The witnesses the package gives, by the name of the circuit they are
+	// for, and the names given with -output that one of those circuits has.
+	moved := map[string]bool{}
+	witnesses, err := gnarkspectWitnessed()
+	if err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		// Nothing is solved, which says nothing about the allow file.
+		allowedFree = nil
+	}
+{{end}}	checked := map[string]bool{}
 	check := func(label, sizing string, circuit func() frontend.Circuit) {
 		res := &gnarkspectCircuitResult{Label: label}
 		result.Circuits = append(result.Circuits, res)
@@ -1379,6 +1593,25 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			}
 		}
 		res.Report = gnarkspectReportOf(report, c)
+
+		// What the allow file accepts of the findings of -mutate is matched by
+		// key as well, over all the witnesses of the circuit. A circuit that
+		// is solved with none has no such finding.
+		free := allowedFree[label]
+		freeKeys := make([]string, len(free))
+		for i, a := range free {
+			freeKeys[i] = a.key
+		}
+		found, unusable := map[string]bool{}, false
+{{if .Mutate}}		if assignments, given := witnesses[label]; given {
+			res.Mutations, unusable = gnarkspectMutate(c, ccs, assignments, freeKeys, found, moved)
+		}
+{{end}}		// A witness that could not be used says nothing about the entries.
+		for i, a := range free {
+			if !unusable && !found[freeKeys[i]] {
+				result.Stale = append(result.Stale, gnarkspectStale{"finding", a.id})
+			}
+		}
 	}
 
 	circuits := []gnarkspectCircuit{
@@ -1393,7 +1626,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	if listed, err := gnarkspectListed(); err != nil {
 		result.Errors = append(result.Errors, err.Error())
 		// Nothing was checked, which says nothing about the allow file.
-		circuits, allowed, skipped = nil, nil, nil
+		circuits, allowed, allowedFree, skipped = nil, nil, nil, nil
 	} else {
 		given := map[gnarkspectReflect.Type]bool{}
 		labels := make([]string, 0, len(listed))
@@ -1432,12 +1665,36 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			}
 		}
 	}
+	for label, entries := range allowedFree {
+		if !checked[label] {
+			for _, a := range entries {
+				result.Stale = append(result.Stale, gnarkspectStale{"circuit", a.id})
+			}
+		}
+	}
 	for label, s := range skipped {
 		if !checked[label] {
 			result.Stale = append(result.Stale, gnarkspectStale{"circuit", s.id})
 		}
 	}
-
+{{if .Mutate}}{{if not .Partial}}
+	// A witness under a name no circuit has would go unused without a word,
+	// and the circuit it was meant for would be reported as it is without one.
+	var unknown []string
+	for label := range witnesses {
+		if !checked[label] {
+			unknown = append(unknown, label)
+		}
+	}
+	gnarkspectSort.Strings(unknown)
+	for _, label := range unknown {
+		result.Errors = append(result.Errors, gnarkspectFmt.Sprintf("` + witnessesFunc + `: %q is not the name of a circuit of the package; a key is the name a circuit is reported under, after \"== \"", label))
+	}
+{{end}}	for name := range moved {
+		result.Outputs = append(result.Outputs, name)
+	}
+	gnarkspectSort.Strings(result.Outputs)
+{{end}}
 	// Written last, and in one piece: the file being there tells the command
 	// that the test got this far.
 	data, err := gnarkspectJSON.Marshal(result)
@@ -1677,7 +1934,7 @@ func gnarkspectListed() (listed map[string]frontend.Circuit, err error) {
 	}()
 	return ` + circuitsFunc + `(), nil
 }
-
+{{end}}{{if or .Listed .Mutate}}
 // gnarkspectTypeOf returns the type of a circuit, without the pointer it is
 // handed over by.
 func gnarkspectTypeOf(c frontend.Circuit) gnarkspectReflect.Type {
@@ -1686,6 +1943,174 @@ func gnarkspectTypeOf(c frontend.Circuit) gnarkspectReflect.Type {
 		t = t.Elem()
 	}
 	return t
+}
+{{end}}{{if .Mutate}}
+// gnarkspectWitnessed calls the function the package gives its witnesses
+// with. It is the package's own code, and can panic like any other.
+func gnarkspectWitnessed() (witnesses map[string][]frontend.Circuit, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = gnarkspectFmt.Errorf("` + witnessesFunc + `: panic: %v", r)
+		}
+	}()
+	return ` + witnessesFunc + `(), nil
+}
+
+// gnarkspectSystem is a compiled system as the library reads it and as the
+// library solves it. What frontend.Compile returns is both.
+type gnarkspectSystem interface {
+	gnarkspectLib.System
+	gnarkspectLib.Solvable
+}
+
+// gnarkspectMutate solves a circuit with each of the witnesses the package
+// gives for it, and with every replacement the library has for what the hints
+// return. keys are the findings the allow file accepts, and found is told
+// which of them a witness had. moved is told which of the names given with
+// -output the circuit has. failed says that a witness could not be used.
+func gnarkspectMutate(c frontend.Circuit, ccs gnarkspectSystem, assignments []frontend.Circuit, keys []string, found, moved map[string]bool) (results []*gnarkspectMutation, failed bool) {
+	// A name given with -output goes for the circuits that have a public
+	// input of that name. The command says so if none has.
+	public := map[string]bool{}
+	for _, name := range gnarkspectLib.PublicInputs(ccs) {
+		public[name] = true
+	}
+	var outputs []string
+	for _, name := range []string{ {{range .Outputs}}{{printf "%q" .}}, {{end}} } {
+		if public[name] {
+			outputs = append(outputs, name)
+			moved[name] = true
+		}
+	}
+	if len(assignments) == 0 {
+		return []*gnarkspectMutation{ {Error: "` + witnessesFunc + ` has the name of the circuit and no witness under it"} }, true
+	}
+	for i, assignment := range assignments {
+		m := &gnarkspectMutation{Witness: i + 1, Of: len(assignments)}
+		results = append(results, m)
+		report, err := gnarkspectSolved(c, ccs, assignment, outputs)
+		if err != nil {
+			m.Error, failed = err.Error(), true
+			continue
+		}
+		unmatched := map[string]bool{}
+		for _, key := range report.Allow(keys...) {
+			unmatched[key] = true
+		}
+		for _, key := range keys {
+			if !unmatched[key] {
+				found[key] = true
+			}
+		}
+		gnarkspectMutationOf(m, report)
+	}
+	return results, failed
+}
+
+// gnarkspectSolved makes a witness of the values the package gives for a
+// circuit, and has the library solve the system with it and with every
+// replacement. The values are the package's own, and gnark panics on some of
+// those it cannot use.
+func gnarkspectSolved(c frontend.Circuit, ccs gnarkspectSystem, assignment frontend.Circuit, outputs []string) (report *gnarkspectLib.MutationReport, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			report, err = nil, gnarkspectFmt.Errorf("panic: %v", r)
+		}
+	}()
+	if assignment == nil {
+		return nil, gnarkspectErrors.New("the witness is nil")
+	}
+	// Values that fit a circuit of another type by their number alone would
+	// be solved as if they were this circuit's.
+	if got, want := gnarkspectTypeOf(assignment), gnarkspectTypeOf(c); got != want {
+		return nil, gnarkspectFmt.Errorf("the witness is a %s, and the circuit is a %s", got, want)
+	}
+	w, err := frontend.NewWitness(assignment, gnarkspectECC.{{.Curve}}.ScalarField())
+	if err != nil {
+		return nil, gnarkspectFmt.Errorf("the values do not make a witness: %s", gnarkspectStrings.TrimSpace(err.Error()))
+	}
+	report, err = gnarkspectLib.MutateHints(ccs, w, gnarkspectLib.MutateOptions{GnarkHints: {{.GnarkHints}}, MaxRuns: {{.MaxRuns}}, Outputs: outputs})
+	var missing *gnarkspectLib.MissingHintError
+	switch {
+	case gnarkspectErrors.As(err, &missing):
+		// The library says how its caller gives it the function. Here the
+		// caller is this test, and the package gives it another way.
+		names := make([]string, len(missing.Hints))
+		for i, name := range missing.Hints {
+			names[i] = gnarkspectStrconv.Quote(name)
+		}
+		return nil, gnarkspectFmt.Errorf("the solver has no function for hint %s. Register it for the tests of the package, in a _test.go file: func init() { solver.RegisterHint(...) }", gnarkspectStrings.Join(names, ", "))
+	case err != nil:
+		return nil, gnarkspectErrors.New(gnarkspectStrings.TrimSpace(gnarkspectStrings.TrimPrefix(err.Error(), "gnarkspect: ")))
+	}
+	return report, nil
+}
+
+// gnarkspectMutationOf turns what the library found with one witness into
+// what the command is handed: the lines the library prints for it, its
+// numbers, and its findings, the accepted ones among them.
+func gnarkspectMutationOf(m *gnarkspectMutation, report *gnarkspectLib.MutationReport) {
+	// The summary is the first line of what the library prints. It starts
+	// with the gnark release, which the line above it in the report of the
+	// circuit has already; in its place goes which witness this is.
+	summary := report.String()
+	if i := gnarkspectStrings.IndexByte(summary, '\n'); i >= 0 {
+		summary = summary[:i]
+	}
+	version := report.Gnark
+	if version == "" {
+		version = "(unknown version)"
+	}
+	m.Summary = gnarkspectFmt.Sprintf("gnarkspect: witness %d of %d: %s", m.Witness, m.Of, gnarkspectStrings.TrimPrefix(summary, "gnarkspect: gnark "+version+", "))
+	m.Calls, m.GnarkCalls, m.Unseen = report.NbCalls, report.NbGnarkCalls, report.NbUnseen
+	m.GnarkHints, m.Outputs = report.GnarkHints, report.Outputs
+	m.Mutations, m.Tried = report.NbMutations, report.NbTried
+	m.Accepted, m.Rejected, m.Undecided = report.NbAccepted, report.NbRejected, report.NbUndecided
+
+	decimal := func(values []*gnarkspectBig.Int) []string {
+		out := make([]string, len(values))
+		for i, v := range values {
+			out[i] = v.String()
+		}
+		return out
+	}
+	// line is the line the finding is on, and -1 for an accepted finding,
+	// which is on none.
+	add := func(f gnarkspectLib.FreeHintOutput, line int) {
+		found := gnarkspectFree{
+			Check:   f.Check,
+			Hint:    f.Hint,
+			Key:     f.Key(),
+			Outputs: f.Outputs,
+			Inputs:  decimal(f.Inputs),
+			From:    decimal(f.From),
+			To:      decimal(f.To),
+			Calls:   f.Calls,
+			Public:  f.Public,
+			Line:    line,
+			Allowed: line < 0,
+			InGnark: f.InGnark(),
+		}
+		if f.Public != "" {
+			found.PublicFrom, found.PublicTo = f.PublicFrom.String(), f.PublicTo.String()
+		}
+		m.Findings = append(m.Findings, found)
+	}
+	// The hints of gnark's own are replaced on request alone, so a finding
+	// about one of them is one that was asked for, and is listed.
+{{if .Each}}	for _, f := range report.Findings {
+		add(f, len(m.Lines))
+		m.Lines = append(m.Lines, f.String())
+	}
+{{else}}	for _, line := range report.Lines() {
+		for _, f := range line.Findings {
+			add(f, len(m.Lines))
+		}
+		m.Lines = append(m.Lines, line.Text)
+	}
+{{end}}	for _, f := range report.Allowed {
+		add(f, -1)
+	}
 }
 {{end}}
 // gnarkspectCircuitOf makes a circuit of what the expression for one gives.

@@ -155,8 +155,9 @@ not found.
 The library has a prototype that goes after that one case at a time,
 `MutateHints`: it solves the system with a witness, replaces what one hint
 call returned, and reports a replacement that every constraint accepts. The
-command does not run it yet. [docs/hint-mutation.md](docs/hint-mutation.md)
-has what it was measured to find and not to find.
+command runs it with `-mutate`, on the circuits a module gives a witness for.
+[docs/hint-mutation.md](docs/hint-mutation.md) has how to run it, and what it
+was measured to find and not to find.
 
 What each check leaves out is in [docs/checks.md](docs/checks.md), and what
 the command does not do yet in
@@ -172,7 +173,8 @@ the command does not do yet in
 - [docs/checks.md](docs/checks.md) — what a finding means, what counts as
   constrained, and when a hint output counts as read.
 - [docs/hint-mutation.md](docs/hint-mutation.md) — `MutateHints`, a prototype
-  the library has and the command does not: what it finds, and what it misses.
+  the command runs with `-mutate`: how to run it, what it finds, and what it
+  misses.
 - [docs/motivation.md](docs/motivation.md) — why this project exists.
 - [docs/gnark-constraint-api.md](docs/gnark-constraint-api.md) — notes on the
   gnark API the implementation is built on.

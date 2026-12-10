@@ -25,6 +25,10 @@ type packageResult struct {
 
 	// Stale names the allow entries that matched nothing.
 	Stale []staleEntry
+
+	// Outputs are the names given with -output that a circuit of the package
+	// has, among those -mutate solved.
+	Outputs []string
 }
 
 // circuitResult is one circuit of a package: left out, or not checked for the
@@ -35,6 +39,60 @@ type circuitResult struct {
 	Reason  string // of a circuit left out, as the allow file gives it
 	Errors  []string
 	Report  *reportResult
+
+	// Mutations holds what -mutate found, one for each witness the package
+	// gives for the circuit. It is empty for a circuit that has none.
+	Mutations []*mutationResult
+}
+
+// mutationResult is the library's MutationReport of one circuit and one
+// witness, or the reason there is none.
+type mutationResult struct {
+	// Witness is the position of the witness among those of the circuit,
+	// counting from 1, and Of how many there are. Both are 0 when the package
+	// gave the name of the circuit and no witness.
+	Witness, Of int
+
+	// Error says why the witness could not be used: it does not solve the
+	// system, say. The rest is then empty.
+	Error string
+
+	// Summary is the line that starts what the library prints for the
+	// witness, and Lines are the lines under it, as in a reportResult.
+	Summary string
+	Lines   []string
+
+	Calls, GnarkCalls, Unseen                       int
+	GnarkHints                                      bool
+	Outputs                                         []string
+	Mutations, Tried, Accepted, Rejected, Undecided int
+
+	// Findings holds what was found, the accepted findings included, in the
+	// order of the lines.
+	Findings []*freeResult
+}
+
+// freeResult is one finding of -mutate: outputs of a hint that took other
+// values, alone or with a public input. The values are decimal numbers,
+// reduced modulo the field.
+type freeResult struct {
+	Check, Hint, Key             string
+	Outputs                      []int
+	Inputs, From, To             []string
+	Calls                        int
+	Public, PublicFrom, PublicTo string
+	Line                         int // as in a findingResult
+	Allowed, InGnark             bool
+}
+
+// failed reports whether a witness of the circuit could not be used.
+func (c *circuitResult) failed() bool {
+	for _, m := range c.Mutations {
+		if m.Error != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // reportResult is the library's Report of one circuit, with everything the
@@ -143,8 +201,34 @@ func (r *packageResult) tally() tally {
 		switch {
 		case c.Skipped:
 			n.skipped++
-		case len(c.Errors) > 0:
+		case len(c.Errors) > 0, c.failed():
+			// A circuit with a witness that could not be used is checked in
+			// part, and counts with the ones that were not.
 			n.errors++
+		}
+		var solved, freeHint, freePublic bool
+		for _, m := range c.Mutations {
+			solved = solved || m.Error == ""
+			for _, f := range m.Findings {
+				switch {
+				case f.Allowed:
+				case f.Check == checkFreePublic:
+					// The input is a result of the circuit, whichever hint
+					// it moved with.
+					freePublic = true
+				case !f.InGnark:
+					freeHint = true
+				}
+			}
+		}
+		if solved {
+			n.mutated++
+		}
+		if freeHint {
+			n.freeHints++
+		}
+		if freePublic {
+			n.freePublic++
 		}
 		if c.Report == nil {
 			continue
@@ -189,6 +273,22 @@ func (r *packageResult) writeText(w io.Writer) {
 		if c.Report != nil {
 			c.Report.writeText(w)
 		}
+		// What -mutate found comes under the report on the system, witness
+		// by witness. Each starts with a summary line, which starts like the
+		// one above it, so that the whole is still read as an allow file.
+		for _, m := range c.Mutations {
+			switch {
+			case m.Error != "" && m.Of == 0:
+				fmt.Fprintf(w, "error: %s\n", m.Error)
+			case m.Error != "":
+				fmt.Fprintf(w, "error: witness %d of %d: %s\n", m.Witness, m.Of, m.Error)
+			default:
+				fmt.Fprintln(w, m.Summary)
+				for _, line := range m.Lines {
+					fmt.Fprintln(w, line)
+				}
+			}
+		}
 	}
 }
 
@@ -223,7 +323,7 @@ func (r *reportResult) writeText(w io.Writer) {
 
 // The JSON a run prints with -json: one document, with the packages and
 // circuits in the order the text has them. docs/command.md describes the
-// fields.
+// fields, and docs/hint-mutation.md those of a run with -mutate.
 // A field that says nothing about a circuit is left out for it: a circuit
 // that could not be checked has no numbers, and a checked one no errors.
 type (
@@ -234,6 +334,9 @@ type (
 		Summary    jsonSummary   `json:"summary"`
 		Packages   []jsonPackage `json:"packages"`
 		Stale      []jsonStale   `json:"stale_allow_entries,omitempty"`
+		// Unmoved are the names given with -output that no circuit with a
+		// witness has.
+		Unmoved []string `json:"outputs_not_found,omitempty"`
 	}
 
 	// jsonSummary counts circuits, as the last line of the text does.
@@ -244,6 +347,14 @@ type (
 		Hints    int `json:"with_unused_hint_outputs"`
 		Errors   int `json:"not_checked"`
 		Skipped  int `json:"skipped"`
+		// Mutation is there in a run with -mutate.
+		Mutation *jsonMutationSummary `json:"mutation,omitempty"`
+	}
+
+	jsonMutationSummary struct {
+		Circuits   int `json:"circuits"`
+		FreeHints  int `json:"with_free_hint_outputs"`
+		FreePublic int `json:"with_free_public_outputs"`
 	}
 
 	jsonPackage struct {
@@ -258,6 +369,48 @@ type (
 		Reason  string   `json:"reason,omitempty"`
 		Errors  []string `json:"errors,omitempty"`
 		*jsonChecked
+		// Mutations is there for a circuit -mutate had a witness for.
+		Mutations []jsonMutation `json:"mutations,omitempty"`
+	}
+
+	// jsonMutation is what -mutate did with one witness of a circuit: the
+	// reason it could not be used, or what was tried and found.
+	jsonMutation struct {
+		Witness int    `json:"witness"` // among those of the circuit, from 1
+		Error   string `json:"error,omitempty"`
+		*jsonMutated
+	}
+
+	jsonMutated struct {
+		HintCalls      int        `json:"hint_calls"`
+		GnarkHintCalls int        `json:"gnark_hint_calls"`
+		GnarkHints     bool       `json:"gnark_hints_mutated"`
+		Unseen         int        `json:"hint_calls_not_seen"`
+		Outputs        []string   `json:"outputs"`
+		Mutations      int        `json:"mutations"`
+		Tried          int        `json:"tried"`
+		Accepted       int        `json:"accepted"`
+		Rejected       int        `json:"rejected"`
+		Undecided      int        `json:"undecided"`
+		Findings       []jsonFree `json:"findings"`
+	}
+
+	// jsonFree is a finding of -mutate. The values are strings because they
+	// are field elements, which no JSON number holds.
+	jsonFree struct {
+		Check      string   `json:"check"`
+		Hint       string   `json:"hint"`
+		Outputs    []int    `json:"outputs"`
+		Inputs     []string `json:"inputs"`
+		Calls      int      `json:"calls"`
+		From       []string `json:"from"`
+		To         []string `json:"to"`
+		Public     string   `json:"public_input,omitempty"`
+		PublicFrom string   `json:"public_from,omitempty"`
+		PublicTo   string   `json:"public_to,omitempty"`
+		Key        string   `json:"key"`
+		Allowed    bool     `json:"allowed"`
+		InGnark    bool     `json:"in_gnark,omitempty"`
 	}
 
 	// jsonChecked is what there is to say about a circuit that was checked.
@@ -330,13 +483,61 @@ func (r *packageResult) json(importPath string) jsonPackage {
 				jc.Findings = append(jc.Findings, jf)
 			}
 		}
+		for _, m := range c.Mutations {
+			jm := jsonMutation{Witness: m.Witness, Error: m.Error}
+			if m.Error == "" {
+				jm.jsonMutated = &jsonMutated{
+					HintCalls:      m.Calls,
+					GnarkHintCalls: m.GnarkCalls,
+					GnarkHints:     m.GnarkHints,
+					Unseen:         m.Unseen,
+					Outputs:        orNone(m.Outputs),
+					Mutations:      m.Mutations,
+					Tried:          m.Tried,
+					Accepted:       m.Accepted,
+					Rejected:       m.Rejected,
+					Undecided:      m.Undecided,
+					Findings:       []jsonFree{},
+				}
+				for _, f := range m.Findings {
+					jm.Findings = append(jm.Findings, jsonFree{
+						Check:      f.Check,
+						Hint:       f.Hint,
+						Outputs:    f.Outputs,
+						Inputs:     orNone(f.Inputs),
+						Calls:      f.Calls,
+						From:       f.From,
+						To:         f.To,
+						Public:     f.Public,
+						PublicFrom: f.PublicFrom,
+						PublicTo:   f.PublicTo,
+						Key:        f.Key,
+						Allowed:    f.Allowed,
+						InGnark:    f.InGnark,
+					})
+				}
+			}
+			jc.Mutations = append(jc.Mutations, jm)
+		}
 		p.Circuits = append(p.Circuits, jc)
 	}
 	return p
 }
 
+// orNone is a list that is written as [] when it is empty, not as null.
+func orNone(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}
+
 func (n tally) json() jsonSummary {
-	return jsonSummary{Packages: n.packages, Circuits: n.circuits, Inputs: n.inputs, Hints: n.hints, Errors: n.errors, Skipped: n.skipped}
+	s := jsonSummary{Packages: n.packages, Circuits: n.circuits, Inputs: n.inputs, Hints: n.hints, Errors: n.errors, Skipped: n.skipped}
+	if n.mutate {
+		s.Mutation = &jsonMutationSummary{Circuits: n.mutated, FreeHints: n.freeHints, FreePublic: n.freePublic}
+	}
+	return s
 }
 
 // write prints the document. The names of circuits and hints are Go, and are

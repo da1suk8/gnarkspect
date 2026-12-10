@@ -19,9 +19,12 @@
 # the ones of example/: once as it is first tried, once with -each, once with
 # its own report as the list of findings to accept, and once with -json. One of
 # the circuits has a slice to size, so the run gets through only if the command
-# takes that circuit from the GnarkspectCircuits function of example/. A last
-# run names that circuit by its type, and has to end with the slice reported as
-# empty.
+# takes that circuit from the GnarkspectCircuits function of example/. A run
+# that names that circuit by its type has to end with the slice reported as
+# empty. Then come the runs with -mutate, which solve the circuits example/
+# gives a witness for in its GnarkspectWitnesses function: this gnark has to
+# make the witness, call the hint example/ registers, and accept and reject the
+# same replacements as every other release.
 #
 # Then the same gnark is asked what PLONK does with a public input that no
 # constraint mentions. The test for that is internal/evidence/testdata/plonk.
@@ -93,11 +96,23 @@ cli="$tmp/gnarkspect"
 # Then comes a run with -json. What it prints has to be the document alone,
 # with the same finding at the same place and the exit status in it.
 #
-# Last, SliceOfInputs is named by its type, to be compiled from its zero
+# Then SliceOfInputs is named by its type, to be compiled from its zero
 # value. The command tells a slice nobody sized by its being nil, so this
 # gnark has to have left the slice nil when it compiled the circuit.
+#
+# Last come the runs with -mutate. OneHintOutputUnused and RemainderNotBounded
+# have a witness. The first drops the remainder its hint returns, which can
+# then be anything. In the second nothing moves while the witness is kept,
+# and a run with -output Quotient has to find the quotient the circuit accepts
+# in place of the right one. How many hints of its own a release calls for
+# api.ToBinary is its business, so the lines are checked from the count of the
+# mutations on. The report of that run, handed back with -allow, has to be
+# accepted whole, and -json has to have the finding under its key.
 check_cli() {
 	local want=$1 before after out each status nonce allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
+	local counted='gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked'
+	local dropped='free-hint-output: output 1 of hint ".*\.divMod" can be 1 in place of 0 with every constraint still satisfied (inputs 15, 5)'
+	local quotient='free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint ".*\.divMod" 2, 7 in place of 3, 2 (inputs 17, 5)'
 	nonce=$(awk '/^type OneInputUnused /{found=1} found && /Nonce /{print NR; exit}' circuit.go)
 	before=$(cat go.mod go.sum | cksum)
 	out=$("$cli" 2>&1) && status=0 || status=$?
@@ -112,7 +127,7 @@ check_cli() {
 		! grep -q ', 1 public and 3 secret inputs: 0 unconstrained; no hints$' <<<"$out" ||
 		grep -q '^error: ' <<<"$out" ||
 		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out" ||
-		! grep -q '^gnarkspect: 4 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked$' <<<"$out"; then
+		! grep -q "^$counted\$" <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
 		return 1
@@ -135,7 +150,7 @@ check_cli() {
 		[ "$before" != "$after" ] ||
 		! grep -q ': 0 unconstrained, 1 allowed; ' <<<"$out" ||
 		! grep -q ' hint outputs: 0 unused, 1 allowed$' <<<"$out" ||
-		! grep -q '^gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked$' <<<"$out" ||
+		! grep -q '^gnarkspect: 5 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked$' <<<"$out" ||
 		grep -q -e 'unconstrained-input: ' -e 'unused-hint-output: ' <<<"$out"; then
 		echo "cmd/gnarkspect -allow: exit status $status (want 0), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
@@ -151,7 +166,8 @@ check_cli() {
 		[ "$(tail -n 1 <<<"$out")" != "}" ] ||
 		! grep -q '^	"exit_status": 1,$' <<<"$out" ||
 		! grep -q "\"package\": \"$(go list .)\"," <<<"$out" ||
-		[ "$(grep -c "\"gnark\": \"$want\"," <<<"$out")" -ne 4 ] ||
+		[ "$(grep -c "\"gnark\": \"$want\"," <<<"$out")" -ne 5 ] ||
+		grep -q '"mutation' <<<"$out" ||
 		! grep -q '"key": "unconstrained-input:Nonce",$' <<<"$out" ||
 		! grep -q '"file": "circuit.go",$' <<<"$out" ||
 		! grep -q "\"line\": $nonce,\$" <<<"$out" ||
@@ -172,6 +188,83 @@ check_cli() {
 		grep -q '^gnarkspect: ' <<<"$out"; then
 		echo "cmd/gnarkspect -circuit SliceOfInputs: exit status $status (want 2), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
+		return 1
+	fi
+
+	# The unconstrained input is still there, hence the 1.
+	out=$("$cli" -mutate 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 1 ] ||
+		[ "$before" != "$after" ] ||
+		[ -e gnarkspect_generated_test.go ] ||
+		grep -q '^error: ' <<<"$out" ||
+		[ "$(grep -c '^gnarkspect: witness 1 of 1: ' <<<"$out")" -ne 2 ] ||
+		! grep -q '^gnarkspect: witness 1 of 1: 1 hint call; 15 of 15 mutations tried: 2 accepted$' <<<"$out" ||
+		! grep -q "^$dropped\$" <<<"$out" ||
+		! grep -q '^gnarkspect: witness 1 of 1: .* left as they are; 17 of 17 mutations tried: 0 accepted$' <<<"$out" ||
+		grep -q 'free-public-output' <<<"$out" ||
+		! grep -q "^$counted; 2 mutated: 1 with free hint outputs, 0 with free public outputs\$" <<<"$out"; then
+		echo "cmd/gnarkspect -mutate: exit status $status (want 1), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+
+	out=$("$cli" -mutate -output Quotient 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 1 ] ||
+		[ "$before" != "$after" ] ||
+		grep -q '^error: ' <<<"$out" ||
+		! grep -q "^$dropped\$" <<<"$out" ||
+		! grep -q '^gnarkspect: witness 1 of 1: .* left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted$' <<<"$out" ||
+		! grep -q "^$quotient\$" <<<"$out" ||
+		! grep -q "^$counted; 2 mutated: 1 with free hint outputs, 1 with free public outputs\$" <<<"$out"; then
+		echo "cmd/gnarkspect -mutate -output Quotient: exit status $status (want 1), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+
+	printf '%s\n' "$out" >"$allow"
+	out=$("$cli" -mutate -output Quotient -allow "$allow" 2>&1) && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 0 ] ||
+		[ "$before" != "$after" ] ||
+		! grep -q ': 0 unconstrained, 1 allowed; ' <<<"$out" ||
+		! grep -q ' mutations tried: 2 accepted; 1 finding allowed$' <<<"$out" ||
+		! grep -q ' mutations tried: 1 accepted; 1 finding allowed$' <<<"$out" ||
+		! grep -q '; 2 mutated: 0 with free hint outputs, 0 with free public outputs$' <<<"$out" ||
+		grep -q -e 'unconstrained-input: ' -e 'unused-hint-output: ' -e 'free-hint-output: ' -e 'free-public-output: ' <<<"$out"; then
+		echo "cmd/gnarkspect -mutate -output Quotient -allow: exit status $status (want 0), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+
+	# A name no circuit with a witness has is a mistake in the command line.
+	out=$("$cli" -mutate -output Quotent 2>&1) && status=0 || status=$?
+	if [ "$status" -ne 2 ] ||
+		! grep -q '^gnarkspect: -output Quotent: no circuit that has a witness has a public input of that name$' <<<"$out"; then
+		echo "cmd/gnarkspect -mutate -output Quotent: exit status $status (want 2), or its output is not as expected:" >&2
+		echo "$out" >&2
+		return 1
+	fi
+
+	out=$("$cli" -json -mutate -output Quotient 2>"$errors") && status=0 || status=$?
+	after=$(cat go.mod go.sum | cksum)
+	if [ "$status" -ne 1 ] ||
+		[ "$before" != "$after" ] ||
+		[ -s "$errors" ] ||
+		[ "$(head -c 1 <<<"$out")" != "{" ] ||
+		[ "$(tail -n 1 <<<"$out")" != "}" ] ||
+		! grep -q '^	"exit_status": 1,$' <<<"$out" ||
+		! grep -q '"with_free_hint_outputs": 1,$' <<<"$out" ||
+		! grep -q '"with_free_public_outputs": 1$' <<<"$out" ||
+		[ "$(grep -c '"witness": 1,$' <<<"$out")" -ne 2 ] ||
+		! grep -q '"key": "free-hint-output:.*\.divMod#1",$' <<<"$out" ||
+		! grep -q '"key": "free-public-output:Quotient@.*\.divMod#0,1",$' <<<"$out" ||
+		! grep -q '"public_to": "2",$' <<<"$out" ||
+		grep -q -e '"errors": ' -e '"error": ' <<<"$out"; then
+		echo "cmd/gnarkspect -json -mutate -output Quotient: exit status $status (want 1), or its output or the module is not as expected:" >&2
+		echo "$out" >&2
+		cat "$errors" >&2
 		return 1
 	fi
 	printf 'ok  \tcmd/gnarkspect on a module pinning gnark %s\n' "$want"

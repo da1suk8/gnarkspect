@@ -78,9 +78,12 @@ of `go.mod`.
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 | `-allow` | A file of findings to accept as they are, and of circuits to leave out. See [Accepting a finding](#accepting-a-finding) and [Leaving a circuit out](#leaving-a-circuit-out). |
-| `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](checks.md#unused-hint-outputs). |
+| `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](checks.md#unused-hint-outputs). With `-mutate`, replace what gnark's own hints return too. |
 | `-each` | Print every finding on a line of its own. By default findings that belong together share a line; see [What it prints](report.md). |
 | `-json` | Print one JSON document in place of the report. See [JSON output](#json-output). |
+| `-mutate` | Solve each circuit the module gives a witness for, in a function named `GnarkspectWitnesses`, and replace what its hints return: a replacement every constraint accepts is reported. A prototype; see [From the command](hint-mutation.md#from-the-command). |
+| `-output` | With `-mutate`: the name of a public input that is a result of its circuit, to be moved together with the hints. A finding about one makes the exit status 1. May be repeated. |
+| `-mutate-runs` | With `-mutate`: how many replacements to try for one witness at most. Default: 1000. |
 
 ## Circuits that have to be set up
 
@@ -194,6 +197,9 @@ circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) a
 
 - Entries about a package the run does not check are not looked at, so one
   file serves a run on `./...` and a run on one package.
+- What `-mutate` finds is accepted the same way, by a line copied from the
+  report. What is read of such a line, and what an entry then stands for, is
+  in [hint-mutation.md](hint-mutation.md#accepting-a-finding).
 
 ## Leaving a circuit out
 
@@ -333,6 +339,8 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 - Entries of the allow file that match nothing are listed in
   `stale_allow_entries`, each with its `file`, `line` and `message`. They are
   printed on standard error as well, as without `-json`.
+- With `-mutate`, a circuit that has a witness has `mutations` as well, and
+  `summary` has `mutation`; see [hint-mutation.md](hint-mutation.md#json).
 - A run that fails before it has anything to report prints no document. The
   reason is on standard error, and the exit status is 2.
 

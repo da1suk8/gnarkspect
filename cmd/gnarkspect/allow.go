@@ -47,27 +47,48 @@ import (
 // The circuit is then not compiled. The report says so with the same line,
 // which is why a report of such a run is still its own allow file. What comes
 // after the word is a reason, and is not read.
+//
+// The findings of a run with -mutate are entries too:
+//
+//	free-hint-output: outputs 0, 1 of hint "example.org/zkapp/circuit.divMod" can be 2, 7 in place of 3, 2 with every constraint still satisfied (inputs 17, 5)
+//	free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "example.org/zkapp/circuit.divMod" 2, 7 in place of 3, 2 (inputs 17, 5)
+//
+// What identifies one is its check, the name of the hint and the output
+// numbers, which stand for one finding together and not for one each, and for
+// the second kind the name of the public input. The values are not read: they
+// are the witness's, and a witness made with random values has others on
+// every run. So an entry accepts those outputs in every call of the hint and
+// under every witness of the circuit. In a run without -mutate these entries
+// are not looked at.
 
-// The identifiers of the two checks, as the library prints them. The command
-// does not import the library, which would link a gnark into it.
+// The identifiers of the checks, as the library prints them. The command does
+// not import the library, which would link a gnark into it. The last two are
+// the checks of -mutate.
 const (
-	checkInput = "unconstrained-input"
-	checkHint  = "unused-hint-output"
+	checkInput      = "unconstrained-input"
+	checkHint       = "unused-hint-output"
+	checkFreeHint   = "free-hint-output"
+	checkFreePublic = "free-public-output"
 )
 
 // skipWord is the line that leaves a circuit out, alone or followed by ": "
 // and a reason.
 const skipWord = "skipped"
 
-// allowEntry is one accepted finding, which is an input or one output of a
-// hint, or one circuit to leave out.
+// allowEntry is one accepted finding, which is an input, one output of a
+// hint or a finding of -mutate, or one circuit to leave out.
 type allowEntry struct {
 	line    int
 	pkg     string // import path
 	circuit string // the label the report prints after "== "
 	check   string
-	name    string
-	output  int // of a hint
+	name    string // of the input, or of the hint
+	output  int    // of a hint, for an output nothing reads
+
+	// outputs are the outputs of the hint a finding of -mutate is about, and
+	// public is the public input that moved with them, if one did.
+	outputs []int
+	public  string
 
 	// skip says the entry is a "skipped" line, and reason is what the line
 	// gives after the word. Such an entry has no check and no name.
@@ -79,11 +100,34 @@ type allowEntry struct {
 	stale string
 }
 
+// mutation reports whether the entry is about a finding of -mutate.
+func (e *allowEntry) mutation() bool {
+	return e.check == checkFreeHint || e.check == checkFreePublic
+}
+
 func (e *allowEntry) finding() string {
-	if e.check == checkHint {
+	switch e.check {
+	case checkHint:
 		return fmt.Sprintf("%s: output %d of hint %q", e.check, e.output, e.name)
+	case checkFreeHint:
+		return fmt.Sprintf("%s: %s of hint %q", e.check, outputList(e.outputs), e.name)
+	case checkFreePublic:
+		return fmt.Sprintf("%s: %q with %s of hint %q", e.check, e.public, outputList(e.outputs), e.name)
 	}
 	return fmt.Sprintf("%s: %q", e.check, e.name)
+}
+
+// outputList prints output numbers the way a report does: "output 1", or
+// "outputs 0, 1".
+func outputList(outputs []int) string {
+	list := make([]string, len(outputs))
+	for i, o := range outputs {
+		list[i] = strconv.Itoa(o)
+	}
+	if len(list) == 1 {
+		return "output " + list[0]
+	}
+	return "outputs " + strings.Join(list, ", ")
 }
 
 // parseAllow reads an allow file. file is its name, for the messages.
@@ -127,14 +171,35 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 			if err != nil {
 				return nil, fail("%v", err)
 			}
-			outputs := []int{0}
-			if check == checkHint {
-				if outputs, err = hintOutputs(rest); err != nil {
+			entry := allowEntry{line: i + 1, pkg: pkg, circuit: circuit, check: check, name: name}
+			switch check {
+			case checkHint:
+				// Each output nothing reads is a finding of its own.
+				outputs, err := hintOutputs(rest)
+				if err != nil {
 					return nil, fail("%v", err)
 				}
-			}
-			for _, o := range outputs {
-				entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, circuit: circuit, check: check, name: name, output: o})
+				for _, o := range outputs {
+					e := entry
+					e.output = o
+					entries = append(entries, &e)
+				}
+			case checkFreeHint:
+				// The outputs that took other values together are one finding.
+				if entry.outputs, err = hintOutputs(rest); err != nil {
+					return nil, fail("%v", err)
+				}
+				entries = append(entries, &entry)
+			case checkFreePublic:
+				// The first name is that of the public input. The outputs and
+				// the hint they are of come after it.
+				entry.public = name
+				if entry.name, entry.outputs, err = movedWith(rest); err != nil {
+					return nil, fail("%v", err)
+				}
+				entries = append(entries, &entry)
+			default:
+				entries = append(entries, &entry)
 			}
 		}
 	}
@@ -145,7 +210,7 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 // it. The line starts with the check, or with the place of the finding and
 // then the check: "file:line: ", as a report prints it, or "file:line:column: ".
 func findingLine(line string) (check, rest string, ok bool) {
-	checks := []string{checkInput, checkHint}
+	checks := []string{checkInput, checkHint, checkFreeHint, checkFreePublic}
 	for _, c := range checks {
 		if strings.HasPrefix(line, c+": ") {
 			return c, line[len(c)+2:], true
@@ -201,16 +266,45 @@ func hintOutputs(s string) ([]int, error) {
 	return outputs, nil
 }
 
+// movedWith reads, from a line about a public input that moved, the hint
+// whose outputs moved with it and which outputs they were. The line names the
+// input first and then says "with output 0 of hint" and the name of the hint.
+func movedWith(s string) (hint string, outputs []int, err error) {
+	want := fmt.Errorf(`want "with output N of hint" and the name of the hint after the name of the input, in %q`, s)
+	// Past the name of the input, which can have any text in it.
+	at := strings.IndexByte(s, '"')
+	if at < 0 {
+		return "", nil, want
+	}
+	quoted, err := strconv.QuotedPrefix(s[at:])
+	if err != nil {
+		return "", nil, want
+	}
+	_, with, found := strings.Cut(s[at+len(quoted):], " with ")
+	if !found {
+		return "", nil, want
+	}
+	if outputs, err = hintOutputs(with); err != nil {
+		return "", nil, want
+	}
+	_, after, _ := strings.Cut(with, " of hint ")
+	if hint, err = quotedName(after); err != nil {
+		return "", nil, want
+	}
+	return hint, outputs, nil
+}
+
 // assignAllowed hands each entry to the package it is about, under the name of
 // its circuit. An entry about a package this run does not check is left alone:
-// the run may be of a part of the module.
+// the run may be of a part of the module. So is an entry about a finding of
+// -mutate in a run without it, which looks for no such finding.
 //
 // Whether the circuit is there, and has the finding, is for the generated test
 // to say, since a package can name its circuits itself and the names are not
 // known before it runs. That is also why a circuit to leave out is handed to
 // the test and not taken off the list here. A package in which nothing is
 // checked has no test, so its entries are stale here and now.
-func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target) {
+func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target, mutate bool) {
 	inRun := map[string]bool{}
 	for _, p := range listed {
 		inRun[p.ImportPath] = true
@@ -220,7 +314,7 @@ func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*ta
 		byPkg[t.pkg.ImportPath] = t
 	}
 	for id, e := range entries {
-		if !inRun[e.pkg] {
+		if !inRun[e.pkg] || (e.mutation() && !mutate) {
 			continue
 		}
 		t := byPkg[e.pkg]
@@ -236,8 +330,17 @@ func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*ta
 			continue
 		}
 		if t.allowed == nil {
-			t.allowed = map[string][]allowedFinding{}
+			t.allowed = map[string]*allowedCircuit{}
 		}
-		t.allowed[e.circuit] = append(t.allowed[e.circuit], allowedFinding{ID: id, Check: e.check, Name: e.name, Output: e.output})
+		c := t.allowed[e.circuit]
+		if c == nil {
+			c = &allowedCircuit{Label: e.circuit}
+			t.allowed[e.circuit] = c
+		}
+		if e.mutation() {
+			c.Free = append(c.Free, allowedFree{ID: id, Check: e.check, Hint: e.name, Outputs: e.outputs, Public: e.public})
+		} else {
+			c.Findings = append(c.Findings, allowedFinding{ID: id, Check: e.check, Name: e.name, Output: e.output})
+		}
 	}
 }

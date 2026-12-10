@@ -342,6 +342,76 @@ func GnarkspectCircuits() (map[string]frontend.Circuit, error) { return nil, nil
 	}
 }
 
+// The function that gives the witnesses is looked for the way
+// GnarkspectCircuits is, and a declaration the generated test could not call
+// is said to be one.
+func TestDeclaresWitnesses(t *testing.T) {
+	const (
+		declared = `package p
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit { return nil }
+`
+		external = `package p_test
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit { return nil }
+`
+		withParameter = `package p
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses(seed int64) map[string][]frontend.Circuit { return nil }
+`
+	)
+	for _, tc := range []struct {
+		name          string
+		tests, xtests map[string]string
+		declared      bool
+		err           string
+	}{
+		{name: "in a test file", tests: map[string]string{"p_test.go": declared}, declared: true},
+		{name: "nowhere", tests: map[string]string{"p_test.go": "package p\n\n// GnarkspectWitnesses is not here.\n"}},
+		{
+			name:   "in the external test package",
+			xtests: map[string]string{"x_test.go": external},
+			err:    "example.org/p: GnarkspectWitnesses is declared in package p_test; it has to be in package p itself",
+		},
+		{
+			name:  "with a parameter",
+			tests: map[string]string{"p_test.go": withParameter},
+			err:   "p_test.go:5:1: GnarkspectWitnesses has to be declared as func GnarkspectWitnesses() map[string][]frontend.Circuit",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &listedPackage{Dir: t.TempDir(), ImportPath: "example.org/p", Name: "p"}
+			for name, content := range tc.tests {
+				write(t, filepath.Join(p.Dir, name), content)
+				p.TestGoFiles = append(p.TestGoFiles, name)
+			}
+			for name, content := range tc.xtests {
+				write(t, filepath.Join(p.Dir, name), content)
+				p.XTestGoFiles = append(p.XTestGoFiles, name)
+			}
+			got, err := declares(p, witnessesFunc, witnessesDecl)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("declares: %v, want an error with %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.declared {
+				t.Errorf("declares says GnarkspectWitnesses is declared: %v, want %v", got, tc.declared)
+			}
+		})
+	}
+}
+
 func TestRenderTest(t *testing.T) {
 	data := testData{
 		Package: "zk",
@@ -410,11 +480,65 @@ func TestRenderTest(t *testing.T) {
 		}
 	}
 
-	// The package's own function is called only where there is one: the name
-	// would not compile anywhere else.
-	for _, unwanted := range []string{"GnarkspectCircuits()", `gnarkspectSort "sort"`} {
+	// The package's own functions are called only where there is one: the
+	// names would not compile anywhere else. Without -mutate nothing is
+	// solved either.
+	for _, unwanted := range []string{"GnarkspectCircuits()", `gnarkspectSort "sort"`, "GnarkspectWitnesses()", "MutateHints", "gnarkspectBig", "gnarkspectErrors"} {
 		if strings.Contains(string(src), unwanted) {
 			t.Errorf("generated test has %q", unwanted)
+		}
+	}
+
+	// With -mutate the test solves each circuit with the witnesses of the
+	// package. An accepted finding is handed over as the key the library
+	// gives it, so that the two cannot drift apart.
+	mutated := data
+	mutated.Mutate, mutated.Outputs, mutated.MaxRuns = true, []string{"Quotient", `odd"name`}, 25
+	mutated.Allowed = []allowedCircuit{
+		{Label: `New("a")`, Findings: data.Allowed[0].Findings, Free: []allowedFree{
+			{ID: 11, Check: checkFreeHint, Hint: "example.org/zk.pair", Outputs: []int{0, 1}},
+			{ID: 12, Check: checkFreePublic, Hint: "example.org/zk.pair", Outputs: []int{1}, Public: `odd"name`},
+		}},
+	}
+	if src, err = renderTest(mutated); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\tgnarkspectErrors \"errors\"\n",
+		"\tgnarkspectBig \"math/big\"\n",
+		"return GnarkspectWitnesses(), nil\n",
+		`for _, name := range []string{"Quotient", "odd\"name"} {`,
+		"gnarkspectLib.MutateOptions{GnarkHints: false, MaxRuns: 25, Outputs: outputs}",
+		"allowedFree := map[string][]gnarkspectAllowedFree{\n\t\t\"New(\\\"a\\\")\": {\n",
+		`{11, gnarkspectLib.FreeHintOutput{Check: "free-hint-output", Hint: "example.org/zk.pair", Outputs: []int{0, 1}, Public: ""}.Key()},`,
+		`{12, gnarkspectLib.FreeHintOutput{Check: "free-public-output", Hint: "example.org/zk.pair", Outputs: []int{1}, Public: "odd\"name"}.Key()},`,
+		// The lines are the library's here too.
+		"for _, line := range report.Lines() {\n\t\tfor _, f := range line.Findings {\n\t\t\tadd(f, len(m.Lines))\n",
+		// A witness under a name that is no circuit is an error of the
+		// package.
+		"for label := range witnesses {\n\t\tif !checked[label] {\n\t\t\tunknown = append(unknown, label)\n",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("with -mutate the generated test lacks %q", want)
+		}
+	}
+	// With -circuit the run is of some of the circuits, and a witness for
+	// another is not a mistake. With -each a finding has its own line.
+	mutated.Partial, mutated.Each, mutated.GnarkHints = true, true, true
+	if src, err = renderTest(mutated); err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{"unknown = append(unknown, label)", "add(f, len(m.Lines))\n\t\t}\n\t\tm.Lines = append(m.Lines, line.Text)"} {
+		if strings.Contains(string(src), unwanted) {
+			t.Errorf("with -mutate, -circuit and -each the generated test has %q", unwanted)
+		}
+	}
+	for _, want := range []string{
+		"for _, f := range report.Findings {\n\t\tadd(f, len(m.Lines))\n\t\tm.Lines = append(m.Lines, f.String())\n\t}\n",
+		"gnarkspectLib.MutateOptions{GnarkHints: true, MaxRuns: 25, Outputs: outputs}",
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("with -mutate, -circuit and -each the generated test lacks %q", want)
 		}
 	}
 
@@ -503,7 +627,13 @@ hints.go:40: unused-hint-output: output 1 of hint "example.org/zk/other.split" i
 circuit.go:9: unconstrained-input: 20 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
 unconstrained-input: 8 public inputs "Keys_1_Limbs_*" (first at wire 2) appear in no constraint
 unconstrained-input: "Rows_*_*"
-gnarkspect: 6 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped
+== Divide
+free-hint-output: outputs 0, 1 of hint "example.org/zk/other.divMod" can be 2, 7 in place of 3, 2 with every constraint still satisfied (inputs 17, 5)
+free-hint-output: output 0 of hint "example.org/zk/other.pair" can be 4 in place of 3 with every constraint still satisfied (inputs 3); likewise in 2 other calls
+free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "example.org/zk/other.divMod" 2, 7 in place of 3, 2 (inputs 17, 5)
+hints.go:40: free-public-output: "a \"name\" with output 9 of hint \"x\" in it" with output 2 of hint "example.org/zk/other.divMod"   the verifier recomputes it
+gnarkspect: witness 1 of 1: 1 hint call; 71 of 71 mutations tried: 3 accepted
+gnarkspect: 7 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused hint outputs, 1 could not be checked, 2 skipped; 1 mutated: 1 with free hint outputs, 1 with free public outputs
 `
 	got, err := parseAllow("allow.txt", []byte(strings.ReplaceAll(file, "\n", "\r\n")))
 	if err != nil {
@@ -529,12 +659,19 @@ gnarkspect: 6 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused
 		{line: 28, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Proof_Path_*"},
 		{line: 29, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Keys_1_Limbs_*"},
 		{line: 30, pkg: "example.org/zk/other", circuit: "Folded", check: checkInput, name: "Rows_*_*"},
+		// The findings of -mutate. The outputs that took other values
+		// together are one entry, and the values are not read. Where a
+		// public input moved, its name comes first and the hint's after it.
+		{line: 32, pkg: "example.org/zk/other", circuit: "Divide", check: checkFreeHint, name: "example.org/zk/other.divMod", outputs: []int{0, 1}},
+		{line: 33, pkg: "example.org/zk/other", circuit: "Divide", check: checkFreeHint, name: "example.org/zk/other.pair", outputs: []int{0}},
+		{line: 34, pkg: "example.org/zk/other", circuit: "Divide", check: checkFreePublic, name: "example.org/zk/other.divMod", outputs: []int{0, 1}, public: "Quotient"},
+		{line: 35, pkg: "example.org/zk/other", circuit: "Divide", check: checkFreePublic, name: "example.org/zk/other.divMod", outputs: []int{2}, public: `a "name" with output 9 of hint "x" in it`},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d entries, want %d", len(got), len(want))
 	}
 	for i := range want {
-		if *got[i] != want[i] {
+		if !reflect.DeepEqual(*got[i], want[i]) {
 			t.Errorf("entry %d = %+v, want %+v", i, *got[i], want[i])
 		}
 	}
@@ -560,6 +697,12 @@ gnarkspect: 6 circuits in 2 packages: 3 with unconstrained inputs, 2 with unused
 		{"# p\n== C\nsee: unconstrained-input: \"A\"\n", "allow.txt:3: not a line of a gnarkspect report"},
 		{"# p\ncircuit.go:12: unconstrained-input: \"A\"\n", "allow.txt:2: a finding has to come under"},
 		{"# p\n== C\ncircuit.go:12: unconstrained-input: secret input <unnamed> (wire 4) appears in no constraint\n", "allow.txt:3: no quoted name"},
+		// A finding of -mutate is known by its outputs and its hint, and one
+		// about a public input by all three.
+		{"# p\n== C\nfree-hint-output: \"p.h\"\n", `allow.txt:3: want "output N of hint"`},
+		{"# p\n== C\nfree-public-output: public input \"Q\" can be 2 in place of 3\n", `allow.txt:3: want "with output N of hint" and the name of the hint`},
+		{"# p\n== C\nfree-public-output: output 0 of hint \"p.h\"\n", `allow.txt:3: want "with output N of hint" and the name of the hint`},
+		{"# p\n== C\nfree-public-output: \"Q\" with output 0 of hint p.h\n", `allow.txt:3: want "with output N of hint" and the name of the hint`},
 	} {
 		if _, err := parseAllow("allow.txt", []byte(tc.file)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("parseAllow(%q) = %v, want an error with %q", tc.file, err, tc.want)
@@ -585,25 +728,7 @@ func TestRun(t *testing.T) {
 	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
 		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
 	}
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !isLibModule(root) {
-		t.Fatalf("%s is not the gnarkspect module", root)
-	}
-
-	dir := t.TempDir()
-	gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(dir, "go.mod"), strings.Replace(string(gomod), "module "+libModule, "module example.org/target", 1))
-	gosum, err := os.ReadFile(filepath.Join(root, "go.sum"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(dir, "go.sum"), string(gosum))
+	dir := targetModule(t)
 	write(t, filepath.Join(dir, "zk", "circuit.go"), `package zk
 
 import "github.com/consensys/gnark/frontend"
@@ -745,68 +870,8 @@ skipped
 	staleSkip := filepath.Join(allowDir, "stale-skip.txt")
 	write(t, staleSkip, "# example.org/target/deep/cube\n== Old\nskipped: it was slow\n")
 
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chdir(wd)
-
-	type runCase struct {
-		name       string
-		args       []string
-		code       int
-		stdout     []string // each has to appear
-		once       []string // each has to appear exactly once
-		stderr     string   // has to appear, when not empty
-		notStdouts []string // none may appear
-		notStderrs []string // none may appear
-	}
-	// runCases runs the command once for each case, on the module as it is
-	// when runCases is called.
-	runCases := func(t *testing.T, cases []runCase) {
-		before := snapshot(t, dir)
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				var stdout, stderr bytes.Buffer
-				code := run(tc.args, &stdout, &stderr)
-				if code != tc.code {
-					t.Errorf("exit status %d, want %d", code, tc.code)
-				}
-				for _, want := range tc.stdout {
-					if !strings.Contains(stdout.String(), want) {
-						t.Errorf("stdout lacks %q", want)
-					}
-				}
-				for _, want := range tc.once {
-					if n := strings.Count(stdout.String(), want); n != 1 {
-						t.Errorf("stdout has %q %d times, want once", want, n)
-					}
-				}
-				for _, unwanted := range tc.notStdouts {
-					if strings.Contains(stdout.String(), unwanted) {
-						t.Errorf("stdout has %q", unwanted)
-					}
-				}
-				if tc.stderr != "" && !strings.Contains(stderr.String(), tc.stderr) {
-					t.Errorf("stderr lacks %q", tc.stderr)
-				}
-				for _, unwanted := range tc.notStderrs {
-					if strings.Contains(stderr.String(), unwanted) {
-						t.Errorf("stderr has %q", unwanted)
-					}
-				}
-				if t.Failed() {
-					t.Logf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
-				}
-				if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
-					t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
-				}
-			})
-		}
-	}
+	enter(t, dir)
+	runCases := func(t *testing.T, cases []runCase) { runCasesIn(t, dir, cases) }
 
 	const sizeIt = " gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. "
 	runCases(t, []runCase{
@@ -2619,6 +2684,621 @@ func GnarkspectCircuits() map[string]frontend.Circuit {
 	return map[string]frontend.Circuit{"Echo": &outside.Echo{}}
 }
 `)
+}
+
+// mutationModule gives a module the packages TestRunMutate runs -mutate on.
+//
+// div has a division that leaves its remainder free: in Division, which
+// publishes the quotient, and in Shares, which divides in a loop. bad has a
+// witness for every way a witness can be of no use. plain has no witness.
+func mutationModule(t *testing.T, dir string) {
+	write(t, filepath.Join(dir, "div", "circuit.go"), `package div
+
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/frontend"
+)
+
+func divMod(_ *big.Int, in, out []*big.Int) error {
+	out[0].DivMod(in[0], in[1], out[1])
+	return nil
+}
+
+// divide returns total divided by parts. The quotient and the remainder are
+// held to 8 bits, and the remainder is not held below parts.
+func divide(api frontend.API, total, parts frontend.Variable) (frontend.Variable, error) {
+	out, err := api.Compiler().NewHint(divMod, 2, total, parts)
+	if err != nil {
+		return nil, err
+	}
+	api.AssertIsEqual(api.Add(api.Mul(out[0], parts), out[1]), total)
+	api.ToBinary(out[0], 8)
+	api.ToBinary(out[1], 8)
+	return out[0], nil
+}
+
+// Division publishes the quotient.
+type Division struct {
+	Total    frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+	Parts    frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+	Quotient frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Division) Define(api frontend.API) error {
+	quotient, err := divide(api, c.Total, c.Parts)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(quotient, c.Quotient)
+	return nil
+}
+
+// Shares divides in a loop and keeps no quotient.
+type Shares struct {
+	Totals [3]frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+	Parts  frontend.Variable    `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Shares) Define(api frontend.API) error {
+	for _, total := range c.Totals {
+		if _, err := divide(api, total, c.Parts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Square calls no hint.
+type Square struct {
+	Square frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+	Root   frontend.Variable
+}
+
+func (c *Square) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Root, c.Root), c.Square)
+	return nil
+}
+
+// Idle is given no witness.
+type Idle struct {
+	Quotient frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Idle) Define(api frontend.API) error {
+	api.AssertIsEqual(c.Quotient, 1)
+	return nil
+}
+`)
+	write(t, filepath.Join(dir, "div", "witnesses_test.go"), `package div
+
+import (
+	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
+)
+
+func init() { solver.RegisterHint(divMod) }
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit {
+	return map[string][]frontend.Circuit{
+		"Division": {
+			&Division{Total: 17, Parts: 5, Quotient: 3},
+			&Division{Total: 23, Parts: 5, Quotient: 4},
+		},
+		"Shares": {&Shares{Totals: [3]frontend.Variable{17, 23, 17}, Parts: 5}},
+		"Square": {&Square{Square: 9, Root: 3}},
+	}
+}
+`)
+	write(t, filepath.Join(dir, "bad", "circuit.go"), `package bad
+
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/frontend"
+)
+
+func half(_ *big.Int, in, out []*big.Int) error {
+	out[0].Rsh(in[0], 1)
+	return nil
+}
+
+// Halved calls a hint that the package registers nowhere.
+type Halved struct {
+	Whole frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Halved) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(half, 1, c.Whole)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Add(out[0], out[0]), c.Whole)
+	return nil
+}
+
+type Sum struct {
+	Total frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+	A, B  frontend.Variable
+}
+
+func (c *Sum) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Add(c.A, c.B), c.Total)
+	return nil
+}
+
+type Empty struct {
+	One frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Empty) Define(api frontend.API) error {
+	api.AssertIsEqual(c.One, 1)
+	return nil
+}
+`)
+	write(t, filepath.Join(dir, "bad", "witnesses_test.go"), `package bad
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit {
+	return map[string][]frontend.Circuit{
+		"Halved": {&Halved{Whole: 8}},
+		"Sum": {
+			&Sum{Total: 5, A: 2, B: 3},
+			&Sum{Total: 6, A: 2, B: 3},
+			nil,
+			&Halved{Whole: 8},
+			&Sum{Total: 5, A: 2},
+		},
+		"Empty": {},
+		"Gone":  {&Sum{Total: 5, A: 2, B: 3}},
+	}
+}
+`)
+	write(t, filepath.Join(dir, "plain", "circuit.go"), `package plain
+
+import "github.com/consensys/gnark/frontend"
+
+type Echo struct {
+	In  frontend.Variable
+	Out frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Echo) Define(api frontend.API) error {
+	api.AssertIsEqual(c.In, c.Out)
+	return nil
+}
+`)
+}
+
+// TestRunMutate runs the command with -mutate on a module of its own: what a
+// run reports, what it exits with, and that a report passed back with -allow
+// accepts what it lists.
+func TestRunMutate(t *testing.T) {
+	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
+		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
+	}
+	dir := targetModule(t)
+	mutationModule(t, dir)
+	allowDir := t.TempDir()
+	enter(t, dir)
+
+	const (
+		divMod     = "example.org/target/div.divMod"
+		division   = "== Division\ngnarkspect: gnark v0.9.0, R1CS, 21 constraints, 3 public and 0 secret inputs: 0 unconstrained; 18 hint outputs: 0 unused\n"
+		freeShares = `free-hint-output: outputs 0, 1 of hint "` + divMod + `" can be 2, 7 in place of 3, 2 with every constraint still satisfied (inputs 17, 5, in 2 calls)`
+		// 23 = 4⋅5 + 3, and 3⋅5 + 8 is as good.
+		freeSharesNext = `free-hint-output: outputs 0, 1 of hint "` + divMod + `" can be 3, 8 in place of 4, 3 with every constraint still satisfied (inputs 23, 5)`
+		freeQuotient   = `free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "` + divMod + `" 2, 7 in place of 3, 2 (inputs 17, 5)`
+		freeQuotient2  = `free-public-output: public input "Quotient" can be 3 in place of 4 for the same secret inputs, with outputs 0, 1 of hint "` + divMod + `" 3, 8 in place of 4, 3 (inputs 23, 5)`
+		noOutputs      = "; 3 mutated: 1 with free hint outputs, 0 with free public outputs\n"
+		declare        = "Declare func GnarkspectWitnesses() map[string][]frontend.Circuit in a _test.go file of the package"
+	)
+	// An entry for a circuit whose witness is of no use is not known to be
+	// out of date, and the run has its error to report.
+	unusable := filepath.Join(allowDir, "unusable.txt")
+	write(t, unusable, "# example.org/target/bad\n== Halved\n"+
+		`free-hint-output: output 0 of hint "example.org/target/bad.half" can be 5 in place of 4 with every constraint still satisfied (inputs 8)`+"\n")
+
+	runCasesIn(t, dir, []runCase{
+		{
+			// The quotient is a public input, which the witness fixes, and
+			// the remainder follows from it: nothing is found in Division
+			// while only the hint is replaced. Shares keeps no quotient.
+			name: "the hints alone",
+			args: []string{"-mutate", "./div"},
+			// A hint output that is free is listed and counted. Whether it
+			// matters is for a reader to say, so it does not fail the run.
+			code: exitClean,
+			stdout: []string{
+				"# example.org/target/div\n" + division +
+					"gnarkspect: witness 1 of 2: 3 hint calls, 2 of gnark's own left as they are; 17 of 17 mutations tried: 0 accepted\n" +
+					"gnarkspect: witness 2 of 2: 3 hint calls, 2 of gnark's own left as they are; 18 of 18 mutations tried: 0 accepted\n" +
+					// Idle has no witness and is checked as without -mutate.
+					"== Idle\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 0 secret inputs: 0 unconstrained; no hints\n== Shares\n",
+				// The call with 17 and 5 is made twice, and the two are
+				// replaced together. The call with 23 and 5 is the other.
+				"gnarkspect: witness 1 of 1: 9 hint calls, 6 of gnark's own left as they are; 35 of 35 mutations tried: 2 accepted\n" +
+					freeShares + "; likewise in 1 other call\n== Square\n",
+				"gnarkspect: witness 1 of 1: 0 hint calls; 0 of 0 mutations tried: 0 accepted\n" +
+					"gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked" + noOutputs,
+			},
+			notStdouts: []string{"free-public-output", freeSharesNext},
+		},
+		{
+			name: "a public input named as an output",
+			args: []string{"-mutate", "-output", "Quotient", "./div"},
+			code: exitFindings,
+			stdout: []string{
+				division +
+					`gnarkspect: witness 1 of 2: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted` + "\n" +
+					freeQuotient + "\n" +
+					`gnarkspect: witness 2 of 2: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 77 of 77 mutations tried: 1 accepted` + "\n" +
+					freeQuotient2 + "\n== Idle\n",
+				// Shares has no input of the name, and is solved as before.
+				"gnarkspect: witness 1 of 1: 9 hint calls, 6 of gnark's own left as they are; 35 of 35 mutations tried: 2 accepted\n",
+				"; 3 mutated: 1 with free hint outputs, 1 with free public outputs\n",
+			},
+		},
+		{
+			name: "each finding on a line of its own",
+			args: []string{"-mutate", "-each", "./div"},
+			code: exitClean,
+			stdout: []string{
+				freeShares + "\n" + freeSharesNext + "\n== Square\n",
+				noOutputs,
+			},
+			notStdouts: []string{"likewise in"},
+		},
+		{
+			// A witness for Division is not a mistake in a run on Shares.
+			// gnark's own hints are replaced too, which makes 87 mutations,
+			// and the run stops at 40 of them.
+			name: "one circuit, gnark's hints, and a limit",
+			args: []string{"-mutate", "-gnark-hints", "-mutate-runs", "40", "-circuit", "Shares", "./div"},
+			code: exitClean,
+			stdout: []string{
+				"== Shares\n",
+				"gnarkspect: witness 1 of 1: 9 hint calls; 40 of 87 mutations tried: 0 accepted\n",
+			},
+			notStdouts: []string{"== Division", "error: ", "left as they are"},
+		},
+		{
+			name: "witnesses that cannot be used",
+			args: []string{"-mutate", "-allow", unusable, "./bad"},
+			code: exitError,
+			stdout: []string{
+				"# example.org/target/bad\n" +
+					`error: GnarkspectWitnesses: "Gone" is not the name of a circuit of the package; a key is the name a circuit is reported under, after "== "` + "\n== Empty\n",
+				"error: GnarkspectWitnesses has the name of the circuit and no witness under it\n== Halved\n",
+				`error: witness 1 of 1: the solver has no function for hint "example.org/target/bad.half". Register it for the tests of the package, in a _test.go file: func init() { solver.RegisterHint(...) }` + "\n== Sum\n",
+				// The witnesses of a circuit are solved one by one, and one
+				// that fails does not hide the others.
+				"gnarkspect: witness 1 of 5: 0 hint calls; 0 of 0 mutations tried: 0 accepted\n" +
+					"error: witness 2 of 5: the witness does not solve the system as it is: ",
+				"\nerror: witness 3 of 5: the witness is nil\n" +
+					"error: witness 4 of 5: the witness is a bad.Halved, and the circuit is a bad.Sum\n" +
+					"error: witness 5 of 5: the values do not make a witness: ",
+				"gnarkspect: 3 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 4 could not be checked; 1 mutated: 0 with free hint outputs, 0 with free public outputs\n",
+			},
+			notStderrs: []string{"has no finding"},
+		},
+		{
+			name:   "no package with a witness",
+			args:   []string{"-mutate", "./plain"},
+			code:   exitError,
+			stderr: "gnarkspect: -mutate needs a witness to solve a circuit with, and no package gives one. " + declare,
+		},
+		{
+			// A package without witnesses is checked as without -mutate, next
+			// to one that has them.
+			name: "a package with witnesses and one without",
+			args: []string{"-mutate", "./div", "./plain"},
+			code: exitClean,
+			stdout: []string{
+				"# example.org/target/plain\n== Echo\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n" +
+					"gnarkspect: 5 circuits in 2 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked" + noOutputs,
+			},
+		},
+		{
+			// Idle has a public input Quotent, and no witness to move it in.
+			name:   "an output no circuit with a witness has",
+			args:   []string{"-mutate", "-output", "Quotient", "-output", "Quotent", "./div"},
+			code:   exitError,
+			stdout: []string{freeQuotient + "\n"},
+			stderr: "gnarkspect: -output Quotent: no circuit that has a witness has a public input of that name\n",
+		},
+		{
+			name:   "-output without -mutate",
+			args:   []string{"-output", "Quotient", "./div"},
+			code:   exitError,
+			stderr: "gnarkspect: -output Quotient names a public input for -mutate to move, and there is no -mutate\n",
+		},
+		{
+			name:   "-mutate-runs without -mutate",
+			args:   []string{"-mutate-runs", "3", "./div"},
+			code:   exitError,
+			stderr: "gnarkspect: -mutate-runs says how many replacements -mutate tries, and there is no -mutate\n",
+		},
+		{
+			name:   "a negative -mutate-runs",
+			args:   []string{"-mutate", "-mutate-runs", "-1", "./div"},
+			code:   exitError,
+			stderr: "gnarkspect: -mutate-runs -1: want how many replacements to try\n",
+		},
+	})
+
+	// A report is an allow file. The one of the run with -output lists a
+	// finding in Division under each witness, and the one in Shares.
+	var report, stderr bytes.Buffer
+	if code := run([]string{"-mutate", "-output", "Quotient", "./div"}, &report, &stderr); code != exitFindings {
+		t.Fatalf("exit status %d, want %d\nstderr:\n%s", code, exitFindings, stderr.String())
+	}
+	accepted := filepath.Join(allowDir, "accepted.txt")
+	write(t, accepted, report.String())
+	// Only what Shares has, for the run with -json below.
+	shares := filepath.Join(allowDir, "shares.txt")
+	write(t, shares, "# example.org/target/div\n== Shares\n"+freeShares+"; likewise in 1 other call\n")
+	stale := "Division in example.org/target/div has no finding free-public-output: \"Quotient\" with outputs 0, 1 of hint \"" + divMod + "\"; delete the line\n"
+
+	runCasesIn(t, dir, []runCase{
+		{
+			name: "a report passed back",
+			args: []string{"-mutate", "-output", "Quotient", "-allow", accepted, "./div"},
+			code: exitClean,
+			stdout: []string{
+				`"Quotient" named as an output; 71 of 71 mutations tried: 1 accepted; 1 finding allowed` + "\n",
+				`"Quotient" named as an output; 77 of 77 mutations tried: 1 accepted; 1 finding allowed` + "\n",
+				// One entry accepts the outputs in every call of the hint.
+				"35 of 35 mutations tried: 2 accepted; 2 findings allowed\n",
+				"; 3 mutated: 0 with free hint outputs, 0 with free public outputs\n",
+			},
+			notStdouts: []string{"free-hint-output", "free-public-output"},
+		},
+		{
+			// Without -output the run does not move Quotient, and what the
+			// file accepts in Division is not found: the two lines about it
+			// are out of date for this run.
+			name:   "a report passed back to a run made another way",
+			args:   []string{"-mutate", "-allow", accepted, "./div"},
+			code:   exitError,
+			stdout: []string{"35 of 35 mutations tried: 2 accepted; 2 findings allowed\n"},
+			stderr: accepted + ":5: " + stale + accepted + ":7: " + stale,
+		},
+		{
+			// A run without -mutate solves nothing, and has nothing to say
+			// about the entries of a run with it. One file serves both.
+			name:       "a report passed back to a run without -mutate",
+			args:       []string{"-allow", accepted, "./div"},
+			code:       exitClean,
+			stdout:     []string{"gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n"},
+			notStdouts: []string{"witness", "mutated"},
+			notStderrs: []string{"delete the line"},
+		},
+	})
+
+	t.Run("json", func(t *testing.T) {
+		// The document as a reader of it has it: the fields of a witness in
+		// one object, the numbers absent where there is an error.
+		type mutation struct {
+			Witness        int        `json:"witness"`
+			Error          string     `json:"error"`
+			HintCalls      *int       `json:"hint_calls"`
+			GnarkHintCalls int        `json:"gnark_hint_calls"`
+			GnarkHints     bool       `json:"gnark_hints_mutated"`
+			Outputs        []string   `json:"outputs"`
+			Mutations      int        `json:"mutations"`
+			Tried          int        `json:"tried"`
+			Accepted       int        `json:"accepted"`
+			Rejected       int        `json:"rejected"`
+			Undecided      int        `json:"undecided"`
+			Findings       []jsonFree `json:"findings"`
+		}
+		type document struct {
+			ExitStatus int `json:"exit_status"`
+			Summary    struct {
+				Errors   int                  `json:"not_checked"`
+				Mutation *jsonMutationSummary `json:"mutation"`
+			} `json:"summary"`
+			Packages []struct {
+				Circuits []struct {
+					Circuit   string     `json:"circuit"`
+					Mutations []mutation `json:"mutations"`
+				} `json:"circuits"`
+			} `json:"packages"`
+			Stale   []jsonStale `json:"stale_allow_entries"`
+			Unmoved []string    `json:"outputs_not_found"`
+		}
+		document1 := func(args ...string) (document, string) {
+			t.Helper()
+			var stdout, stderr bytes.Buffer
+			code := run(append([]string{"-json"}, args...), &stdout, &stderr)
+			var doc document
+			if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+				t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+			}
+			if doc.ExitStatus != code {
+				t.Errorf("exit status %d, and exit_status %d in the document", code, doc.ExitStatus)
+			}
+			if len(doc.Packages) != 1 {
+				t.Fatalf("the document is of %d packages, want 1:\n%s", len(doc.Packages), stdout.String())
+			}
+			return doc, stdout.String()
+		}
+
+		doc, text := document1("-mutate", "-output", "Quotient", "-allow", shares, "./div")
+		if doc.ExitStatus != exitFindings || len(doc.Stale) != 0 || len(doc.Unmoved) != 0 {
+			t.Errorf("exit_status %d with %d stale entries and outputs_not_found %q", doc.ExitStatus, len(doc.Stale), doc.Unmoved)
+		}
+		// What Shares has is accepted, so no circuit is left with a free hint
+		// output of its own.
+		if m := doc.Summary.Mutation; m == nil || *m != (jsonMutationSummary{Circuits: 3, FreeHints: 0, FreePublic: 1}) {
+			t.Errorf("summary.mutation = %+v", m)
+		}
+		byName := map[string][]mutation{}
+		for _, c := range doc.Packages[0].Circuits {
+			byName[c.Circuit] = c.Mutations
+		}
+		if len(byName) != 4 {
+			t.Fatalf("the document is of %d circuits, want 4:\n%s", len(byName), text)
+		}
+		// Idle has no witness, and so no "mutations" at all.
+		if strings.Count(text, `"mutations": [`) != 3 || strings.Contains(text, "null") {
+			t.Errorf("the document has \"mutations\" for a circuit without a witness, or a null:\n%s", text)
+		}
+
+		division := byName["Division"]
+		if len(division) != 2 || division[0].HintCalls == nil || division[1].HintCalls == nil {
+			t.Fatalf("Division has mutations %+v, want those of two witnesses", division)
+		}
+		first := division[0]
+		if first.Witness != 1 || first.Error != "" || *first.HintCalls != 3 || first.GnarkHintCalls != 2 || first.GnarkHints ||
+			first.Mutations != 71 || first.Tried != 71 || first.Accepted != 1 || first.Rejected != 70 || first.Undecided != 0 ||
+			!reflect.DeepEqual(first.Outputs, []string{"Quotient"}) {
+			t.Errorf("the first witness of Division: %+v", first)
+		}
+		want := jsonFree{
+			Check: checkFreePublic, Hint: divMod, Outputs: []int{0, 1}, Inputs: []string{"17", "5"}, Calls: 1,
+			From: []string{"3", "2"}, To: []string{"2", "7"},
+			Public: "Quotient", PublicFrom: "3", PublicTo: "2",
+			Key: "free-public-output:Quotient@" + divMod + "#0,1",
+		}
+		if len(first.Findings) != 1 || !reflect.DeepEqual(first.Findings[0], want) {
+			t.Errorf("the first witness of Division has findings\n%+v\nwant\n%+v", first.Findings, want)
+		}
+		if got := division[1].Findings; division[1].Witness != 2 || len(got) != 1 || got[0].Key != want.Key || got[0].PublicTo != "3" {
+			t.Errorf("the second witness of Division: %+v", division[1])
+		}
+
+		// An accepted finding stays in the document, marked.
+		got := byName["Shares"]
+		if len(got) != 1 || len(got[0].Findings) != 2 || got[0].Outputs == nil || len(got[0].Outputs) != 0 {
+			t.Fatalf("Shares has mutations %+v, want one witness with two findings and no output", got)
+		}
+		for i, f := range got[0].Findings {
+			if f.Check != checkFreeHint || f.Key != "free-hint-output:"+divMod+"#0,1" || !f.Allowed || f.Public != "" || f.Calls != 2-i {
+				t.Errorf("finding %d of Shares: %+v", i, f)
+			}
+		}
+		if square := byName["Square"]; len(square) != 1 || square[0].HintCalls == nil || square[0].Findings == nil || len(square[0].Findings) != 0 {
+			t.Errorf("Square has mutations %+v", square)
+		}
+
+		// A witness that could not be used has its error in place of the
+		// numbers, and the name that matched nothing is in the document.
+		doc, text = document1("-mutate", "-output", "Total", "-output", "Missing", "-circuit", "Sum", "./bad")
+		if !reflect.DeepEqual(doc.Unmoved, []string{"Missing"}) || doc.ExitStatus != exitError {
+			t.Errorf("outputs_not_found %q and exit_status %d", doc.Unmoved, doc.ExitStatus)
+		}
+		if len(doc.Packages[0].Circuits) != 1 || len(doc.Packages[0].Circuits[0].Mutations) != 5 {
+			t.Fatalf("the document is not of Sum with its five witnesses:\n%s", text)
+		}
+		sum := doc.Packages[0].Circuits[0].Mutations
+		if sum[0].HintCalls == nil || sum[0].Error != "" || !reflect.DeepEqual(sum[0].Outputs, []string{"Total"}) {
+			t.Errorf("the first witness of Sum: %+v", sum[0])
+		}
+		if sum[2].HintCalls != nil || sum[2].Findings != nil || sum[2].Witness != 3 || sum[2].Error != "the witness is nil" {
+			t.Errorf("the third witness of Sum: %+v", sum[2])
+		}
+		if m := doc.Summary.Mutation; m == nil || m.Circuits != 1 || doc.Summary.Errors != 1 {
+			t.Errorf("summary: %+v, mutation %+v", doc.Summary, m)
+		}
+	})
+}
+
+// targetModule makes a module for the command to check: an empty one, named
+// example.org/target, that requires what this module requires. It returns
+// the directory.
+func targetModule(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isLibModule(root) {
+		t.Fatalf("%s is not the gnarkspect module", root)
+	}
+	dir := t.TempDir()
+	gomod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "go.mod"), strings.Replace(string(gomod), "module "+libModule, "module example.org/target", 1))
+	gosum, err := os.ReadFile(filepath.Join(root, "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "go.sum"), string(gosum))
+	return dir
+}
+
+// enter makes dir the working directory for the rest of the test.
+func enter(t *testing.T, dir string) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(wd) })
+}
+
+type runCase struct {
+	name       string
+	args       []string
+	code       int
+	stdout     []string // each has to appear
+	once       []string // each has to appear exactly once
+	stderr     string   // has to appear, when not empty
+	notStdouts []string // none may appear
+	notStderrs []string // none may appear
+}
+
+// runCasesIn runs the command once for each case, in the working directory,
+// on the module in dir as it is when runCasesIn is called. No run may change
+// a file of the module.
+func runCasesIn(t *testing.T, dir string, cases []runCase) {
+	before := snapshot(t, dir)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(tc.args, &stdout, &stderr)
+			if code != tc.code {
+				t.Errorf("exit status %d, want %d", code, tc.code)
+			}
+			for _, want := range tc.stdout {
+				if !strings.Contains(stdout.String(), want) {
+					t.Errorf("stdout lacks %q", want)
+				}
+			}
+			for _, want := range tc.once {
+				if n := strings.Count(stdout.String(), want); n != 1 {
+					t.Errorf("stdout has %q %d times, want once", want, n)
+				}
+			}
+			for _, unwanted := range tc.notStdouts {
+				if strings.Contains(stdout.String(), unwanted) {
+					t.Errorf("stdout has %q", unwanted)
+				}
+			}
+			if tc.stderr != "" && !strings.Contains(stderr.String(), tc.stderr) {
+				t.Errorf("stderr lacks %q", tc.stderr)
+			}
+			for _, unwanted := range tc.notStderrs {
+				if strings.Contains(stderr.String(), unwanted) {
+					t.Errorf("stderr has %q", unwanted)
+				}
+			}
+			if t.Failed() {
+				t.Logf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+			}
+			if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+				t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
 }
 
 func write(t *testing.T, name, content string) {

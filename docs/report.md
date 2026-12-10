@@ -121,3 +121,9 @@ line is from ECDSA verification:
 ```
 unused-hint-output: outputs 1, 2, 3, 4 of hint "github.com/consensys/gnark/std/math/emulated.mulHint" are read by no constraint and no other hint in 8 calls (first at wire 1639)
 ```
+
+With `-mutate`, a circuit the module gives a witness for has more lines under
+these: one for each witness, which starts with `gnarkspect: witness 1 of 2:`,
+and under it the lines of what solving the circuit with other values found.
+The last line of the report then counts those circuits too. They are in
+[hint-mutation.md](hint-mutation.md#from-the-command).

@@ -3,7 +3,8 @@
 What `gnarkspect.MutateHints` was measured to find and not to find, and what
 it has to work around in gnark. Run on 2026-12-08, and on 2026-12-09 for the
 public inputs named as outputs; nothing here is from memory. The function is a
-prototype: the library has it, the command does not.
+prototype. The command runs it with `-mutate`, on the circuits a module gives
+a witness for: see [From the command](#from-the-command).
 
 ## What it is
 
@@ -30,6 +31,224 @@ mutations that move it along with a hint output are tried as well
 gnarkspect: gnark v0.9.0, 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted
 free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "github.com/da1suk8/gnarkspect/internal/circuits.DivModHint" 2, 7 in place of 3, 2 (inputs 17, 5)
 ```
+
+## From the command
+
+`gnarkspect -mutate` does this for every circuit the module gives a witness
+for, and prints what it finds under the circuit. The command cannot make a
+witness itself, so a package says what its circuits are solved with: a
+function named `GnarkspectWitnesses` in one of its `_test.go` files, beside
+[`GnarkspectCircuits`](command.md#circuits-that-have-to-be-set-up) if it has
+one. This is the one of [`example/`](../example/circuits_test.go):
+
+```go
+func GnarkspectWitnesses() map[string][]frontend.Circuit {
+	return map[string][]frontend.Circuit{
+		// 15 = 3⋅5 + 0. The remainder is the output the circuit drops.
+		"OneHintOutputUnused": {&OneHintOutputUnused{Total: 15, Parts: 5}},
+		// 17 = 3⋅5 + 2, and 2⋅5 + 7 as well.
+		"RemainderNotBounded": {&RemainderNotBounded{Total: 17, Parts: 5, Quotient: 3}},
+	}
+}
+
+func init() {
+	solver.RegisterHint(divMod)
+}
+```
+
+- A key is the name a circuit is reported under, after `==`. The values are
+  that circuit with its inputs set to values that satisfy it, the way
+  `frontend.NewWitness` takes them: one for each witness to solve the circuit
+  with. A finding is about the witness it was found with, so a circuit with
+  branches wants a witness for each.
+- A circuit that is not named is checked as without `-mutate`, and so is a
+  package without the function. A key that is the name of no circuit is an
+  error, and so is `-mutate` when no package of the run has the function.
+- The solver needs the function of every hint a circuit calls. gnark registers
+  its own. A hint of the module that is handed to the prover with
+  `solver.WithHints`, and registered nowhere, is registered for the run in an
+  `init` of a `_test.go` file, as above. A hint the solver lacks is an error
+  that names it.
+- Like `GnarkspectCircuits`, the function is in the package itself, not in
+  `package x_test`; it needs nothing from gnarkspect; and it is compiled
+  whenever the package's tests are.
+
+```bash
+gnarkspect -mutate -output Quotient
+```
+
+```
+# github.com/da1suk8/gnarkspect/example
+== AllInputsUsed
+gnarkspect: gnark v0.10.0, R1CS, 3 constraints, 2 public and 1 secret inputs: 0 unconstrained; no hints
+== OneHintOutputUnused
+gnarkspect: gnark v0.10.0, R1CS, 2 constraints, 2 public and 0 secret inputs: 0 unconstrained; 2 hint outputs: 1 unused
+unused-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" is read by no constraint and no other hint (wire 4)
+gnarkspect: witness 1 of 1: 1 hint call; 15 of 15 mutations tried: 2 accepted
+free-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" can be 1 in place of 0 with every constraint still satisfied (inputs 15, 5)
+== OneInputUnused
+gnarkspect: gnark v0.10.0, R1CS, 2 constraints, 2 public and 1 secret inputs: 1 unconstrained; no hints
+circuit.go:37: unconstrained-input: public input "Nonce" (wire 2) appears in no constraint
+== RemainderNotBounded
+gnarkspect: gnark v0.10.0, R1CS, 21 constraints, 3 public and 0 secret inputs: 0 unconstrained; 18 hint outputs: 0 unused
+gnarkspect: witness 1 of 1: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted
+free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" 2, 7 in place of 3, 2 (inputs 17, 5)
+== SliceOfInputs
+gnarkspect: gnark v0.10.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 unconstrained; no hints
+gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked; 2 mutated: 1 with free hint outputs, 1 with free public outputs
+```
+
+`RemainderNotBounded` is the division of [What it is](#what-it-is) with its
+quotient published. Both checks on the compiled system pass it, and so does
+`-mutate` without `-output`: the witness fixes the quotient, and the remainder
+follows from it.
+
+- Each witness has a line under the summary line of its circuit: the hint
+  calls the solver made, how many of them were of gnark's own hints, and how
+  many replacements were tried and accepted. Its findings follow. The last
+  line of the report counts the circuits that were solved with a witness, and
+  those with a finding of each kind.
+- `-output` names a public input that is a result of the circuit
+  ([below](#public-inputs-named-as-outputs)), and may be repeated. A name goes
+  for every circuit with a witness that has a public input of that name. A
+  name none of them has is an error: left alone, a misspelt name would turn
+  the check off without a word.
+- `-gnark-hints` replaces what gnark's own hints return as well, and lists
+  what that finds ([gnark's own hints](#gnarks-own-hints)).
+- `-mutate-runs` is how many replacements are tried for one witness at most.
+  The default is the library's, 1000. A run that stops short says so in the
+  line of the witness: `40 of 87 mutations tried`.
+- Findings about the same outputs of one hint, in calls that were given other
+  inputs, share a line, which ends with `; likewise in 2 other calls`. A
+  circuit that calls a hint in a loop has one for every turn. `-each` prints
+  a line for each.
+- A witness that could not be used is an `error:` line that says why: it does
+  not satisfy the circuit, it is of another type, a hint has no function.
+
+The exit status is 1 when a `free-public-output` is found, as it is for an
+unconstrained input: the same secret inputs prove another public result. A
+`free-hint-output` is listed and counted and leaves the exit status alone.
+Many of them are how a library is written, the inverse `IsZero` asks for
+when its input is 0 among them, and the command cannot tell those from a
+defect ([Not done](#not-done)); it hides none of them. A witness that could
+not be used makes the status 2.
+
+### Accepting a finding
+
+A finding of either kind is accepted like any other: its line is copied into
+the [`-allow` file](command.md#accepting-a-finding), under the `#` and `==`
+lines it was printed under. A whole report can be saved as the file.
+
+```
+# github.com/da1suk8/gnarkspect/example
+== OneHintOutputUnused
+// The remainder is dropped on purpose.
+free-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" can be 1 in place of 0 with every constraint still satisfied (inputs 15, 5)
+```
+
+- What is read is the check, the output numbers, the name of the hint and,
+  for a `free-public-output`, the name of the public input. The values and
+  the inputs of the call are not read. They come from the witness, and a
+  witness made of random values has others on every run.
+- So an entry accepts those outputs in every call of the hint, under every
+  witness of the circuit. A compiled system does not record where a hint was
+  called from, and an entry cannot be narrower than that.
+- An accepted finding is counted in the line of its witness, `; 1 finding
+  allowed`, and no longer listed or counted in the last line.
+- An entry that matches nothing is an error, with exit status 2, as for the
+  other checks. What a run finds depends on how it is made: without `-output
+  Quotient` the finding about `Quotient` is not looked for, and its entry
+  matches nothing. Keep the flags of the run with the file. A run without
+  `-mutate` solves nothing and does not look at the entries of these two
+  checks, so one file serves a run with it and a run without.
+- An entry under a circuit whose witness could not be used is not reported:
+  the run has the error to report, and nothing to say about the entry.
+
+### JSON
+
+With [`-json`](command.md#json-output), a circuit that has a witness has
+`mutations`, one object for each witness. This is `RemainderNotBounded` in
+the run above:
+
+```json
+"mutations": [
+	{
+		"witness": 1,
+		"hint_calls": 3,
+		"gnark_hint_calls": 2,
+		"gnark_hints_mutated": false,
+		"hint_calls_not_seen": 0,
+		"outputs": [
+			"Quotient"
+		],
+		"mutations": 71,
+		"tried": 71,
+		"accepted": 1,
+		"rejected": 70,
+		"undecided": 0,
+		"findings": [
+			{
+				"check": "free-public-output",
+				"hint": "github.com/da1suk8/gnarkspect/example.divMod",
+				"outputs": [
+					0,
+					1
+				],
+				"inputs": [
+					"17",
+					"5"
+				],
+				"calls": 1,
+				"from": [
+					"3",
+					"2"
+				],
+				"to": [
+					"2",
+					"7"
+				],
+				"public_input": "Quotient",
+				"public_from": "3",
+				"public_to": "2",
+				"key": "free-public-output:Quotient@github.com/da1suk8/gnarkspect/example.divMod#0,1",
+				"allowed": false
+			}
+		]
+	}
+]
+```
+
+- `witness` counts the witnesses of the circuit from 1. A witness that could
+  not be used has `error` in place of everything else.
+- The numbers are those of the witness's line. `outputs` are the names given
+  with `-output` that the circuit has. `undecided` counts the replacements
+  under which a hint failed, so that no constraint was asked.
+- A finding has its `check`, the `hint`, the `outputs` that were replaced, the
+  `inputs` of the call, how many `calls` had those inputs, and the values
+  `from` the hint and the ones it was replaced `to`. A `free-public-output`
+  has the `public_input` that moved and its two values as well. Values are
+  decimal strings, because no JSON number holds a field element, and are
+  reduced modulo the field: what the text prints as -1 is the order of the
+  field less 1 here.
+- `key` is what `MutationReport.Allow` takes. An accepted finding is listed
+  with `"allowed": true`, and one about a hint of gnark's own with
+  `"in_gnark": true`. Each finding is listed on its own, the ones that share
+  a line in the text too.
+- `summary` has `mutation` in a run with `-mutate`: the `circuits` that were
+  solved with a witness, and how many are `with_free_hint_outputs` and
+  `with_free_public_outputs`.
+- A name given with `-output` that no circuit with a witness has is listed in
+  `outputs_not_found`, and printed on standard error as without `-json`.
+
+### From a test
+
+A test that calls `MutateHints` itself has the same to work with.
+`FreeHintOutput.Key` is the key of a finding, `MutationReport.Allow` sets
+aside the findings with the keys it is given and returns the keys that
+matched nothing, and `MutationReport.Lines` are the lines as the report puts
+them together. A hint the solver has no function for comes back as a
+`*MissingHintError` with the names. `PublicInputs` lists the names
+`MutateOptions.Outputs` takes.
 
 ## Changing one output is not enough
 
@@ -138,6 +357,8 @@ each. The counts are in `mutate_test.go`, with how they come about.
 | `Groth16Commitment.HintID`, `PlonkCommitment.HintID` | in v0.9.0, gone in v0.16.5 |
 | `witness.Witness.Vector()`, `Public()`; `witness.New`, `Witness.Fill` | every release, same signatures. `Vector()` is a slice of the field's own element type, one per curve, so it is read through reflection and the `BigInt` method every element type has; `Fill` takes `*big.Int` through `SetInterface` |
 | `Field()`, `GetNbPublicVariables()`, `VariableToString()` on the compiled system | every release. The names are the ones `Analyze` prints, and what `Outputs` takes; R1CS has the constant wire first, SparseR1CS does not |
+| `frontend.NewWitness(assignment, field)`, `solver.RegisterHint` | every release, same signatures. The command makes its witnesses with the first, and a package registers its hints with the second |
+| the solver's error for a hint it has no function for | `solver missing hint(s): [...]` on every release, with the names in the order of a map. `MissingHintError` has them in the order the circuit calls them |
 
 What follows from it:
 
@@ -196,15 +417,18 @@ mutations.
 
 ## Not done
 
-- The command has no flag for it, nor for the outputs. It would need a
-  witness for each circuit, which a module would have to supply the way it
-  supplies `GnarkspectCircuits`; the outputs could be a flag, since they are
-  names.
-- A finding of either kind has no key, so it cannot be accepted in an
-  `-allow` file, and `-json` does not carry it.
+- The command takes a witness from `GnarkspectWitnesses` and nowhere else.
+  The tests a module already has make witnesses as well, for `test.Assert` or
+  for a prover, and the command does not borrow those.
+- `-output` is a name for the whole run. Where one circuit has a result under
+  a name and another an input under the same name, the command line cannot
+  tell them apart; `-circuit` narrows a run to the one that is meant.
 - A finding about the inverse of 0, or a value a selector of 0 drops, reads
   like one about a defect. Telling them apart would take looking at whether
-  the accepted mutation changed any wire but the hint's outputs.
+  the accepted mutation changed any wire but the hint's outputs. Until then
+  the command lists every `free-hint-output` and fails on none.
+- A key has the hint and the outputs, not the call: an entry of the allow
+  file accepts those outputs wherever the circuit calls the hint.
 - A result computed from a hint output outside the catalogue: twice the
   quotient, a limb moved by 1/2^32.
 - An output that nothing reads is reported by both checks.

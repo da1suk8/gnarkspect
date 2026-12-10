@@ -6,7 +6,7 @@
 // such a module to check its circuits. See docs/test-file.md.
 //
 // cmd/gnarkspect checks the same circuits and adds no file. What it cannot find
-// out by itself, how SliceOfInputs is sized, it reads from circuits_test.go.
+// out by itself, a size or a witness, it reads from circuits_test.go.
 package example
 
 import (
@@ -69,6 +69,36 @@ func (c *OneHintOutputUnused) Define(api frontend.API) error {
 		return err
 	}
 	api.AssertIsEqual(api.Mul(out[0], c.Parts), c.Total)
+	return nil
+}
+
+// RemainderNotBounded publishes the quotient of Total by Parts. It takes the
+// quotient and the remainder from the hint and checks that they add up to
+// Total, and it holds both to 8 bits. What it leaves out is the line that
+// holds the remainder below Parts:
+//
+//	api.AssertIsLessOrEqual(out[1], api.Sub(c.Parts, 1))
+//
+// With Total 17 and Parts 5 the hint returns 3 and 2, and 2 and 7 add up to 17
+// as well: the same proof system accepts 2 as the quotient. Every input is in
+// a constraint and every output of the hint is read, so neither check on the
+// compiled system has anything to say. It takes solving the circuit with other
+// values to see it; see circuits_test.go.
+type RemainderNotBounded struct {
+	Total    frontend.Variable `gnark:",public"`
+	Parts    frontend.Variable `gnark:",public"`
+	Quotient frontend.Variable `gnark:",public"`
+}
+
+func (c *RemainderNotBounded) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(divMod, 2, c.Total, c.Parts)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Add(api.Mul(out[0], c.Parts), out[1]), c.Total)
+	api.ToBinary(out[0], 8)
+	api.ToBinary(out[1], 8)
+	api.AssertIsEqual(out[0], c.Quotient)
 	return nil
 }
 
