@@ -208,9 +208,9 @@ gnarkspect's own tests could not compile their circuits.
 So every compile in this repository passes
 `frontend.IgnoreUnconstrainedInputs()`: the test the command generates,
 `internal/circuits`, the PLONK test under `internal/evidence/testdata`, and the
-test file in the README and in `example/`. The option has been there since
-v0.9.0, and from v0.9.0 to v0.16.5 it turns off a check that is empty, so
-nothing changes on those releases. With it, against the same branch, the
+test file in [test-file.md](test-file.md) and in `example/`. The option has
+been there since v0.9.0, and from v0.9.0 to v0.16.5 it turns off a check that
+is empty, so nothing changes on those releases. With it, against the same branch, the
 command prints its usual report and exits with 1, for R1CS and SparseR1CS.
 
 `internal/evidence` is the one place that also compiles without the option. It

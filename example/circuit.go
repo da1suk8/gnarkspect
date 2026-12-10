@@ -3,7 +3,7 @@
 // defines circuits gnarkspect knows nothing about.
 //
 // gnarkspect_test.go in this directory is the one file that has to be added to
-// such a module to check its circuits. See the README.
+// such a module to check its circuits. See docs/test-file.md.
 //
 // cmd/gnarkspect checks the same circuits and adds no file. What it cannot find
 // out by itself, how SliceOfInputs is sized, it reads from circuits_test.go.

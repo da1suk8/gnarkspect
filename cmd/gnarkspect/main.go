@@ -26,7 +26,8 @@
 //
 // The circuits have to be compiled by the module's own gnark, so this command
 // cannot do the work itself: it is built against a gnark of its own, or none.
-// It writes the test file the README describes, and runs it with `go test`.
+// It writes the test file docs/test-file.md describes, and runs it with
+// `go test`.
 // Two flags of the go command keep the module as it was:
 //
 //   - -modfile points the go command at a copy of go.mod, kept in a temporary

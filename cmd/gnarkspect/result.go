@@ -222,7 +222,8 @@ func (r *reportResult) writeText(w io.Writer) {
 }
 
 // The JSON a run prints with -json: one document, with the packages and
-// circuits in the order the text has them. The README describes the fields.
+// circuits in the order the text has them. docs/command.md describes the
+// fields.
 // A field that says nothing about a circuit is left out for it: a circuit
 // that could not be checked has no numbers, and a checked one no errors.
 type (

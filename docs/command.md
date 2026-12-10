@@ -1,0 +1,351 @@
+# The command
+
+`gnarkspect` checks every circuit of a Go module with one command, and changes
+nothing in the module. The first run, the report it prints and the exit status
+are in the [README](../README.md#with-one-command), and so is the step for
+[CI](../README.md#in-ci). This is the rest.
+
+## When the zero value is not the circuit
+
+The zero value is not always the circuit you run. A circuit with a slice of
+inputs has to be sized first; gnark compiles the empty slice without complaint
+and declares no input for it. That goes for a `[]frontend.Variable` and for a
+slice of anything that has one in it, a `[]Leaf` or a `[][]frontend.Variable`.
+The command reports an empty slice as an error instead of a report on the
+wrong circuit:
+
+```
+# example.org/zkapp/merkle
+== Merkle
+error: Path: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.
+```
+
+Two slices are not reported. One is a slice under a field tagged `gnark:"-"`:
+gnark leaves that field out of the circuit, sized or not. The other is a slice
+that was made with no element, as `make([]frontend.Variable, 0)` is and the
+nil slice of a zero value is not. That one is taken to be meant: gnark's own
+placeholders for a proof and for a verifying key make their slices so when
+the circuit that is proved has no commitment.
+
+A `Define` that reads an element of the slice does not get that far: it fails
+on the empty slice, and gnark's error does not name the slice. The report then
+has a second `error:` line that does:
+
+```
+# example.org/zkapp/batch
+== Batch
+error: compile: parse circuit: runtime error: index out of range [0] with length 0
+frontend.parseCircuit[...].func2
+	compile.go:151
+runtime.goPanicIndex
+	panic.go:115
+batch.(*Batch).Define
+	batch.go:12
+error: Leaves: empty []frontend.Variable. That may be why the compile failed. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of the package, and return the circuit from it with the slice sized.
+```
+
+That function is where a module says, once, how its circuits are made; see
+[Circuits that have to be set up](#circuits-that-have-to-be-set-up). For one
+run, or in a module you would rather not add a file to, name the circuit with
+`-circuit`, and the package it is in. `-circuit` takes a type name, or any Go
+expression that gives a circuit inside that package:
+
+```bash
+go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest -circuit 'NewMerkle(3)' ./merkle
+```
+
+The expression may give a pointer to the circuit or the circuit itself, and
+either alone or with an error, so a function the package already has for
+setting a circuit up can be called as it is. An error that is not nil is
+reported as the reason the circuit could not be checked.
+
+The expression can name other packages the way the package's own files do, as
+in `-circuit 'NewMerkle(config.Default())'`: a name that one of those files, a
+test file included, imports a package under stands for that package. A name
+they do not settle is an error that says why: no file imports a package under
+it, or two files import different ones. `-import` then says which package is
+meant, with `-import rand=math/rand`, or with `-import math/bits` for the name
+the package has itself. It has to be a package the module can already import,
+the standard library included: gnarkspect adds nothing but itself to the copy
+of `go.mod`.
+
+## Flags
+
+| Flag | |
+|---|---|
+| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type with a `Define` method, and what `GnarkspectCircuits` returns. |
+| `-import` | `[name=]path`: the package a name stands for in a `-circuit` expression, for a name the files of the package do not settle. Without `name=` it is the name the package has. May be repeated. |
+| `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
+| `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
+| `-allow` | A file of findings to accept as they are, and of circuits to leave out. See [Accepting a finding](#accepting-a-finding) and [Leaving a circuit out](#leaving-a-circuit-out). |
+| `-gnark-hints` | List the unused outputs of gnark's own hints as well. By default they are only counted; see [Unused hint outputs](checks.md#unused-hint-outputs). |
+| `-each` | Print every finding on a line of its own. By default findings that belong together share a line; see [What it prints](report.md). |
+| `-json` | Print one JSON document in place of the report. See [JSON output](#json-output). |
+
+## Circuits that have to be set up
+
+A run without arguments goes through every package, and `-circuit` serves one
+package at a time. So a circuit that cannot be compiled from its zero value is
+written down in the package it is defined in: add a function named
+`GnarkspectCircuits` to one of the package's `_test.go` files, and the command
+calls it.
+
+```go
+// merkle/circuits_test.go
+package merkle
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{
+		"Merkle": NewMerkle(3),
+	}
+}
+```
+
+```bash
+gnarkspect
+```
+
+```
+# example.org/zkapp/circuit
+== Transfer
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
+circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+# example.org/zkapp/merkle
+== Merkle
+gnarkspect: gnark v0.14.0, R1CS, 4 constraints, 1 public and 4 secret inputs: 0 unconstrained; no hints
+gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked
+```
+
+- A key is the name its circuit is reported under, after `==`, and the name an
+  [accepted finding](#accepting-a-finding) goes under. To check a circuit at
+  two sizes, return it under two names: `"Merkle/3"`, `"Merkle/20"`. The
+  circuits of a package are printed in the order of their names.
+- The function returns only what the command cannot make itself. The other
+  types of the package that have a `Define` method are still found, and
+  compiled from their zero value. A type is no longer compiled from its zero
+  value once the function returns a circuit of that type, or uses the type's
+  name as a key.
+- It is Go, in the package itself (`package merkle`, not `package merkle_test`).
+  It can use what the package does not export, and return a circuit that is
+  defined in a `_test.go` file.
+- It needs nothing from gnarkspect, so the module does not have to require
+  gnarkspect, and it is compiled every time the package's tests are: a
+  constructor that changes breaks the build there, not the next check.
+
+[`example/circuits_test.go`](../example/circuits_test.go) is one such function.
+
+## Accepting a finding
+
+Some findings are meant: an input that the contract calling the verifier binds,
+for one. So that such a finding does not fail every run, copy its line from the
+report into a file, under the `#` and `==` lines it was printed under:
+
+```
+// Amount is bound by the contract that calls the verifier.
+# example.org/zkapp/circuit
+== Transfer
+circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
+```
+
+and name the file with `-allow`:
+
+```bash
+gnarkspect -allow gnarkspect.allow
+```
+
+```
+# example.org/zkapp/circuit
+== Transfer
+gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 1 unconstrained, 1 allowed; no hints
+circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+```
+
+- An accepted finding is counted in the summary and no longer listed, and it
+  does not change the exit status.
+- A finding is recognised by its check, the name in quotes and, for a hint, the
+  output numbers. The file and line in front are not read, and can be left
+  out; the rest of the line is not read either. Both move when the circuit
+  changes, the wire ids with every edit. A reason can go after the name, or on
+  a line of its own that starts with `//`. A whole report can be saved as the
+  file: its summary, note and error lines are not read.
+- A line about several inputs is copied like any other:
+
+  ```
+  circuit/merkle.go:9: unconstrained-input: 20 secret inputs "Proof_Path_*" (first at wire 6) appear in no constraint
+  ```
+
+  The `*` in the name stands for any index, so the entry accepts every input
+  the line is about. How many there are is not read: the entry still holds
+  when the path is sized to 32. To accept more or less than the line does,
+  change the name. `"Rows_*_*"` in place of `"Rows_1_*"` accepts every row,
+  and `"Proof_Path_3"` accepts one input; `-each` prints the line of each. A
+  `*` stands for an index only where it is a whole part of the name, with a
+  `_` or an end of the name on each side: `"Proof_Path_1*"` is taken as it is
+  written.
+- An entry that matches nothing is an error, with exit status 2. Left in the
+  file, it would hide its finding the day that comes back:
+
+  ```
+  gnarkspect.allow:4: Transfer in example.org/zkapp/circuit has no finding unconstrained-input: "Amount"; delete the line
+  ```
+
+- Entries about a package the run does not check are not looked at, so one
+  file serves a run on `./...` and a run on one package.
+
+## Leaving a circuit out
+
+Some circuits are not there to be checked: one that a benchmark sizes and
+runs, say, which then fails every run that starts from its zero value. In the
+same file, a `skipped` line under the name of the circuit leaves it out:
+
+```
+# example.org/zkapp/batch
+== Batch
+skipped: sized by the benchmark that runs it
+```
+
+```bash
+gnarkspect -allow gnarkspect.allow
+```
+
+```
+# example.org/zkapp/batch
+== Batch
+skipped: sized by the benchmark that runs it
+```
+
+- The circuit is not compiled. The report names it and repeats the line, so a
+  report that is saved as the file still leaves it out.
+- What comes after `skipped: ` is a reason and is not read. `skipped` alone is
+  enough.
+- Like an accepted finding, the entry is an error once the package has no
+  circuit of that name.
+- A whole package is left out by naming the others on the command line.
+
+## JSON output
+
+`-json` prints one JSON document in place of the report, for a program to
+read. This is [`example/`](../example), with two of its circuits named to keep
+the document short:
+
+```bash
+gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
+```
+
+```json
+{
+	"exit_status": 1,
+	"summary": {
+		"packages": 1,
+		"circuits": 2,
+		"with_unconstrained_inputs": 1,
+		"with_unused_hint_outputs": 1,
+		"not_checked": 0,
+		"skipped": 0
+	},
+	"packages": [
+		{
+			"package": "github.com/da1suk8/gnarkspect/example",
+			"circuits": [
+				{
+					"circuit": "OneHintOutputUnused",
+					"gnark": "v0.10.0",
+					"system": "R1CS",
+					"constraints": 2,
+					"public_inputs": 2,
+					"secret_inputs": 0,
+					"hints_checked": true,
+					"hint_outputs": 2,
+					"unused_in_gnark_hints": 0,
+					"findings": [
+						{
+							"check": "unused-hint-output",
+							"kind": "hint output",
+							"name": "github.com/da1suk8/gnarkspect/example.divMod",
+							"wire": 4,
+							"output": 1,
+							"key": "unused-hint-output:github.com/da1suk8/gnarkspect/example.divMod#1",
+							"allowed": false
+						}
+					]
+				},
+				{
+					"circuit": "OneInputUnused",
+					"gnark": "v0.10.0",
+					"system": "R1CS",
+					"constraints": 2,
+					"public_inputs": 2,
+					"secret_inputs": 1,
+					"hints_checked": true,
+					"hint_outputs": 0,
+					"unused_in_gnark_hints": 0,
+					"findings": [
+						{
+							"check": "unconstrained-input",
+							"kind": "public",
+							"name": "Nonce",
+							"wire": 2,
+							"key": "unconstrained-input:Nonce",
+							"allowed": false,
+							"position": {
+								"file": "circuit.go",
+								"line": 37,
+								"column": 2
+							}
+						}
+					]
+				}
+			]
+		}
+	]
+}
+```
+
+- `exit_status` is the status the command exits with, which means what it
+  means without `-json`. It is in the document because `go run` makes every
+  failure a 1.
+- `summary` counts circuits, like the last line of the report.
+- A circuit that was checked has the numbers of its summary line, and
+  `findings`, a list that may be empty. `system` is `R1CS` or `SparseR1CS`.
+  The `note:` line of a SparseR1CS report is not in the document; `system` and
+  the `kind` of a finding say what it is about. When `hints_checked` is false,
+  the hints could not be read and `hint_outputs` is 0.
+- A circuit that could not be checked has `errors` in their place: the text of
+  its `error:` lines. A circuit that was [left out](#leaving-a-circuit-out)
+  has `"skipped": true`, and the `reason` if the file gives one. A package has
+  `errors` of its own when its `GnarkspectCircuits` could not be used.
+- A finding has its `check`; the `kind` of its wire, which is `public`,
+  `secret` or `hint output`; the `name` of the input or of the hint function;
+  the `wire`; and its `key`, which is what `Report.Allow` takes. A hint output
+  has its `output` number as well. An input has the `position` it is declared
+  at, with the file named from the current directory, and no `position` if
+  that was not found; see [What it prints](report.md).
+- An [accepted](#accepting-a-finding) finding is listed with `"allowed": true`.
+- Each finding is listed on its own, under its own name: the inputs and the
+  hint calls that the report puts on one line are not put together here. An
+  entry of the allow file that stands for several inputs marks each of them
+  `"allowed": true`. The unused outputs of gnark's own hints are counted in
+  `unused_in_gnark_hints` and are listed only with `-gnark-hints`, each with
+  `"in_gnark": true`.
+- Entries of the allow file that match nothing are listed in
+  `stale_allow_entries`, each with its `file`, `line` and `message`. They are
+  printed on standard error as well, as without `-json`.
+- A run that fails before it has anything to report prints no document. The
+  reason is on standard error, and the exit status is 2.
+
+## What the command does not do yet
+
+- It looks for circuit types in a package's non-test files. A circuit defined
+  in a `_test.go` file has to be returned by `GnarkspectCircuits` or named with
+  `-circuit`.
+- It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
+  inside one. A module that only builds inside its workspace needs the
+  [test file](test-file.md).
+- It compiles without build tags and with no `frontend.CompileOption` of the
+  project's. The one option it passes is `frontend.IgnoreUnconstrainedInputs()`:
+  a gnark that checks for unconstrained inputs itself would otherwise fail the
+  compile and leave no system to report on. On v0.9.0 to v0.16.5 that option
+  changes nothing.
