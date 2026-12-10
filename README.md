@@ -33,9 +33,10 @@ and SparseR1CS (PLONK):
 It works on circuits in any Go module that pins gnark v0.9.0 to v0.16.5; the
 circuit is compiled by that module's own gnark.
 
-The input check is implemented upstream in
-[Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827).
-gnarkspect follows its rules and is stricter in two places, described under
+The input check is proposed upstream in
+[Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827),
+a pull request that is not merged yet. gnarkspect follows its rules and is
+stricter in two places, described under
 [What counts as constrained](#what-counts-as-constrained). Apart from findings
 that come from those two rules, an unconstrained input reported here is a
 circuit that patch would refuse to compile. For hint outputs that patch logs a
@@ -802,7 +803,12 @@ fail on any finding in `report.Findings` whose `InGnark()` is false.
 What this check does not cover:
 
 - An output that is read is not thereby constrained enough. Deciding that is
-  the harder problem this tool leaves alone.
+  the harder problem `Analyze` leaves alone. The library has a prototype that
+  goes after it one case at a time, `MutateHints`: it solves the system with a
+  witness, replaces what one hint call returned, and reports a replacement
+  that every constraint accepts. The command does not run it yet.
+  [docs/hint-mutation.md](docs/hint-mutation.md) has what it was measured to
+  find and not to find.
 - Only hints made with `NewHint` are checked. gnark has other instructions the
   solver computes without a constraint of their own (lookup tables, and batch
   inversion from v0.15.0). Their outputs are not checked, and a hint
@@ -836,6 +842,8 @@ it is in a release.
   gnark API the implementation is built on.
 - [docs/gnark-versions.md](docs/gnark-versions.md) — what differs between gnark
   releases and how gnarkspect stays compatible with all of them.
+- [docs/hint-mutation.md](docs/hint-mutation.md) — `MutateHints`, a prototype
+  the library has and the command does not: what it finds, and what it misses.
 
 ## License
 

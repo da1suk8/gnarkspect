@@ -96,8 +96,9 @@ Measured on 2026-12-09 on the labelled fixtures of
 [shramee/zk-audit](https://github.com/shramee/zk-audit) (`testdata/`), each
 compiled to R1CS on BN254 with the gnark the fixture pins (v0.14.0), with a
 valid assignment made by hand. "Before" is the run of the same day with the
-witness fixed, where 4 of the 6 defective circuits went unseen for the reason
-above; the two safe circuits are the control. The output named is the public
+witness fixed. It saw the defect in 1 of the 6 defective circuits,
+hint-helper: 4 went unseen for the reason above, and limb-unchecked for one of
+its own. The two safe circuits are the control. The output named is the public
 input each circuit's comment calls its result.
 
 | Fixture | Label | Output named | Before: mutations, accepted, findings | After: mutations, accepted, findings |
@@ -113,7 +114,8 @@ input each circuit's comment calls its result.
 | hint-helper, Reading 5 | bug: bits neither boolean nor recomposed | `Parity` | 18, 15, 7 (bits 0 to 6) | 62, 18, 8: the 7, and `Parity` 2 with bit 7 as 2 |
 | limb-unchecked, Amount 2^32 + 5 | bug: high limb never bounded | none: `Amount` is an input | 12, 0, 0 | 12, 0, 0 |
 
-The four that were unseen are seen, and the safe circuits accept nothing new.
+The four that were unseen are seen, which makes 5 of the 6, and the safe
+circuits accept nothing new.
 The finding about the inverse of 0 under Value 0 is the one `IsZero` is known
 for, in the defective and the safe circuit alike; it is `free-hint-output`,
 not a result that moved. `limb-unchecked` needs a mutation that moves the low
