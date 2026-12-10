@@ -216,9 +216,38 @@ Older releases were not measured.
 In Groth16 a committed wire need not appear in any R1C. `Commit(x)` on the
 builder (`frontend.Committer`) records `x` in
 `Groth16Commitment.PrivateCommitted` (or `PublicAndCommitmentCommitted` for
-public wires and earlier commitments) and the proof carries a Pedersen
-commitment to it. Such a wire counts as constrained. The lists also hold
-internal wires, which are not inputs.
+public wires and earlier commitments). The lists also hold internal wires,
+which are not inputs. `CommitmentIndex` is the wire that receives the
+commitment's value, and the hint that computes it takes every committed wire
+as input.
+
+What the commitment binds is narrower than what it lists:
+
+- The proof carries a Pedersen commitment to the wires of `PrivateCommitted`.
+  The basis point of a wire is built from the coefficients the wire has in the
+  constraints, the same way its point in the proving key is. For a wire that
+  is in no constraint it is the point at infinity, and the commitment does not
+  change with the wire. gnark's builder relies on this itself: from v0.11.0 on
+  `Commit` adds a random mask to what a circuit commits to, and writes a
+  constraint on the mask so that the mask has a weight
+  (`frontend/cs/r1cs/api.go`).
+- The verifier computes the value of the commitment wire: a hash of that
+  Pedersen commitment and of the values of `PublicAndCommitmentCommitted`. So
+  the public inputs and earlier commitments in that list reach whatever
+  constraint reads the commitment wire. When none does, the wire's point in
+  the verifying key is the point at infinity and its value is not checked.
+
+gnarkspect's rule follows from the two: a commitment constrains the public
+inputs it includes when a constraint reads it, directly or through a later
+commitment, and never a secret input. `internal/evidence/commitment_test.go`
+has a proof for each case and runs on every supported release.
+
+One thing the rule leaves out. With two or more commitments, the verifier
+checks their proofs of knowledge together, folded with a challenge that is a
+hash of the commitments' values. A proof then fails against another value of
+a committed public input even when no constraint reads its commitment. This
+was seen on v0.9.0 and v0.16.5 and is not pinned by a test. No constraint
+depends on the input there, and it is reported.
 
 In PLONK the builder emits one constraint per committed wire, with a non-zero
 `QL`, so the ordinary walk already marks it.

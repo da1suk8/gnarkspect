@@ -8,6 +8,9 @@
 // so a failure here means gnark changed, not that gnarkspect did.
 // scripts/test-gnark-versions.sh runs them against every supported release.
 //
+// commitment_test.go does the same for an input a circuit only commits to,
+// which is what the rule for Groth16 commitments rests on.
+//
 // What PLONK does with the same circuit is in testdata/plonk: there the forged
 // value is rejected. That test is not part of this package, because its setup
 // cannot be written in one file for every supported gnark. The same script

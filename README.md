@@ -35,11 +35,11 @@ circuit is compiled by that module's own gnark.
 
 The input check is implemented upstream in
 [Consensys-Incorporated/gnark#1827](https://github.com/Consensys-Incorporated/gnark/pull/1827).
-gnarkspect follows its rules and is stricter in one place, described under
+gnarkspect follows its rules and is stricter in two places, described under
 [What counts as constrained](#what-counts-as-constrained). Apart from findings
-that come from that one rule, an unconstrained input reported here is a circuit
-that patch would refuse to compile. For hint outputs that patch logs a warning
-with a count; gnarkspect says which hint and which output.
+that come from those two rules, an unconstrained input reported here is a
+circuit that patch would refuse to compile. For hint outputs that patch logs a
+warning with a count; gnarkspect says which hint and which output.
 
 ## Checking a circuit in another module
 
@@ -678,7 +678,12 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 
 What an unconstrained public input means depends on the proof system:
 
-- Under Groth16 the verifier accepts any value for it.
+- Under Groth16 the verifier accepts any value for it. There is one case
+  where it does not: the input is committed, no constraint reads that
+  commitment, and the circuit has a second commitment. gnark's verifier then
+  checks the commitments together in a way that depends on the input, and
+  rejects another value. As under PLONK, no constraint relates the input to
+  anything.
 - Under PLONK the verifier accepts only the value the proof was made with,
   because every public input enters the equation it checks. But no constraint
   relates that value to anything else in the circuit.
@@ -723,21 +728,35 @@ The rules of upstream's `CheckUnconstrainedWires`:
 - A term with a zero coefficient does not constrain its wire.
 - A wire that is only read as the input of a hint is not constrained. A hint is
   computed by the solver; nothing enforces it.
-- A wire included in a Groth16 commitment is constrained, even if no constraint
-  mentions it.
 - In R1CS, wire 0 holds the constant 1. It is not an input and is never
   reported. In SparseR1CS there is no such wire, and wire 0 is checked like any
   other input.
 
-And one rule upstream does not have, the only place where gnarkspect is
-stricter:
+And two rules where gnarkspect is stricter than upstream. Each can add a
+finding that upstream would not report, and never removes one.
 
 - In an R1CS constraint `L ⋅ R == O`, a factor that is identically zero (it has
   no term with a non-zero coefficient) does not constrain the other factor.
   `L ⋅ 0 == O` only says that `O` is zero, so the wires of `L` are not counted.
   Upstream counts them. gnark's frontend is not known to emit such a
-  constraint; the rule is there so that one would not hide an input. It can
-  add a finding that upstream would not report, and never removes one.
+  constraint; the rule is there so that one would not hide an input.
+- Under Groth16, an input the circuit only commits to (`Commit` of
+  `frontend.Committer`) is constrained in one case: it is public, and a
+  constraint reads the commitment, directly or through a later commitment that
+  includes it. Upstream counts every wire a commitment includes. The other
+  cases are reported:
+  - A public input whose commitment no constraint reads. The verifier hashes
+    the input into the commitment's value, but nothing depends on that value,
+    and a proof verifies against any value of the input.
+  - A secret input, whether or not a constraint reads the commitment. A wire
+    that is in no constraint has no weight in the commitment, so the
+    commitment, and a challenge the circuit takes from it, is the same
+    whatever the input is.
+
+  One constraint that mentions the input is enough to change either.
+  `internal/evidence` shows each case with a proof, on every supported gnark.
+  Under PLONK the builder writes a constraint for every committed wire, and
+  the rules above are all there is.
 
 This is a structural check. It does not ask whether the constraints that
 mention a wire pin it to one value.

@@ -14,12 +14,15 @@
 //
 // The rules for what counts as constrained follow
 // constraint.System.CheckUnconstrainedWires as implemented upstream in
-// Consensys-Incorporated/gnark#1827, with one exception where gnarkspect is
-// stricter: an R1C with a factor that is identically zero does not constrain
-// the other factor (see marker.r1c). Apart from findings that come from that
-// rule, an unconstrained input reported here is a circuit that patch would
-// refuse to compile. A hint output counts as read under the rule that patch
-// uses for its warning.
+// Consensys-Incorporated/gnark#1827, with two exceptions where gnarkspect is
+// stricter. An R1C with a factor that is identically zero does not constrain
+// the other factor (see marker.r1c). And a Groth16 commitment constrains a
+// public input it includes only when a constraint reads the commitment, and
+// never a secret one, where that patch counts every wire a commitment includes
+// (see marker.groth16Commitments). Apart from findings that come from those
+// two rules, an unconstrained input reported here is a circuit that patch
+// would refuse to compile. A hint output counts as read under the rule that
+// patch uses for its warning.
 //
 // Scope: both are structural checks. They report wires that appear in no
 // constraint at all. They do not decide whether the constraints that do mention

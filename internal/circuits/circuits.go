@@ -234,7 +234,8 @@ func (c *ChainedHints) Define(api frontend.API) error {
 // It is the hint counterpart of CommittedInput. In Groth16 no R1C mentions the
 // wire, and the commitment reads it twice over: the wire is in the commitment's
 // list, and the builder also passes it to the hint that computes the
-// commitment's value. Either one is enough for it to count as read.
+// commitment's value. Either one is enough for it to count as read. Read is
+// all it is: the commitment binds it no more than it binds Salt there.
 type CommittedHintOutput struct {
 	Square   frontend.Variable `gnark:",public"`
 	Preimage frontend.Variable `gnark:",secret"`
@@ -272,10 +273,12 @@ func (c *Decomposed) Define(api frontend.API) error {
 	return nil
 }
 
-// CommittedInput reaches Salt only through a commitment. In Groth16 no R1C
-// mentions Salt, yet it is bound: the proof commits to it and the verifier
-// checks that commitment. In PLONK the builder ties each committed wire to the
-// commitment with a constraint of its own.
+// CommittedInput reaches Salt only through a commitment, and a constraint reads
+// that commitment. In Groth16 no R1C mentions Salt, and the commitment does not
+// bind it: the place Salt has in the Pedersen commitment carries the
+// coefficients Salt has in the constraints, and it has none, so the commitment
+// is the same for every Salt. In PLONK the builder ties each committed wire to
+// the commitment with a constraint of its own.
 type CommittedInput struct {
 	Square   frontend.Variable `gnark:",public"`
 	Preimage frontend.Variable `gnark:",secret"`
@@ -294,4 +297,95 @@ func (c *CommittedInput) Define(api frontend.API) error {
 	}
 	api.AssertIsDifferent(commitment, 0)
 	return nil
+}
+
+// ConstrainedCommittedInput is CommittedInput with one line added, a constraint
+// that mentions Salt. Now Salt has a coefficient in the constraints, its place
+// in the Pedersen commitment is not the point at infinity, and the commitment
+// changes with it.
+type ConstrainedCommittedInput struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+	Salt     frontend.Variable `gnark:",secret"`
+}
+
+func (c *ConstrainedCommittedInput) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	commitment, err := commit(api, c.Salt)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(commitment, 0)
+	api.AssertIsDifferent(c.Salt, 0)
+	return nil
+}
+
+// CommittedPublicInput reaches the public input Tag only through a commitment,
+// and a constraint reads that commitment. In Groth16 no R1C mentions Tag, yet
+// it is bound: the verifier hashes Tag into the value of the commitment wire,
+// and the constraint depends on that wire.
+type CommittedPublicInput struct {
+	Square   frontend.Variable `gnark:",public"`
+	Tag      frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *CommittedPublicInput) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	commitment, err := commit(api, c.Tag)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(commitment, 0)
+	return nil
+}
+
+// DiscardedCommitment is CommittedPublicInput with one line removed, the
+// constraint that reads the commitment. In Groth16 nothing depends on the
+// commitment wire now, so nothing depends on Tag: a proof verifies against any
+// value of it. In PLONK the constraint the builder writes for each committed
+// wire is still there.
+type DiscardedCommitment struct {
+	Square   frontend.Variable `gnark:",public"`
+	Tag      frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *DiscardedCommitment) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	_, err := commit(api, c.Tag)
+	return err
+}
+
+// ChainedCommitments commits to Tag, commits to that commitment, and reads the
+// second one. In Groth16 no R1C mentions Tag or the first commitment. Tag is
+// bound all the same: it is hashed into the first commitment's value, which is
+// hashed into the second's, which a constraint reads.
+type ChainedCommitments struct {
+	Square   frontend.Variable `gnark:",public"`
+	Tag      frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *ChainedCommitments) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	first, err := commit(api, c.Tag)
+	if err != nil {
+		return err
+	}
+	second, err := commit(api, first)
+	if err != nil {
+		return err
+	}
+	api.AssertIsDifferent(second, 0)
+	return nil
+}
+
+// commit calls Commit on the builder, which both of gnark's builders have.
+func commit(api frontend.API, v ...frontend.Variable) (frontend.Variable, error) {
+	committer, ok := api.(frontend.Committer)
+	if !ok {
+		return nil, errors.New("builder does not support commitments")
+	}
+	return committer.Commit(v...)
 }

@@ -14,7 +14,8 @@ type marker struct {
 	// outputs of hints live. A wire id past the end is ignored.
 	constrained []bool
 	// readByHint is indexed the same way and records the wires some hint takes
-	// as input. That is not a constraint; see hintInput.
+	// as input, and the wires a Groth16 commitment includes. Neither is a
+	// constraint; see hintInput and groth16Commitments.
 	readByHint []bool
 }
 
@@ -32,10 +33,24 @@ func (m *marker) wire(id int) {
 	}
 }
 
+// isConstrained reports whether the wire has been marked. A wire id out of
+// range has not.
+func (m *marker) isConstrained(id int) bool {
+	return id >= 0 && id < len(m.constrained) && m.constrained[id]
+}
+
 // used reports whether anything reads the wire: a constraint, a Groth16
 // commitment, or a hint.
 func (m *marker) used(id int) bool {
 	return id >= 0 && id < len(m.constrained) && (m.constrained[id] || m.readByHint[id])
+}
+
+// read records that something other than a constraint takes the wire as
+// input: a hint, or a Groth16 commitment, whose value a hint computes.
+func (m *marker) read(id int) {
+	if id >= 0 && id < len(m.readByHint) {
+		m.readByHint[id] = true
+	}
 }
 
 // hintInput records the wires a hint reads through one of its inputs.
@@ -50,9 +65,7 @@ func (m *marker) hintInput(l constraint.LinearExpression) {
 		if t.IsConstant() || t.CoeffID() == constraint.CoeffIdZero {
 			continue
 		}
-		if id := t.WireID(); id >= 0 && id < len(m.readByHint) {
-			m.readByHint[id] = true
-		}
+		m.read(t.WireID())
 	}
 }
 
@@ -95,7 +108,7 @@ func isZero(l constraint.LinearExpression) bool {
 // but marking through one would be a false negative in the direction that
 // matters, so the check is cheap insurance.
 //
-// This is the one rule where gnarkspect is stricter than upstream's
+// This is one of the two rules where gnarkspect is stricter than upstream's
 // CheckUnconstrainedWires, which marks L, R and O independently of each other.
 // It marks a subset of what upstream marks, so it can add a finding but never
 // hide one.
@@ -128,18 +141,54 @@ func (m *marker) sparseR1C(c constraint.SparseR1C) {
 	}
 }
 
-// groth16Commitments marks the wires a Groth16 commitment covers.
+// groth16Commitments applies the rule for the wires Groth16 commitments
+// include. It has to run after every R1C has been marked, because the rule
+// asks whether a constraint reads the commitment.
 //
-// Such a wire is bound by the commitment itself: the proof carries a Pedersen
-// commitment to it and the verifier checks that commitment, whether or not any
-// R1C mentions the wire. The lists hold inputs, internal wires and the wires
-// of earlier commitments alike, and all of them are marked.
+// A commitment constrains a public input, and only when a constraint reads the
+// commitment. The verifier computes the value of the commitment wire itself,
+// by hashing the commitment in the proof together with the public values the
+// commitment includes, so a constraint that reads that wire depends on them.
+// When no constraint reads it, the wire has a zero coefficient in the
+// verifying key and its value changes nothing: a proof verifies against any
+// value of a public input that is only committed.
+//
+// A commitment does not constrain a secret input. The place the wire has in
+// the Pedersen commitment carries the coefficients the wire has in the
+// constraints. For a wire that is in none that is the point at infinity, so
+// neither the commitment nor anything derived from it depends on the wire.
+//
+// A commitment can include an earlier one, and then a constraint that reads
+// the later one depends on what the earlier one includes. gnark only lets a
+// commitment include those made before it, so going through them last to first
+// sees every such chain. An earlier commitment's wire is marked for that, as a
+// constraint would mark it.
+//
+// Every wire a commitment includes counts as read, whichever list it is in.
+// That is the rule for hint outputs and says nothing about inputs.
+//
+// This is the other rule where gnarkspect is stricter than upstream's
+// CheckUnconstrainedWires, which marks every wire a commitment includes. It
+// marks a subset of those, so it can add a finding but never hide one.
+// internal/evidence has a proof for each case.
+//
+// With two or more commitments in a circuit, gnark's verifier folds their
+// proofs of knowledge with a challenge derived from the commitments' values,
+// and a proof then fails against another value of a public input that is
+// only committed. No constraint depends on the input there either, and the
+// rule does not count on it.
 func (m *marker) groth16Commitments(cs constraint.Groth16Commitments) {
-	for i := range cs {
-		for _, w := range cs[i].PublicAndCommitmentCommitted {
-			m.wire(w)
-		}
+	for i := len(cs) - 1; i >= 0; i-- {
 		for _, w := range cs[i].PrivateCommitted {
+			m.read(w)
+		}
+		for _, w := range cs[i].PublicAndCommitmentCommitted {
+			m.read(w)
+		}
+		if !m.isConstrained(cs[i].CommitmentIndex) {
+			continue
+		}
+		for _, w := range cs[i].PublicAndCommitmentCommitted {
 			m.wire(w)
 		}
 	}

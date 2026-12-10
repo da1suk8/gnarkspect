@@ -83,8 +83,9 @@ func TestR1CConstrainsBothOperandsAndOutput(t *testing.T) {
 	assertUnmarked(t, got)
 }
 
-// The two tests below pin the one rule where gnarkspect is stricter than
-// upstream's CheckUnconstrainedWires, which would mark the non-zero factor.
+// The two tests below pin one of the two rules where gnarkspect is stricter
+// than upstream's CheckUnconstrainedWires, which would mark the non-zero
+// factor. The other is the rule for Groth16 commitments, further down.
 
 func TestR1CWithZeroFactorDoesNotConstrainTheOther(t *testing.T) {
 	// L ⋅ 0 == O degenerates to 0 == O and says nothing about L.
@@ -162,42 +163,111 @@ func TestSparseR1CLinearTermsConstrainTheirWires(t *testing.T) {
 	assertUnmarked(t, got, 0)
 }
 
-func TestGroth16CommitmentConstrainsCommittedInputs(t *testing.T) {
-	// Five inputs: wire 0 is the constant, 1 and 2 are public, 3 and 4 secret.
-	// The commitment covers one public and one secret input. Wires 7 and 9 are
-	// past the end of this marker and must be ignored.
-	got := unmarked(5, func(m *marker) {
+// The tests below share one layout. Wire 0 is the constant, 1 and 2 are public
+// inputs, 3 and 4 secret ones. The internal wires follow: 5 is the output of a
+// hint, 6 and 7 are the wires of two commitments. Analyze marks the constraints
+// first and applies the commitment rule after, and so do these.
+
+func TestGroth16CommitmentAConstraintReadsConstrainsItsPublicInputs(t *testing.T) {
+	// The commitment includes a public and a secret input, and a constraint
+	// reads it. Only the public one is constrained by that. Wires 11 and 12
+	// are past the end of this marker and must be ignored.
+	got := unmarked(8, func(m *marker) {
+		m.linearExpression(constraint.LinearExpression{term(constraint.CoeffIdOne, 6)})
 		m.groth16Commitments(constraint.Groth16Commitments{{
-			PublicAndCommitmentCommitted: []int{2, 7},
-			PrivateCommitted:             []int{4, 9},
+			PublicAndCommitmentCommitted: []int{2, 11},
+			PrivateCommitted:             []int{4, 12},
+			CommitmentIndex:              6,
+			NbPublicCommitted:            1,
+		}})
+	})
+	assertUnmarked(t, got, 0, 1, 3, 4, 5, 7)
+}
+
+func TestGroth16CommitmentNobodyReadsConstrainsNothing(t *testing.T) {
+	got := unmarked(8, func(m *marker) {
+		m.groth16Commitments(constraint.Groth16Commitments{{
+			PublicAndCommitmentCommitted: []int{2},
+			PrivateCommitted:             []int{4},
+			CommitmentIndex:              6,
+			NbPublicCommitted:            1,
+		}})
+	})
+	assertUnmarked(t, got, 0, 1, 2, 3, 4, 5, 6, 7)
+
+	// A commitment whose wire is out of range has not been read either.
+	got = unmarked(5, func(m *marker) {
+		m.groth16Commitments(constraint.Groth16Commitments{{
+			PublicAndCommitmentCommitted: []int{2},
 			CommitmentIndex:              10,
 			NbPublicCommitted:            1,
 		}})
 	})
-	assertUnmarked(t, got, 0, 1, 3)
+	assertUnmarked(t, got, 0, 1, 2, 3, 4)
 }
 
-func TestGroth16CommitmentReadsInternalWires(t *testing.T) {
-	// The marker Analyze uses covers every wire, so a committed internal wire,
-	// such as the output of a hint, is in range and counts as read.
-	m := newMarker(10)
-	m.groth16Commitments(constraint.Groth16Commitments{{PrivateCommitted: []int{9}}})
-	if !m.used(9) {
-		t.Error("a committed internal wire does not count as used")
+func TestGroth16CommitmentIsReadThroughALaterOne(t *testing.T) {
+	// The second commitment includes the first, and public input 1 of its
+	// own. A constraint reads the second alone.
+	chain := constraint.Groth16Commitments{
+		{PublicAndCommitmentCommitted: []int{2}, CommitmentIndex: 6, NbPublicCommitted: 1},
+		{PublicAndCommitmentCommitted: []int{1, 6}, CommitmentIndex: 7, NbPublicCommitted: 1},
 	}
-	if m.used(8) {
-		t.Error("a wire next to a committed one counts as used")
-	}
-}
-
-func TestGroth16CommitmentsAreAllVisited(t *testing.T) {
-	got := unmarked(4, func(m *marker) {
-		m.groth16Commitments(constraint.Groth16Commitments{
-			{PrivateCommitted: []int{1}},
-			{PrivateCommitted: []int{3}},
-		})
+	got := unmarked(8, func(m *marker) {
+		m.linearExpression(constraint.LinearExpression{term(constraint.CoeffIdOne, 7)})
+		m.groth16Commitments(chain)
 	})
-	assertUnmarked(t, got, 0, 2)
+	assertUnmarked(t, got, 0, 3, 4, 5)
+
+	// With the second one discarded nothing is constrained. The first is
+	// read, by the second, and that is not a constraint.
+	m := newMarker(8)
+	m.groth16Commitments(chain)
+	for wire, constrained := range m.constrained {
+		if constrained {
+			t.Errorf("wire %d is constrained by a chain of commitments no constraint reads", wire)
+		}
+	}
+	if !m.used(6) {
+		t.Error("a commitment a later one includes does not count as used")
+	}
+	if m.used(7) {
+		t.Error("a commitment nothing reads counts as used")
+	}
+
+	// A constraint that reads the first one says nothing about what only the
+	// second one includes.
+	got = unmarked(8, func(m *marker) {
+		m.linearExpression(constraint.LinearExpression{term(constraint.CoeffIdOne, 6)})
+		m.groth16Commitments(chain)
+	})
+	assertUnmarked(t, got, 0, 1, 3, 4, 5, 7)
+}
+
+func TestGroth16CommitmentReadsEveryWireItIncludes(t *testing.T) {
+	// A committed wire counts as read, which is what the check of hint outputs
+	// asks, whether or not a constraint reads the commitment. It is not
+	// constrained by that.
+	m := newMarker(8)
+	m.groth16Commitments(constraint.Groth16Commitments{{
+		PublicAndCommitmentCommitted: []int{2},
+		PrivateCommitted:             []int{4, 5},
+		CommitmentIndex:              6,
+		NbPublicCommitted:            1,
+	}})
+	for _, wire := range []int{2, 4, 5} {
+		if !m.used(wire) {
+			t.Errorf("committed wire %d does not count as used", wire)
+		}
+		if m.isConstrained(wire) {
+			t.Errorf("committed wire %d is constrained", wire)
+		}
+	}
+	for _, wire := range []int{1, 3, 6, 7} {
+		if m.used(wire) {
+			t.Errorf("wire %d counts as used", wire)
+		}
+	}
 }
 
 func TestNoGroth16CommitmentMarksNothing(t *testing.T) {

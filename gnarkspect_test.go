@@ -91,11 +91,12 @@ func TestAnalyze(t *testing.T) {
 		{"unconstrained secret input", &circuits.UnconstrainedSecretInput{}, []string{"Unused"}, nil},
 		{"fully constrained", &circuits.FullyConstrained{}, nil, nil},
 		{"one added constraint is enough", &circuits.ConstrainedPublicInput{}, nil, nil},
-		// The three rules below are where a naive walk and upstream's
-		// CheckUnconstrainedWires could disagree.
+		// The two rules below are where a naive walk and upstream's
+		// CheckUnconstrainedWires could disagree. The rule for commitments is
+		// a third; TestAnalyzeCommitments has it, because there the two
+		// shapes differ.
 		{"hint input is not a constraint", &circuits.HintInputOnly{}, []string{"Unused"}, nil},
 		{"constrained through a decomposition", &circuits.Decomposed{}, nil, nil},
-		{"committed input is constrained", &circuits.CommittedInput{}, nil, nil},
 		// Hint outputs.
 		{"hint output nobody reads", &circuits.UnusedHintOutput{}, nil, []string{"PairHint#1"}},
 		{"one added constraint reads it", &circuits.UsedHintOutputs{}, nil, nil},
@@ -155,25 +156,156 @@ func TestFindingKinds(t *testing.T) {
 	}
 }
 
-// TestCommittedInputIsOnlyInTheCommitment guards the commitment case against
-// passing for the wrong reason. In R1CS no constraint mentions Salt; it is the
-// commitment rule alone that clears it. If gnark started emitting a constraint
-// for committed wires, TestAnalyze would keep passing without that rule.
-func TestCommittedInputIsOnlyInTheCommitment(t *testing.T) {
-	ccs, err := circuits.CompileR1CS(&circuits.CommittedInput{})
+// TestAnalyzeCommitments covers the wires a circuit reaches only through
+// Commit. Under Groth16 the commitment constrains a public input when a
+// constraint reads the commitment, and never a secret one; internal/evidence
+// shows each of these with a proof. Under PLONK the builder writes a
+// constraint for every committed wire, so nothing here is reported.
+func TestAnalyzeCommitments(t *testing.T) {
+	cases := []struct {
+		name    string
+		circuit frontend.Circuit
+		r1cs    []string // unconstrained inputs under Groth16
+	}{
+		{"secret input, commitment read", &circuits.CommittedInput{}, []string{"Salt"}},
+		{"secret input, also in a constraint", &circuits.ConstrainedCommittedInput{}, nil},
+		{"public input, commitment read", &circuits.CommittedPublicInput{}, nil},
+		{"public input, commitment discarded", &circuits.DiscardedCommitment{}, []string{"Tag"}},
+		{"public input, read through a second commitment", &circuits.ChainedCommitments{}, nil},
+	}
+	for _, b := range builders {
+		for _, tc := range cases {
+			b, tc := b, tc
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				r := analyze(t, b.compile, tc.circuit)
+				var want []string
+				if b.shape == gnarkspect.ShapeR1CS {
+					want = tc.r1cs
+				}
+				if got := names(r); !equal(got, want) {
+					t.Errorf("unconstrained inputs = %v, want %v", got, want)
+				}
+				if (r.Err() != nil) != (len(want) > 0) {
+					t.Errorf("Err() = %v, want non-nil = %v", r.Err(), len(want) > 0)
+				}
+			})
+		}
+	}
+}
+
+// TestDiscardedCommitmentIsAnUnusedHintOutput is the other finding of a
+// commitment nobody reads. gnark computes the commitment's value with a hint,
+// and under Groth16 that output is then a wire nothing reads. The name gnark
+// records for that hint differs from one release to the next, so the finding
+// is recognised by its wire.
+func TestDiscardedCommitmentIsAnUnusedHintOutput(t *testing.T) {
+	ccs, err := circuits.CompileR1CS(&circuits.DiscardedCommitment{})
 	if err != nil {
 		t.Fatalf("compile: %v", err)
 	}
-	salt := -1
-	for w := 0; w < ccs.GetNbPublicVariables()+ccs.GetNbSecretVariables(); w++ {
-		if ccs.VariableToString(w) == "Salt" {
-			salt = w
+	commitments := ccs.GetCommitments().(constraint.Groth16Commitments)
+	if len(commitments) != 1 {
+		t.Fatalf("%d commitments, want 1", len(commitments))
+	}
+	r, err := gnarkspect.Analyze(ccs)
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	var wires []int
+	for _, f := range r.Findings {
+		if f.Check == gnarkspect.CheckUnusedHintOutput {
+			wires = append(wires, f.Wire)
 		}
 	}
-	if salt < 0 {
-		t.Fatal("no input named Salt")
+	if len(wires) != 1 || wires[0] != commitments[0].CommitmentIndex {
+		t.Errorf("unused hint outputs at wires %v, want the commitment's wire %d alone", wires, commitments[0].CommitmentIndex)
 	}
 
+	// Read by a constraint or by a later commitment, the wire is in use.
+	for _, c := range []frontend.Circuit{&circuits.CommittedPublicInput{}, &circuits.ChainedCommitments{}} {
+		if got := unusedHints(analyze(t, circuits.CompileR1CS, c)); len(got) != 0 {
+			t.Errorf("%T: unused hint outputs = %v, want none", c, got)
+		}
+	}
+}
+
+// TestCommittedInputsAreOnlyInTheCommitment guards the commitment cases against
+// passing for the wrong reason. In R1CS no constraint mentions the committed
+// input of these circuits; it is the commitment rule alone that decides. If
+// gnark started emitting a constraint for committed wires, the tests above
+// would say nothing about that rule any more.
+func TestCommittedInputsAreOnlyInTheCommitment(t *testing.T) {
+	cases := []struct {
+		circuit frontend.Circuit
+		input   string
+		public  bool
+	}{
+		{&circuits.CommittedInput{}, "Salt", false},
+		{&circuits.CommittedPublicInput{}, "Tag", true},
+		{&circuits.DiscardedCommitment{}, "Tag", true},
+		{&circuits.ChainedCommitments{}, "Tag", true},
+	}
+	for _, tc := range cases {
+		ccs, err := circuits.CompileR1CS(tc.circuit)
+		if err != nil {
+			t.Fatalf("%T: compile: %v", tc.circuit, err)
+		}
+		input := -1
+		for w := 0; w < ccs.GetNbPublicVariables()+ccs.GetNbSecretVariables(); w++ {
+			if ccs.VariableToString(w) == tc.input {
+				input = w
+			}
+		}
+		if input < 0 {
+			t.Fatalf("%T: no input named %s", tc.circuit, tc.input)
+		}
+		if mentioned(t, ccs, input) {
+			t.Fatalf("%T: a constraint mentions %s; this test no longer covers the commitment rule", tc.circuit, tc.input)
+		}
+
+		commitments := ccs.GetCommitments().(constraint.Groth16Commitments)
+		committed := false
+		for _, c := range commitments {
+			list := c.PrivateCommitted
+			if tc.public {
+				list = c.PublicAndCommitmentCommitted
+			}
+			for _, w := range list {
+				committed = committed || w == input
+			}
+		}
+		if !committed {
+			t.Fatalf("%T: %s is not listed in a Groth16 commitment", tc.circuit, tc.input)
+		}
+	}
+
+	// ChainedCommitments has one more thing to be sure of: no constraint
+	// mentions the first commitment either, and the second one includes it.
+	// Tag is cleared by going from the second commitment to the first.
+	ccs, err := circuits.CompileR1CS(&circuits.ChainedCommitments{})
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	commitments := ccs.GetCommitments().(constraint.Groth16Commitments)
+	if len(commitments) != 2 {
+		t.Fatalf("ChainedCommitments has %d commitments, want 2", len(commitments))
+	}
+	first, second := commitments[0], commitments[1]
+	if mentioned(t, ccs, first.CommitmentIndex) {
+		t.Fatal("a constraint mentions the first commitment; this test no longer covers a chain")
+	}
+	if !mentioned(t, ccs, second.CommitmentIndex) {
+		t.Fatal("no constraint mentions the second commitment")
+	}
+	if len(second.PublicAndCommitmentCommitted) != 1 || second.PublicAndCommitmentCommitted[0] != first.CommitmentIndex {
+		t.Fatalf("the second commitment includes %v, want the first commitment's wire %d", second.PublicAndCommitmentCommitted, first.CommitmentIndex)
+	}
+}
+
+// mentioned reports whether an R1C of ccs has a term with a non-zero
+// coefficient on the wire.
+func mentioned(t *testing.T, ccs constraint.ConstraintSystem, wire int) bool {
+	t.Helper()
 	sys, ok := ccs.(interface {
 		GetR1CIterator() constraint.R1CIterator
 	})
@@ -184,22 +316,13 @@ func TestCommittedInputIsOnlyInTheCommitment(t *testing.T) {
 	for c := it.Next(); c != nil; c = it.Next() {
 		for _, l := range []constraint.LinearExpression{c.L, c.R, c.O} {
 			for _, term := range l {
-				if !term.IsConstant() && term.WireID() == salt && term.CoeffID() != constraint.CoeffIdZero {
-					t.Fatal("a constraint mentions Salt; this test no longer covers the commitment rule")
+				if !term.IsConstant() && term.WireID() == wire && term.CoeffID() != constraint.CoeffIdZero {
+					return true
 				}
 			}
 		}
 	}
-
-	committed := false
-	for _, c := range ccs.GetCommitments().(constraint.Groth16Commitments) {
-		for _, w := range c.PrivateCommitted {
-			committed = committed || w == salt
-		}
-	}
-	if !committed {
-		t.Fatal("Salt is not listed in a Groth16 commitment")
-	}
+	return false
 }
 
 // TestPublicCountExcludesTheConstantWire pins the difference the two builders
