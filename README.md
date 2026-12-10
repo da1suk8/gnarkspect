@@ -121,7 +121,7 @@ and set up Go:
 
 ```yaml
       - name: gnarkspect
-        run: go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.10.1 -allow gnarkspect.allow
+        run: go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.11.0 -allow gnarkspect.allow
 ```
 
 - Name a release, not `@latest`. A release that reports more would otherwise
@@ -133,7 +133,7 @@ and set up Go:
 
   ```yaml
         run: |
-          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.10.1
+          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.11.0
           gnarkspect -allow gnarkspect.allow
   ```
 
