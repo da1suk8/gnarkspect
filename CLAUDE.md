@@ -36,11 +36,13 @@ not change on its own.
   what it asserts and what the code does.
 - **Keys and exit status are an interface.** Projects keep lists of accepted
   findings by key (`-allow`, `Report.Allow`) and gate CI on the exit status
-  (0 clean, 1 findings, 2 could not check; `docs/command.md`). A change to
-  either is a breaking change: say so, and do not make it as a side effect.
+  (0 clean, 1 findings, 2 could not check; `README.md`, "With one command").
+  A change to either is a breaking change: say so, and do not make it as a
+  side effect.
 - **`go.mod` pins the oldest supported gnark on purpose**
   (`docs/gnark-versions.md`). Do not raise it to make something compile. The
-  same source builds on every supported release, without build tags.
+  same source builds on every supported release: no build tag selects a
+  gnark release.
 - **A tag is never moved or pushed again.** The Go module proxy keeps a
   version forever. Releases are the owner's decision; an agent does not tag.
 - **Findings that look harmless are not hidden by a rule.** A mutation
@@ -56,6 +58,11 @@ The owner gives a goal. An agent takes it to `main` without waiting for a
 review, and the owner reads `main` afterwards. What makes that safe is the
 order below, not the agent's care.
 
+`main` is not a protected branch. That nothing is pushed to it, and that CI
+passed before a merge, are held by this file alone, which is the third place
+on the ladder at the end of this file. Protecting the branch is a repository
+setting, and the owner's.
+
 1. **One change, one branch, one pull request.** Nothing is pushed to `main`.
    A pull request is small enough to be reverted alone; a goal that needs
    more is split.
@@ -67,7 +74,8 @@ order below, not the agent's care.
    conversation that produced it. What it can reproduce is fixed before
    merging; what it cannot reproduce is not a finding.
 4. **The author merges its own pull request**, as a squash whose subject is
-   the pull request's title, once all of these hold for the last commit:
+   the pull request's title and whose body is not the list of the branch's
+   commits, once all of these hold for the last commit:
    every CI job passed; the private check passed, when `CLAUDE.local.md` is
    present and names one for the files changed; the verifier has nothing
    left. A red job is fixed in the change, never by rerunning until it
@@ -79,8 +87,10 @@ goal, hands each piece to its own session and reads what comes back.
 Opened and left for the owner, never merged by an agent:
 
 - a change to a finding's key or to the exit status;
-- a change to what judges a change: `.github/workflows/`, what an existing
-  test asserts, the section "What must not change" above;
+- a change to what judges a change: `.github/workflows/`,
+  `scripts/test-gnark-versions.sh`, what an existing test asserts, the
+  section "What must not change" above, and anything that makes the `verify`
+  skill or the `verifier` ask for less;
 - a change the verifier and the author still disagree on.
 
 Only the owner's: tags and releases, repository settings, and anything sent

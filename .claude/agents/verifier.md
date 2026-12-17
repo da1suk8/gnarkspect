@@ -30,7 +30,7 @@ report to the agent that called you.
      commit messages or the description;
    - an existing test that was deleted, skipped or made to assert less;
    - a finding's key or the exit status that changed, said or unsaid;
-   - `go.mod` raised, or a build tag added;
+   - `go.mod` raised, or a build tag that selects a gnark release;
    - behaviour that changed while `README.md` and `docs/` did not.
 
 ## What to report

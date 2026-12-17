@@ -7,13 +7,16 @@ description: Run gnarkspect's checks and show evidence that a change works. Use 
 
 A change is verified by running the checks below on the working tree, in this
 order, and quoting what they printed. CI (`.github/workflows/test.yml`) runs
-the same commands on every push and pull request.
+them on every pull request and on every push to `main`. A branch that has no
+pull request yet has no CI run.
 
 ## Launch
 
 Go 1.25 or newer on the host (`go version`). Nothing to start. The version
-script downloads other gnark releases the first time it runs; later runs use
-the module cache.
+script downloads other gnark releases the first time it runs, and a newer Go
+toolchain for the releases that need one; later runs use the module cache. It
+fails with `GOTOOLCHAIN=local`. CI sets `GOTOOLCHAIN=auto`, which is also the
+go command's default.
 
 ## Doctor
 
@@ -28,11 +31,18 @@ anything is run: the checks judge the tree, not the diff.
 
 | Check | Command | Time | Run it when |
 |---|---|---|---|
-| format | `test -z "$(gofmt -l .)"` | under 1 s | always |
+| format | `test -z "$(gofmt -l . \| grep -v '^\.claude/')"` | under 1 s | always |
 | vet | `go vet ./... && (cd example && go vet ./...)` | 3 s | always |
 | tests | `go test ./...` | 75 s | always |
 | one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 30 s once the module cache has that release | the library, the command or `example/` changed |
 | every supported gnark | `scripts/test-gnark-versions.sh` | long; CI runs it as one job for each release | before a release, or when the change touches how a constraint system is read |
+
+The format check leaves out `.claude/`, where other sessions keep their
+worktrees: `gofmt -l .` reads them and `go vet` and `go test` do not. CI runs
+`gofmt -l .` on a checkout that has none.
+
+A line `ok ... (cached)` from `go test` counts: the go command prints it only
+when the same files passed before.
 
 `go test ./...` covers the gnark that `go.mod` pins, the oldest supported one,
 and says nothing about newer ones. The version script is what does: for each
@@ -46,7 +56,9 @@ To see the command as a user does, run it on `example/`:
 cd example && go run github.com/da1suk8/gnarkspect/cmd/gnarkspect -lib .. ./...
 ```
 
-It exits with status 1: `example/` has findings on purpose.
+Its last line is `exit status 1`: `example/` has findings on purpose. Read
+that line and not `$?`. `go run` exits with 1 for every failure of the
+program it ran, so the shell sees 1 for status 2 (could not check) as well.
 
 A change to what the command prints is checked against `docs/command.md` and
 `docs/report.md` by reading both: the docs quote the output.
@@ -59,7 +71,7 @@ If `CLAUDE.local.md` is present, run the checks it names as well.
 |---|---|
 | "the change works" | the last lines of `go test ./...` (`ok` for each package) and of the version script, with the versions that were run |
 | "nothing else changed" | `git diff --stat`, and for output changes the before and after of the command on `example/` |
-| "it works on every supported gnark" | the version script without arguments, or the CI run of the pushed commit (`gh run list --commit <sha>`) |
+| "it works on every supported gnark" | the version script without arguments, or the CI run of the pull request's last commit (`gh pr checks <number>`) |
 | "the docs match" | the lines of the doc that quote the changed output |
 
 Not evidence: a build that succeeds, a test that was not run, a check
