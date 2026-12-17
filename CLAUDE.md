@@ -74,8 +74,9 @@ setting, and the owner's.
    conversation that produced it. What it can reproduce is fixed before
    merging; what it cannot reproduce is not a finding.
 4. **The author merges its own pull request**, as a squash whose subject is
-   the pull request's title and whose body is not the list of the branch's
-   commits, once all of these hold for the last commit:
+   the pull request's title and whose body is written as "Writing" below
+   says, not the list of the branch's commits, once all of these hold for
+   the last commit:
    every CI job passed; the private check passed, when `CLAUDE.local.md` is
    present and names one for the files changed; the verifier has nothing
    left. A red job is fixed in the change, never by rerunning until it
@@ -110,6 +111,11 @@ Fix it at the strongest place that can hold it, in this order:
 
 - Commit subjects are one Conventional Commits line (`type(scope): what`).
   A body only for a reason the diff does not show, as `- ` lines.
+- A commit an agent wrote says so in a trailer that names the model, on its
+  own line after the body: `Co-Authored-By: Claude <model> <noreply@anthropic.com>`.
+  The squash that reaches `main` carries it too. This is a tool that checks
+  other people's work, so how it is made is not hidden, and the history can
+  be searched for what a model wrote.
 - Docs and comments say what is true now, in plain sentences. No history of
   how the code got here; that is what `git log` is for.
 - No terms that only make sense inside one conversation.
