@@ -1,0 +1,75 @@
+---
+name: verify
+description: Run gnarkspect's checks and show evidence that a change works. Use before committing any change to the library, the command, the example, the scripts or the docs' examples, and when asked whether the repository is in a releasable state.
+---
+
+# verify
+
+A change is verified by running the checks below on the working tree, in this
+order, and quoting what they printed. CI (`.github/workflows/test.yml`) runs
+the same commands on every push and pull request.
+
+## Launch
+
+Go 1.25 or newer on the host (`go version`). Nothing to start. The version
+script downloads other gnark releases the first time it runs; later runs use
+the module cache.
+
+## Doctor
+
+```bash
+git status --short && go version && go build ./...
+```
+
+A working tree with changes that are not part of the task is said so before
+anything is run: the checks judge the tree, not the diff.
+
+## Drive
+
+| Check | Command | Time | Run it when |
+|---|---|---|---|
+| format | `test -z "$(gofmt -l .)"` | under 1 s | always |
+| vet | `go vet ./... && (cd example && go vet ./...)` | 3 s | always |
+| tests | `go test ./...` | 75 s | always |
+| one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 30 s once the module cache has that release | the library, the command or `example/` changed |
+| every supported gnark | `scripts/test-gnark-versions.sh` | long; CI runs it as one job for each release | before a release, or when the change touches how a constraint system is read |
+
+`go test ./...` covers the gnark that `go.mod` pins, the oldest supported one,
+and says nothing about newer ones. The version script is what does: for each
+release it builds a throwaway module on that gnark, runs the suite there, then
+runs `cmd/gnarkspect` on the circuits of `example/` (plain, `-each`, with its
+own report as the allow list, `-json`, and `-mutate`).
+
+To see the command as a user does, run it on `example/`:
+
+```bash
+cd example && go run github.com/da1suk8/gnarkspect/cmd/gnarkspect -lib .. ./...
+```
+
+It exits with status 1: `example/` has findings on purpose.
+
+A change to what the command prints is checked against `docs/command.md` and
+`docs/report.md` by reading both: the docs quote the output.
+
+If `CLAUDE.local.md` is present, run the checks it names as well.
+
+## Evidence
+
+| Claim | Evidence |
+|---|---|
+| "the change works" | the last lines of `go test ./...` (`ok` for each package) and of the version script, with the versions that were run |
+| "nothing else changed" | `git diff --stat`, and for output changes the before and after of the command on `example/` |
+| "it works on every supported gnark" | the version script without arguments, or the CI run of the pushed commit (`gh run list --commit <sha>`) |
+| "the docs match" | the lines of the doc that quote the changed output |
+
+Not evidence: a build that succeeds, a test that was not run, a check
+described from memory.
+
+A private check's result is reported as counts only. Names of projects,
+files and findings from it are never written in this repository, its commit
+messages or its pull requests.
+
+## Cleanup
+
+The version script removes its throwaway modules. `git status --short` at the
+end shows only the files of the change.

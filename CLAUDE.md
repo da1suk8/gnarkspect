@@ -1,0 +1,105 @@
+# gnarkspect: instructions for agents
+
+gnarkspect checks compiled gnark constraint systems. Its users add it to
+their own modules and CI, so what it prints, the keys of its findings and its
+exit status are things other people's builds depend on.
+
+Changes here are written by coding agents and judged by checks that run
+without a person. This file says what the checks are and what an agent may
+not change on its own.
+
+## How to work here
+
+- Before saying a change works, and before committing it: use the `verify`
+  skill (`.claude/skills/verify/SKILL.md`). It says how to run every check,
+  how long each takes and what counts as evidence.
+- A change to behaviour changes its documentation in the same commit:
+  `README.md` for what a first-time reader needs, `docs/` for the reference
+  (`checks.md`, `command.md`, `report.md`, `hint-mutation.md`, `test-file.md`,
+  `gnark-versions.md`).
+- State what was checked and what was not. "The tests pass" names the
+  commands that ran. A check that was skipped is said to be skipped.
+- If `CLAUDE.local.md` is present, it names checks that are not public. They
+  are part of verifying a change. What they print stays out of this
+  repository; see the next section.
+
+## What must not change, and why
+
+- **Nothing about other people's code.** No name of a project a finding was
+  made in, no file path or circuit name from one, no finding that its
+  maintainers have not published, in code, tests, docs, commit messages,
+  issues or pull requests. This repository is public and a finding is
+  reported to the maintainers first. Evidence from a private check is given
+  as counts ("7 of 7 lines passed"), never as names.
+- **The tests are the judge.** A change may add tests. It does not delete,
+  skip or loosen an existing test to pass. When a test is wrong, stop and say
+  what it asserts and what the code does.
+- **Keys and exit status are an interface.** Projects keep lists of accepted
+  findings by key (`-allow`, `Report.Allow`) and gate CI on the exit status
+  (0 clean, 1 findings, 2 could not check; `docs/command.md`). A change to
+  either is a breaking change: say so, and do not make it as a side effect.
+- **`go.mod` pins the oldest supported gnark on purpose**
+  (`docs/gnark-versions.md`). Do not raise it to make something compile. The
+  same source builds on every supported release, without build tags.
+- **A tag is never moved or pushed again.** The Go module proxy keeps a
+  version forever. Releases are the owner's decision; an agent does not tag.
+- **Findings that look harmless are not hidden by a rule.** A mutation
+  finding that looks like "the value is unused in this branch" has pointed at
+  a real defect before. Group them, explain them, show them.
+- **Out of scope unless the owner says otherwise**: SMT or formal
+  verification of uniqueness, analysis of Go source, proof systems other than
+  gnark. `docs/motivation.md` section 4 says what gnarkspect does not claim.
+
+## From a goal to `main`
+
+The owner gives a goal. An agent takes it to `main` without waiting for a
+review, and the owner reads `main` afterwards. What makes that safe is the
+order below, not the agent's care.
+
+1. **One change, one branch, one pull request.** Nothing is pushed to `main`.
+   A pull request is small enough to be reverted alone; a goal that needs
+   more is split.
+2. **The pull request carries its evidence.** `.github/pull_request_template.md`
+   asks for the commands that ran on the last commit, what they printed and
+   what was not checked. A private check appears as counts.
+3. **Someone who did not write it tries to break it.** The `verifier` agent
+   (`.claude/agents/verifier.md`) gets the pull request and nothing of the
+   conversation that produced it. What it can reproduce is fixed before
+   merging; what it cannot reproduce is not a finding.
+4. **The author merges its own pull request**, as a squash whose subject is
+   the pull request's title, once all of these hold for the last commit:
+   every CI job passed; the private check passed, when `CLAUDE.local.md` is
+   present and names one for the files changed; the verifier has nothing
+   left. A red job is fixed in the change, never by rerunning until it
+   passes and never by changing the job.
+
+An agent that coordinates several changes writes none of them. It splits the
+goal, hands each piece to its own session and reads what comes back.
+
+Opened and left for the owner, never merged by an agent:
+
+- a change to a finding's key or to the exit status;
+- a change to what judges a change: `.github/workflows/`, what an existing
+  test asserts, the section "What must not change" above;
+- a change the verifier and the author still disagree on.
+
+Only the owner's: tags and releases, repository settings, and anything sent
+to the maintainers of another project.
+
+## When something goes wrong twice
+
+Fix it at the strongest place that can hold it, in this order:
+
+1. the code, so the mistake cannot be written;
+2. a test, a vet check or CI, so it cannot be merged;
+3. this file or the skill, so the next agent is told;
+4. the owner noticing in review. Whatever is still here is a candidate to
+   move up.
+
+## Writing
+
+- Commit subjects are one Conventional Commits line (`type(scope): what`).
+  A body only for a reason the diff does not show, as `- ` lines.
+- Docs and comments say what is true now, in plain sentences. No history of
+  how the code got here; that is what `git log` is for.
+- No terms that only make sense inside one conversation.
