@@ -2610,6 +2610,10 @@ type listedPackage struct {
 		Main  bool
 		GoMod string
 	}
+
+	// unparsed says that passedOver could not parse a file of the package,
+	// so the types it found there are not all the package may have.
+	unparsed bool
 }
 
 // listPackages resolves the patterns to packages, which all have to be in the

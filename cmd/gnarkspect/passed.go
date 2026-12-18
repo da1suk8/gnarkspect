@@ -60,7 +60,8 @@ type passedType struct {
 //
 // Like discover, it goes by the syntax. A file that does not parse has none:
 // a test file that is broken is not this command's to complain about, and
-// discover has already answered for the others.
+// discover has already answered for the others. The package is marked as
+// one with such a file, since the types found are then not all it may have.
 func passedOver(p *listedPackage) []passedType {
 	fset := token.NewFileSet()
 	parse := func(names []string) []*ast.File {
@@ -68,6 +69,7 @@ func passedOver(p *listedPackage) []passedType {
 		for _, name := range names {
 			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
 			if err != nil {
+				p.unparsed = true
 				continue
 			}
 			files = append(files, f)
@@ -286,18 +288,21 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 // that is not there: the type is gone, or the run makes a circuit of it now,
 // from its zero value or because a GnarkspectCircuits accounts for it. Left
 // in the file, the entry would keep the run silent the day a type of that
-// name is passed over again. Two entries are not judged: one about a package
-// the run does not check, like any other entry, and one about a type that
-// notGiven dropped because a function did not say what it returns, since
-// the run does not know whether the type is still passed over.
+// name is passed over again. Three entries are not judged: one about a
+// package the run does not check, like any other entry; one about a type
+// that notGiven dropped because a function did not say what it returns,
+// since the run does not know whether the type is still passed over; and one
+// that names no type the run found in a package with a file that did not
+// parse, since the type may be in that file.
 //
 // A "skipped" entry that is stale and whose circuit has the name of a type
 // of left is told what the line for such a type is, unless the file has
 // that line already.
 func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []passedType, given accounted) {
-	inRun := map[string]bool{}
+	inRun, unparsed := map[string]bool{}, map[string]bool{}
 	for _, p := range listed {
 		inRun[p.ImportPath] = true
+		unparsed[p.ImportPath] = p.unparsed
 	}
 	for _, e := range entries {
 		if !inRun[e.pkg] || !e.passed {
@@ -309,7 +314,7 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 				left[i].allowed, found = true, true
 			}
 		}
-		if found {
+		if found || unparsed[e.pkg] {
 			continue
 		}
 		for _, t := range all {

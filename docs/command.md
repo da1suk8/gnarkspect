@@ -288,10 +288,15 @@ gnarkspect -allow gnarkspect.allow
   gnarkspect.allow:3: example.org/zkapp/merkle has no type rootCircuit that the run passes over; delete the line
   ```
 
-- Three entries are not judged: one about a package the run does not check;
+- Four entries are not judged: one about a package the run does not check;
   any of them in a run with `-circuit`, which names no type as passed over;
-  and one about a type that may be accounted for by a `GnarkspectCircuits`
-  that did not return, which the run does not name either.
+  one about a type that may be accounted for by a `GnarkspectCircuits`
+  that did not return, which the run does not name either; and one that
+  names no type the run found in a package with a file that does not parse.
+  The run [reads past such a file](report.md#types-that-were-passed-over)
+  without a word and names none of its types, so the type may be there, and
+  an entry about a type that is gone stays in the file until the file
+  parses again.
 - A run that finds no circuit to check has no report, and says which
   entries of the file match nothing under its error, on standard error:
   these, and every entry about a circuit of a package of the run, which has
