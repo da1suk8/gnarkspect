@@ -162,9 +162,10 @@ before the commands run; its exit status is 1 also when the two differ.
 
 A verifier pass starts from nothing, and every finding costs another pass.
 The inputs below are the ones passes have broken changes with most often: 19
-of the 45 findings made on changes to the command or to a script, up to
-December 2026, were the change run on one of them. Try the ones that fit the
-change, on throwaway files outside the repository. What an input shows is
+of the 45 findings that were not about the wording of rules, up to December
+2026, were the change run on one of them. Try the ones that fit the
+change, on throwaway files outside the repository, after the comparison with
+the last release of the table above. What an input shows is
 fixed, or said in the docs, before the verifier is asked; the pull request
 names the inputs that were tried under "Evidence".
 
@@ -179,8 +180,8 @@ A change to which packages and types the command reads, names or leaves out:
   `GnarkspectCircuits` returns, also when that other package fails;
 - a type declared inside a function under the name of a type of the package;
 - a `Define` declared on a type alias, reached through an embedded type, or
-  with its receiver in parentheses or brackets; a file that imports "C"; a
-  file that dot-imports the package of `API`;
+  with its receiver in brackets (`func (c *(T)) Define`); a file that imports
+  "C"; a file that dot-imports the package of `API`;
 - a `GnarkspectCircuits` that panics;
 - two packages that fail in one run: is the order of what is printed fixed?
 - a name in the checked package that the generated test also uses (`result`,
