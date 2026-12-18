@@ -476,6 +476,41 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 - A run that fails before it has anything to report prints no document. The
   reason is on standard error, and the exit status is 2.
 
+## A package that does not load
+
+The command first has the go command list the packages it is given
+(`go list`). When that fails, the run stops there: no package is checked,
+there is no report, and the exit status is 2. It fails when the go command
+cannot load one of the packages, for example because a file imports a
+package that no module of `go.mod` provides, and it fails for the whole
+module when `go.mod` itself has to change first.
+
+Standard error then has the go command's own errors, which say what is
+wrong and often what to run. When some of the packages did load, one more
+line follows them:
+
+```
+gnarkspect: go list ./...: exit status 1
+tool/gen.go:3:8: no required module provides package example.org/zkapp/gone; to add it:
+	go get example.org/zkapp/gone
+Nothing was checked: the run stops when the go command cannot load a package it is given. It loaded 4 of the packages matching ./...; a run that names those and not the rest does not stop here.
+```
+
+A package counts as loaded when it is one of the module and neither it nor
+a package it imports has an error. So when the package that does not load
+is not one to check, a tool or an example, the circuits are checked by
+naming their packages in place of `./...`, with any pattern the go command
+takes:
+
+```bash
+go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest ./circuit/...
+```
+
+The line is there when the go command listed a package that loaded. After
+some errors it lists none, a file that does not start with a `package` line
+is one, and the line is then not there, whether or not a run of fewer
+packages would get further.
+
 ## What the command does not do yet
 
 - It looks for circuit types in a package's non-test files. A circuit defined
