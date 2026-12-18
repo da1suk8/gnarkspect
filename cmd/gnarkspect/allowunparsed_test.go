@@ -47,6 +47,41 @@ func (c *Helper) Define(api frontend.API) error {
 	api.AssertIsEqual(c.X, c.Y)
 	return nil
 `
+	// The module of TestRunAllowPassedUnparsedFound. The package gen has a
+	// generic type in a file that parses and the test file that does not,
+	// and the package given returns a circuit of that type.
+	unparsedGen = `package gen
+
+import "github.com/consensys/gnark/frontend"
+
+type Outer[T any] struct{ X, Y frontend.Variable }
+
+func (c *Outer[T]) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	unparsedGenBroken = `package gen
+
+import "github.com/consensys/gnark/frontend"
+
+type Helper struct{ X, Y frontend.Variable }
+
+func (c *Helper) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+`
+	unparsedGivenTest = `package clean
+
+import (
+	"example.org/target/gen"
+	"github.com/consensys/gnark/frontend"
+)
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"Clean": &Clean{}, "OuterInt": &gen.Outer[int]{}}
+}
+`
 	unparsedSyntaxRead = `package syntax
 
 import "github.com/consensys/gnark/frontend"
@@ -74,14 +109,22 @@ func TestPassedOverUnparsed(t *testing.T) {
 	if len(passed) != 1 || passed[0].Name != "read" {
 		t.Errorf("passedOver = %+v, want the type read alone", passed)
 	}
-	if !p.unparsed {
-		t.Error("a package with a test file that does not parse is not marked")
+	if !p.unparsed || p.unparsedExternal {
+		t.Errorf("a package with a test file that does not parse: marked %v, %v; want true, false", p.unparsed, p.unparsedExternal)
 	}
 
 	p = &listedPackage{Dir: dir, ImportPath: "example.org/target/syntax", Name: "syntax",
 		GoFiles: []string{"syntax.go"}, TestGoFiles: []string{"read_test.go"}}
-	if passed := passedOver(p); len(passed) != 1 || p.unparsed {
-		t.Errorf("without the file that does not parse: %d types, marked %v; want 1, false", len(passed), p.unparsed)
+	if passed := passedOver(p); len(passed) != 1 || p.unparsed || p.unparsedExternal {
+		t.Errorf("without the file that does not parse: %d types, marked %v, %v; want 1, false, false", len(passed), p.unparsed, p.unparsedExternal)
+	}
+
+	// The file is one of the external test package: that one is marked, and
+	// the package itself was read in full.
+	p = &listedPackage{Dir: dir, ImportPath: "example.org/target/syntax", Name: "syntax",
+		GoFiles: []string{"syntax.go"}, TestGoFiles: []string{"read_test.go"}, XTestGoFiles: []string{"broken_test.go"}}
+	if passed := passedOver(p); len(passed) != 1 || p.unparsed || !p.unparsedExternal {
+		t.Errorf("the file in the external test package: %d types, marked %v, %v; want 1, false, true", len(passed), p.unparsed, p.unparsedExternal)
 	}
 }
 
@@ -113,6 +156,57 @@ func TestAllowPassedUnparsed(t *testing.T) {
 	}
 	if entries[3].advice != "" {
 		t.Errorf("advice for a type the run did not find: %q", entries[3].advice)
+	}
+}
+
+// TestAllowPassedUnparsedFound: a type the run found is not in a file of the
+// same package that it could not read, so an entry about one that a
+// GnarkspectCircuits accounts for matches nothing, file or no file. The
+// package and its external test package declare their types apart: a type
+// found in one may be in a file of the other as well.
+func TestAllowPassedUnparsedFound(t *testing.T) {
+	listed := []*listedPackage{
+		{ImportPath: "own", unparsed: true},
+		{ImportPath: "ext", unparsedExternal: true},
+		{ImportPath: "both", unparsed: true, unparsedExternal: true},
+	}
+	var all, left []passedType
+	given := newAccounted()
+	for _, p := range listed {
+		// Outer is accounted for, and so not among the types left to name.
+		all = append(all, passedType{Package: p.ImportPath, Name: "Outer", Reason: passedGeneric})
+		given.generic[p.ImportPath] = map[string]bool{"Outer": true}
+		// Ext is in the external test package, which nothing accounts for.
+		ext := passedType{Package: p.ImportPath, Name: "Ext", Reason: passedExternalTest}
+		all, left = append(all, ext), append(left, ext)
+	}
+	entries := []*allowEntry{
+		{pkg: "own", name: "Outer", passed: true},
+		{pkg: "own", name: "gone", passed: true},
+		{pkg: "ext", name: "Outer", passed: true},
+		{pkg: "ext", name: "gone", passed: true},
+		{pkg: "both", name: "Outer", passed: true},
+		{pkg: "own", name: "Ext", passed: true},
+	}
+	allowPassed(entries, listed, all, left, given)
+	want := []string{
+		// Found in the package itself, whose file did not parse.
+		"own has no type Outer that the run passes over",
+		"",
+		// Found in the package itself; the file is of the external test
+		// package, which may have an Outer of its own.
+		"",
+		"",
+		"",
+		"",
+	}
+	for i, want := range want {
+		if entries[i].stale != want {
+			t.Errorf("entry %d: stale %q, want %q", i, entries[i].stale, want)
+		}
+	}
+	if !left[0].allowed || left[1].allowed || left[2].allowed {
+		t.Errorf("allowed = %v, %v, %v; want true, false, false", left[0].allowed, left[1].allowed, left[2].allowed)
 	}
 }
 
@@ -184,6 +278,44 @@ passed over: fixture
 			stderr:     "gnarkspect: no type in example.org/target/syntax has a Define(frontend.API) error method",
 			notStdouts: []string{"note:"},
 			notStderrs: []string{"both.txt", "note:"},
+		},
+	})
+}
+
+// TestRunAllowPassedUnparsedFound: the run found the generic type in a file
+// that parses and knows another package returns a circuit of it, so the
+// entry about it matches nothing, as it does when every file parses. The
+// entry about the type in the file that does not parse is not judged.
+func TestRunAllowPassedUnparsedFound(t *testing.T) {
+	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
+		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
+	}
+	dir := targetModule(t)
+	write(t, filepath.Join(dir, "clean", "clean.go"), unparsedClean)
+	write(t, filepath.Join(dir, "clean", "given_test.go"), unparsedGivenTest)
+	write(t, filepath.Join(dir, "gen", "outer.go"), unparsedGen)
+	write(t, filepath.Join(dir, "gen", "broken_test.go"), unparsedGenBroken)
+	enter(t, dir)
+
+	file := filepath.Join(t.TempDir(), "found.txt")
+	write(t, file, "# example.org/target/gen\npassed over: Outer\npassed over: Helper\n")
+
+	runCasesIn(t, dir, []runCase{
+		{
+			name:       "no allow file",
+			args:       []string{"./clean", "./gen"},
+			code:       exitClean,
+			stdout:     []string{"== Clean\n", "== OuterInt\n"},
+			notStdouts: []string{"note:"},
+		},
+		{
+			name:       "an entry about a type the run found and that is accounted for",
+			args:       []string{"-allow", file, "./clean", "./gen"},
+			code:       exitError,
+			stdout:     []string{"== Clean\n", "== OuterInt\n"},
+			stderr:     file + ":2: example.org/target/gen has no type Outer that the run passes over; delete the line\n",
+			notStdouts: []string{"note:"},
+			notStderrs: []string{"found.txt:3:"},
 		},
 	})
 }

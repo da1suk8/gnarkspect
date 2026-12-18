@@ -296,7 +296,10 @@ gnarkspect -allow gnarkspect.allow
   The run [reads past such a file](report.md#types-that-were-passed-over)
   without a word and names none of its types, so the type may be there, and
   an entry about a type that is gone stays in the file until the file
-  parses again.
+  parses again. An entry about a type the run did find is judged: a file of
+  the package cannot declare that name again. The package and its external
+  test package declare their types apart, so a type found in one does not
+  answer for a file of the other that does not parse.
 - A run that finds no circuit to check has no report, and says which
   entries of the file match nothing under its error, on standard error:
   these, and every entry about a circuit of a package of the run, which has
