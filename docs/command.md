@@ -362,13 +362,13 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   printed on standard error as well, as without `-json`.
 - With `-mutate`, a circuit that has a witness has `mutations` as well, and
   `summary` has `mutation`; see [hint-mutation.md](hint-mutation.md#json).
-- `passed_over` lists the types that have a `Define` method and that the run
-  made no circuit of; see
+- `passed_over` lists the types the text report names as passed over, which
+  have a `Define` method and no circuit in the run; see
   [Types that were passed over](report.md#types-that-were-passed-over). Each
   has its `package`, its `type`, the `reason`, which is `test-file`, `generic`
   or `external-test-package`, and the `position` it is declared at, written
-  like that of an input. The list is not there when no type was passed over,
-  and `summary` does not count it:
+  like that of an input. The list is not there when the run names none, and
+  `summary` does not count it:
 
   ```json
   	"passed_over": [

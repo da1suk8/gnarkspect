@@ -78,6 +78,10 @@ func passedOver(p *listedPackage) []passedType {
 	scan := func(files, scope []*ast.File, reason func(generic bool) string) {
 		api := apiAliases(scope)
 		declared := map[string]token.Pos{}
+		// A method written on an alias (type helper = real) is a method of
+		// the type the alias stands for, and that is the name a circuit of
+		// it is reported and given under.
+		alias := map[string]string{}
 		for _, f := range scope {
 			for _, decl := range f.Decls {
 				gen, ok := decl.(*ast.GenDecl)
@@ -85,8 +89,15 @@ func passedOver(p *listedPackage) []passedType {
 					continue
 				}
 				for _, spec := range gen.Specs {
-					if ts, ok := spec.(*ast.TypeSpec); ok {
-						declared[ts.Name.Name] = ts.Name.Pos()
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok {
+						continue
+					}
+					declared[ts.Name.Name] = ts.Name.Pos()
+					if ts.Assign.IsValid() {
+						if target, _ := receiverName(ts.Type); target != "" {
+							alias[ts.Name.Name] = target
+						}
 					}
 				}
 			}
@@ -103,6 +114,13 @@ func passedOver(p *listedPackage) []passedType {
 				name, generic := receiverName(fn.Recv.List[0].Type)
 				if name == "" {
 					continue
+				}
+				for i := 0; i < len(alias); i++ {
+					target, ok := alias[name]
+					if !ok {
+						break
+					}
+					name = target
 				}
 				why := reason(generic)
 				if why == "" {
@@ -185,12 +203,19 @@ unwrap:
 // import path. unknown has the packages whose function did not say,
 // because it failed or because the generated test that calls it did not run:
 // what it returns is not known, so none of the types it could return is said
-// to be missing. A type of an external test package is out of that function's
-// reach and stays.
+// to be missing. That goes for the types of its own package, and for the
+// generic types that any package of the run declares in a non-test file,
+// which the function of another package can return a circuit of. A type of
+// an external test package is out of every such function's reach and stays.
 func notGiven(passed []passedType, given map[string]map[string]bool, unknown map[string]bool) []passedType {
+	someUnknown := false
+	for _, is := range unknown {
+		someUnknown = someUnknown || is
+	}
 	var left []passedType
 	for _, t := range passed {
-		if t.Reason != passedExternalTest && (given[t.Package][t.Name] || unknown[t.Package]) {
+		elsewhere := t.Reason == passedGeneric && !strings.HasSuffix(t.file, "_test.go")
+		if t.Reason != passedExternalTest && (given[t.Package][t.Name] || unknown[t.Package] || (elsewhere && someUnknown)) {
 			continue
 		}
 		left = append(left, t)

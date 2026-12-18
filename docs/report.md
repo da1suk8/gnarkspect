@@ -169,7 +169,9 @@ did not return, because it failed (`error: GnarkspectCircuits: ...`) or
 because the generated test did not run
 (`error: the generated test did not run`), the run does not know what it
 returns: no type of that package is named but those of its external test
-package. A package without the function has its types named all the same. A run with `-circuit` is of the
+package, and no generic type that a package of the run declares in a
+non-test file, since that function may be the one that returns a circuit of
+it. A package without the function has its types named all the same. A run with `-circuit` is of the
 circuits it names, and has no such lines.
 
 The lines are not findings and not errors. They are not counted in the last
@@ -197,7 +199,9 @@ starts with `//go:build integration` is named only by a run that has the tag,
 as with `GOFLAGS=-tags=integration`.
 
 Both searches go by what is written: a method named `Define`, declared on
-the type by its name, in a file they read. A type is in no line, neither
+the type by its name, in a file they read. A `Define` written on an alias
+of a type of the package (`type helper = real`) is taken for the type's, and
+the type is named as `real`. A type is in no line, neither
 compiled nor named, when:
 
 - it has `Define` through a type it embeds, as

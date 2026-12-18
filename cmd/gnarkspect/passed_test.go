@@ -55,6 +55,13 @@ type genericHelper[T any] struct{}
 
 func (c *genericHelper[T]) Define(api frontend.API) error { return nil }
 
+// A method written on an alias is a method of the type it stands for.
+type aliased struct{}
+
+type viaAlias = aliased
+
+func (c *viaAlias) Define(api frontend.API) error { return nil }
+
 // Brackets in a receiver, which gofmt leaves as they are.
 type bracketed struct{}
 
@@ -123,6 +130,7 @@ func TestPassedOver(t *testing.T) {
 		{"helper", passedTestFile, "a_test.go", lineOf(t, passedTests, "type helper ")},
 		{"named", passedTestFile, "a_test.go", lineOf(t, passedTests, "type named ")},
 		{"genericHelper", passedGeneric, "a_test.go", lineOf(t, passedTests, "type genericHelper[")},
+		{"aliased", passedTestFile, "a_test.go", lineOf(t, passedTests, "type aliased ")},
 		{"bracketed", passedTestFile, "a_test.go", lineOf(t, passedTests, "type bracketed ")},
 		{"bracketedGeneric", passedGeneric, "a_test.go", lineOf(t, passedTests, "type bracketedGeneric[")},
 		{"outside", passedExternalTest, "x_test.go", lineOf(t, passedExternal, "type outside ")},
@@ -177,6 +185,25 @@ func TestNotGiven(t *testing.T) {
 	}
 	if want := []string{"a.outside", "b.helper"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("notGiven, the function of a not called = %v, want %v", got, want)
+	}
+
+	// It may be the one that returns a circuit of a generic type another
+	// package declares in a non-test file. One declared in a test file it
+	// cannot reach.
+	elsewhere := []passedType{
+		{Package: "b", Name: "Shared", Reason: passedGeneric, file: "b.go"},
+		{Package: "b", Name: "inTests", Reason: passedGeneric, file: "b_test.go"},
+		{Package: "b", Name: "helper", Reason: passedTestFile, file: "b_test.go"},
+	}
+	got = nil
+	for _, pt := range notGiven(elsewhere, nil, map[string]bool{"a": true}) {
+		got = append(got, pt.Package+"."+pt.Name)
+	}
+	if want := []string{"b.inTests", "b.helper"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("notGiven, a generic type and the function of another package not called = %v, want %v", got, want)
+	}
+	if got := notGiven(elsewhere, nil, map[string]bool{"a": false}); len(got) != len(elsewhere) {
+		t.Errorf("notGiven, every function called = %d types, want all %d", len(got), len(elsewhere))
 	}
 }
 
@@ -704,6 +731,15 @@ func TestRunPassedOver(t *testing.T) {
 			code:       exitClean,
 			stdout:     []string{"# example.org/target/app\n== Plain\n", "== Shared/int\ngnarkspect: gnark v0.9.0, R1CS, "},
 			notStdouts: []string{"passed over", "note:", "error:"},
+		},
+		{
+			// A function that failed may be the one that returns a circuit
+			// of the generic type, and the run does not say that none does.
+			name:       "a generic type and a package whose GnarkspectCircuits panics",
+			args:       []string{"./lib", "./failed"},
+			code:       exitError,
+			stdout:     []string{"# example.org/target/failed\nerror: GnarkspectCircuits: panic: assignment to entry in nil map\n"},
+			notStdouts: []string{"passed over", "note:", "Shared ("},
 		},
 		{
 			// Alone, the package of the generic type has nothing to check,
