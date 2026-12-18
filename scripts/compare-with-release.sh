@@ -23,10 +23,13 @@
 # Both are run in the same throwaway module, once for each gnark: the one
 # go.mod pins and the newest one in the list of scripts/test-gnark-versions.sh,
 # unless gnark versions are named after the tag. The module holds copies of
-# the circuits of example/ and of internal/circuits/ as they are in the
-# working tree, and the packages written at "The packages" below. The copy of
-# internal/circuits/ gets a witness for each of its circuits that is there to
-# be solved. Nothing in this repository is written to.
+# the Go files of example/ and of internal/circuits/ as they are in the
+# working tree, and the packages written at "The packages" below. Left out of
+# the copy is gnarkspect_test.go of example/, which imports gnarkspect. A Go
+# file in a directory below the two would not be copied, so the script stops
+# when there is one. The copy of internal/circuits/ gets a witness for each of
+# its circuits that is there to be solved. Nothing in this repository is
+# written to.
 #
 # The list at "The invocations" below is run with both builds. Each entry is
 # run twice by each build: as it is written, and with -json in front. For an
@@ -59,8 +62,8 @@
 #
 # An entry is in the list to get one exit status, which the list has in front
 # of it: a report with findings, a report without, or a refusal. When both
-# builds exit with the same status and it is another one, the line starts
-# with "UNFIT": the entry no longer tests what it was written for, as when a
+# builds exit with the same status and it is another one, as written or with
+# -json, the line starts with "UNFIT": the entry no longer tests what it was written for, as when a
 # circuit it names was renamed and both builds fail on it alike. Then the
 # script exits with 2, whatever the other entries say, and the packages or
 # the list have to be brought back in step with the working tree. For the
@@ -78,12 +81,19 @@
 #
 #   - the directory a build's source is in becomes <gnarkspect>, and a line
 #     number that follows a file under it becomes <line>;
-#   - the temporary directory a run makes becomes <tmp>;
+#   - the temporary directory a run makes becomes <tmp>, written from the
+#     root or, as the go command writes a path that is shorter that way, from
+#     the directory the run is in;
 #   - a line number in the test file the command generates becomes <line>;
 #   - the time `go test` prints after a package becomes <time>;
-#   - the directory this script keeps an allow file in becomes <run>;
+#   - the directory this script keeps the files of one run in becomes <run>,
+#     and the directory it keeps everything else in becomes <compare>;
 #   - in the -json run, a comma at the end of a line is dropped, so that a
 #     field which gained a field after it is the same line.
+#
+# The two commands are built with -trimpath=false, whatever GOFLAGS says: a
+# command that does not know where its source is cannot check with the
+# library it was built from.
 #
 # What is not compared
 #
@@ -117,9 +127,42 @@ gnark=github.com/consensys/gnark
 tmp=
 compared=0
 said=0
+# stop_runs ends what this script started and is still running: on a signal
+# the entries in the background would go on, and write into the directory
+# that is being removed. It looks more than once, because a process that is
+# ending may have started another.
+stop_runs() {
+	local all pid pids alive round
+	for round in 1 2 3 4 5; do
+		all=$(ps -A -o pid= -o ppid= 2>/dev/null) || return 0
+		pids=$(awk -v root=$$ '
+			{ parent[$1] = $2 }
+			END {
+				for (pid in parent) {
+					up = pid
+					while (up in parent && up != root && parent[up] != up) up = parent[up]
+					if (up == root && pid != root) print pid
+				}
+			}' <<<"$all")
+		# The ps above is in the list, and is gone by now.
+		alive=""
+		for pid in $pids; do
+			! kill -0 "$pid" 2>/dev/null || alive="$alive $pid"
+		done
+		[ -n "$alive" ] || return 0
+		# shellcheck disable=SC2086
+		kill $alive 2>/dev/null || true
+		sleep 1
+	done
+}
+
 finish() {
 	local status=$?
-	[ -z "$tmp" ] || rm -rf "$tmp"
+	trap '' HUP INT TERM
+	if [ -n "$tmp" ]; then
+		[ "$compared" -eq 1 ] || stop_runs
+		rm -rf "$tmp"
+	fi
 	if [ "$compared" -ne 1 ]; then
 		[ "$said" -eq 1 ] || echo "compare-with-release: could not build or run; the comparison was not made" >&2
 		exit 2
@@ -127,6 +170,9 @@ finish() {
 	exit "$status"
 }
 trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
 	echo "compare-with-release: $*; the comparison was not made" >&2
@@ -163,6 +209,10 @@ if [ ${#gnarks[@]} -eq 0 ]; then
 	gnarks=("$pinned" "$newest")
 fi
 
+below=$(find "$root/example" "$root/internal/circuits" -mindepth 2 -name '*.go' | head -n 1)
+[ -z "$below" ] ||
+	fail "${below#"$root"/} is in a directory this script does not copy; it copies the Go files of example/ and of internal/circuits/ and nothing below them"
+
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
 mkdir "$tmp/release" "$tmp/bin" "$tmp/allow" "$tmp/keys"
@@ -171,9 +221,9 @@ echo "release: $release ($(git -C "$root" rev-parse --short "$commit"))"
 echo "tree:    $(git -C "$root" rev-parse --short HEAD)$([ -z "$(git -C "$root" status --porcelain)" ] || echo ' and changes that are not committed')"
 
 git -C "$root" archive "$commit" | tar -x -C "$tmp/release"
-(cd "$tmp/release" && go build -o "$tmp/bin/release" ./cmd/gnarkspect) ||
+(cd "$tmp/release" && go build -trimpath=false -o "$tmp/bin/release" ./cmd/gnarkspect) ||
 	fail "cmd/gnarkspect of $release does not build"
-(cd "$root" && go build -o "$tmp/bin/tree" ./cmd/gnarkspect) ||
+(cd "$root" && go build -trimpath=false -o "$tmp/bin/tree" ./cmd/gnarkspect) ||
 	fail "cmd/gnarkspect of the working tree does not build"
 
 # The keys of a -json document, one on a line with the package and the
@@ -242,7 +292,10 @@ write_packages() {
 
 	# gnarkspect_test.go of example/ is left out: it imports gnarkspect, and
 	# the module the command is tried on does not require it.
-	cp "$root/example/circuit.go" "$root/example/circuits_test.go" "$dir/example/"
+	local file
+	for file in "$root"/example/*.go; do
+		[ "${file##*/}" = gnarkspect_test.go ] || cp "$file" "$dir/example/"
+	done
 
 	cp "$root"/internal/circuits/*.go "$dir/circuits/"
 	# The witnesses the comments of internal/circuits/solved.go give.
@@ -556,23 +609,41 @@ LIST
 quote() { printf '%s' "$1" | sed 's/[][\\.*^$|(){}+?#]/\\&/g'; }
 source_release="($(quote "$tmp/release"))"
 source_tree="($(quote "$root")|$(quote "$(cd "$root" && pwd -P)"))"
+compare=$(quote "$tmp")
+# Where the command makes its temporary directory, as os.TempDir has it.
+system_tmp=${TMPDIR:-/tmp}
+if [ "$system_tmp" = / ]; then system_tmp=""; else
+	system_tmp=${system_tmp%/}
+	system_tmp="($(quote "$system_tmp")|$(quote "$(cd "$system_tmp" && pwd -P)"))"
+fi
 tab=$(printf '\t')
 normalise() {
-	local source=$source_tree
+	local run source=$source_tree
+	run=$(quote "$2")
 	[ "$1" != release ] || source=$source_release
+	# The directory this script works in is taken out before the source of
+	# the tree and after the source of the release: it may be inside the
+	# first, and the second is inside it.
+	local first=() last=()
+	local own=(
+		-e "s#${source}(/[^ :\"]*\.go):[0-9]+#<gnarkspect>\2:<line>#g"
+		-e "s#${source}#<gnarkspect>#g"
+	)
+	if [ "$1" = release ]; then first=("${own[@]}"); else last=("${own[@]}"); fi
 	sed -E \
-		-e "s#$(quote "$2")/#<run>/#g" \
-		-e "s#${source}(/[^ :\"]*\.go):[0-9]+#<gnarkspect>\2:<line>#g" \
-		-e "s#${source}#<gnarkspect>#g" \
-		-e 's#/[^ :="]*/gnarkspect-[0-9]+#<tmp>#g' \
+		-e "s#${run}/#<run>/#g" \
+		-e "s#${system_tmp}/gnarkspect-[0-9]+#<tmp>#g" \
+		-e 's#(\.\./)+gnarkspect-[0-9]+#<tmp>#g' \
+		${first[@]+"${first[@]}"} \
+		-e "s#${compare}/#<compare>/#g" \
+		${last[@]+"${last[@]}"} \
 		-e 's#(gnarkspect_generated_test\.go):[0-9]+(:[0-9]+)?#\1:<line>#g' \
 		-e "s#^(std(out|err): (ok  |FAIL)${tab}[^${tab}]+${tab})[0-9.]+s\$#\1<time>#" \
 		-e 's#((ok  |FAIL)\\t[^\\]+\\t)[0-9.]+s\\n#\1<time>\\n#g'
 }
 
 # run_once <build> <directory to run in> <name of the files> <arguments> runs
-# the command and leaves its exit status and what it printed, a line for each
-# line with the stream in front.
+# the command and leaves its exit status and what it printed.
 run_once() {
 	local build=$1 cwd=$2 name=$3 status
 	shift 3
@@ -703,7 +774,8 @@ compare_entry() {
 		fi
 		lines="$lines | $label"
 	done
-	if [ "$old" = "$new" ] && [ "$old" != "$want" ]; then
+	if { [ "$old" = "$new" ] && [ "$old" != "$want" ]; } ||
+		{ [ "$old_json" = "$new_json" ] && [ "$old_json" != "$want" ]; }; then
 		verdict=UNFIT
 		exits="$exits, and the list has $want"
 	fi
