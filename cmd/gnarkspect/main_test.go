@@ -894,8 +894,9 @@ skipped
 				"\ngnarkspect: 5 circuits in 4 packages: 1 with unconstrained inputs, 1 with unused hint outputs, 2 could not be checked\n",
 			},
 			// A package without circuits is passed over. The note about PLONK
-			// is for a sparse system, and these are R1CS.
-			notStdouts: []string{"example.org/target/plain", "note:"},
+			// is for a sparse system, and these are R1CS. The line that lists
+			// the calls of a hint starts with "note: " as well.
+			notStdouts: []string{"example.org/target/plain", "note: for a public input"},
 		},
 		{
 			// One circuit needs no counting.
