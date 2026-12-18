@@ -411,9 +411,9 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		// No function was called, so every one of them is still to be said,
 		// but for those the allow file accepts. For the same reason the run
 		// knows which entries of the file stand for nothing: one about a
-		// type that is not among them, and every one about a circuit of a
-		// package of the run, which has none. It says so here, having no
-		// report to say it after.
+		// type that is not among them, unless a file that did not parse may
+		// have it, and every one about a circuit of a package of the run,
+		// which has none. It says so here, having no report to say it after.
 		if errors.Is(err, errNoCircuits) && len(o.circuits) == 0 {
 			assignAllowed(allowed, pkgs, nil, o.mutate)
 			allowPassed(allowed, pkgs, passed, passed, newAccounted())
@@ -2610,6 +2610,11 @@ type listedPackage struct {
 		Main  bool
 		GoMod string
 	}
+
+	// unparsed says that passedOver could not parse a file of the package
+	// itself, and unparsedExternal one of its external test package, so the
+	// types it found there are not all that one may have.
+	unparsed, unparsedExternal bool
 }
 
 // listPackages resolves the patterns to packages, which all have to be in the

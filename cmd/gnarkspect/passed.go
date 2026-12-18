@@ -60,21 +60,25 @@ type passedType struct {
 //
 // Like discover, it goes by the syntax. A file that does not parse has none:
 // a test file that is broken is not this command's to complain about, and
-// discover has already answered for the others.
+// discover has already answered for the others. The package is marked as
+// one with such a file, or its external test package is, since the types
+// found there are then not all it may have.
 func passedOver(p *listedPackage) []passedType {
 	fset := token.NewFileSet()
-	parse := func(names []string) []*ast.File {
+	parse := func(names []string, failed *bool) []*ast.File {
 		var files []*ast.File
 		for _, name := range names {
 			f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
 			if err != nil {
+				*failed = true
 				continue
 			}
 			files = append(files, f)
 		}
 		return files
 	}
-	own, tests, external := parse(p.GoFiles), parse(p.TestGoFiles), parse(p.XTestGoFiles)
+	own, tests := parse(p.GoFiles, &p.unparsed), parse(p.TestGoFiles, &p.unparsed)
+	external := parse(p.XTestGoFiles, &p.unparsedExternal)
 
 	var passed []passedType
 	// scan looks through files for the Define methods. scope is the files
@@ -286,21 +290,27 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 // that is not there: the type is gone, or the run makes a circuit of it now,
 // from its zero value or because a GnarkspectCircuits accounts for it. Left
 // in the file, the entry would keep the run silent the day a type of that
-// name is passed over again. Two entries are not judged: one about a package
-// the run does not check, like any other entry, and one about a type that
-// notGiven dropped because a function did not say what it returns, since
-// the run does not know whether the type is still passed over.
+// name is passed over again. Three entries are not judged: one about a
+// package the run does not check, like any other entry; one about a type
+// that notGiven dropped because a function did not say what it returns,
+// since the run does not know whether the type is still passed over; and one
+// whose type may be in a file that did not parse. That is a file of the
+// package itself when the run found no type of that name there, and one of
+// the external test package when it found none there: the two declare their
+// types apart, and a name is declared once in each, so a type the run found
+// in one is not in a file of the same one that it could not read.
 //
 // A "skipped" entry that is stale and whose circuit has the name of a type
 // of left is told what the line for such a type is, unless the file has
 // that line already.
 func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []passedType, given accounted) {
-	inRun := map[string]bool{}
+	inRun := map[string]*listedPackage{}
 	for _, p := range listed {
-		inRun[p.ImportPath] = true
+		inRun[p.ImportPath] = p
 	}
 	for _, e := range entries {
-		if !inRun[e.pkg] || !e.passed {
+		p := inRun[e.pkg]
+		if p == nil || !e.passed {
 			continue
 		}
 		found, unknown := false, false
@@ -312,10 +322,24 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 		if found {
 			continue
 		}
+		// own and external: the run found a type of that name in the package
+		// itself, in its external test package.
+		own, external := false, false
 		for _, t := range all {
-			if t.Package == e.pkg && t.Name == e.name && !given.has(t) {
+			if t.Package != e.pkg || t.Name != e.name {
+				continue
+			}
+			if t.Reason == passedExternalTest {
+				external = true
+			} else {
+				own = true
+			}
+			if !given.has(t) {
 				unknown = true
 			}
+		}
+		if p.unparsed && !own || p.unparsedExternal && !external {
+			continue
 		}
 		if !unknown {
 			e.stale = fmt.Sprintf("%s has no type %s that the run passes over", e.pkg, e.name)
@@ -324,7 +348,7 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 	// After the entries about the types, which say whether the file has the
 	// line already.
 	for _, e := range entries {
-		if !inRun[e.pkg] || !e.skip || e.stale == "" {
+		if inRun[e.pkg] == nil || !e.skip || e.stale == "" {
 			continue
 		}
 		for _, t := range left {
