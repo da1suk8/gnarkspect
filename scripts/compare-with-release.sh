@@ -9,7 +9,8 @@
 #
 # The exit status is 0 when nothing the release did has changed, 1 when
 # something has, and 2 when the comparison could not be made: a build failed,
-# the tag is not there, a gnark could not be fetched.
+# the tag is not there, a gnark could not be fetched, or the packages and the
+# list below no longer fit the working tree.
 #
 # What is compared
 #
@@ -55,6 +56,17 @@
 # Under a line that does not start with "same" come the keys and the lines it
 # counted. "added" does not fail the script: a feat adds output on purpose.
 # Reading the new lines is left to whoever judges the change.
+#
+# An entry is in the list to get one exit status, which the list has in front
+# of it: a report with findings, a report without, or a refusal. When both
+# builds exit with the same status and it is another one, the line starts
+# with "UNFIT": the entry no longer tests what it was written for, as when a
+# circuit it names was renamed and both builds fail on it alike. Then the
+# script exits with 2, whatever the other entries say, and the packages or
+# the list have to be brought back in step with the working tree. For the
+# same reason every package the script runs the command on, but the one that
+# is there not to compile, is compiled with its tests before the first run,
+# and the script exits with 2 if one does not.
 #
 # What counts as the same line
 #
@@ -481,8 +493,8 @@ ALLOW
 
 # The invocations
 #
-# One on a line: the directory to run in, where "." is the root of the
-# module, then the arguments. Arguments are split at spaces, so none has a
+# One on a line: the exit status the entry is there to get, the directory to
+# run in, where "." is the root of the module, then the arguments. Arguments are split at spaces, so none has a
 # space in it. After -allow comes the name of a file:
 #
 #   OWN      the report the same build prints for the other arguments
@@ -494,48 +506,48 @@ ALLOW
 #   MISSING  a file that is not there
 invocations() {
 	cat <<'LIST'
-. ./example
-example
-. -allow OWN ./example
-. -allow RELEASE ./example
-. -allow EMPTY ./example
-. -allow STALE ./example
-. -allow SKIPPED ./example
-. -allow MISSING ./example
-. -circuit SliceOfInputs ./example
-. -circuit OneInputUnused -circuit &SliceOfInputs{Terms:make([]frontend.Variable,2)} ./example
-. -circuit NotDeclared ./example
-. -curve bls12-381 ./example
-. -mutate ./example
-. -mutate -output Quotient ./example
-. -mutate -output Quotient -allow OWN ./example
-. -mutate -output Quotent ./example
-. -mutate -mutate-runs 5 ./example
-. ./circuits
-. -each ./circuits
-. -gnark-hints ./circuits
-. -builder scs ./circuits
-. -allow RELEASE -each ./circuits
-. -mutate ./circuits
-. -mutate -output Quotient -output Score -output Blocked ./circuits
-. -mutate -output Quotient -output Score -output Blocked -allow RELEASE ./circuits
-. -mutate -gnark-hints ./circuits
-. ./nohint
-. -each ./nohint
-. -allow OWN ./nohint
-. -mutate ./nohint
-. ./twohints
-. -mutate ./twohints
-. -mutate -allow OWN ./twohints
-. ./nohint ./twohints
-. -x ./nohint
-. ./passedover
-. ./slices
-. ./empty
-. ./broken
-. ./...
-. ./notthere
-. -notaflag
+1 . ./example
+1 example
+0 . -allow OWN ./example
+0 . -allow RELEASE ./example
+1 . -allow EMPTY ./example
+2 . -allow STALE ./example
+0 . -allow SKIPPED ./example
+2 . -allow MISSING ./example
+2 . -circuit SliceOfInputs ./example
+1 . -circuit OneInputUnused -circuit &SliceOfInputs{Terms:make([]frontend.Variable,2)} ./example
+2 . -circuit NotDeclared ./example
+1 . -curve bls12-381 ./example
+1 . -mutate ./example
+1 . -mutate -output Quotient ./example
+0 . -mutate -output Quotient -allow OWN ./example
+2 . -mutate -output Quotent ./example
+1 . -mutate -mutate-runs 5 ./example
+1 . ./circuits
+1 . -each ./circuits
+1 . -gnark-hints ./circuits
+1 . -builder scs ./circuits
+0 . -allow RELEASE -each ./circuits
+1 . -mutate ./circuits
+1 . -mutate -output Quotient -output Score -output Blocked ./circuits
+0 . -mutate -output Quotient -output Score -output Blocked -allow RELEASE ./circuits
+1 . -mutate -gnark-hints ./circuits
+1 . ./nohint
+1 . -each ./nohint
+0 . -allow OWN ./nohint
+2 . -mutate ./nohint
+1 . ./twohints
+1 . -mutate ./twohints
+0 . -mutate -allow OWN ./twohints
+1 . ./nohint ./twohints
+1 . -x ./nohint
+0 . ./passedover
+2 . ./slices
+2 . ./empty
+2 . ./broken
+2 . ./...
+2 . ./notthere
+2 . -notaflag
 LIST
 }
 
@@ -617,12 +629,12 @@ listed() {
 	sed "s/^/        $1 /" "$2"
 }
 
-# compare_entry <gnark> <number> <directory> <arguments> runs one entry with
-# both builds and leaves, in the directory of the run, the lines to print
-# about it and its verdict.
+# compare_entry <gnark> <number> <exit status> <directory> <arguments> runs
+# one entry with both builds and leaves, in the directory of the run, the
+# lines to print about it and its verdict.
 compare_entry() {
-	local v=$1 n=$2 cwd=$3
-	shift 3
+	local v=$1 n=$2 want=$3 cwd=$4
+	shift 4
 	local module="$tmp/module-$v" run="$tmp/runs-$v/$n" arguments="$*"
 	local arg previous="" build kind old new old_json new_json verdict exits keys count lines gone fresh label
 	local command="gnarkspect${arguments:+ $arguments}"
@@ -691,6 +703,10 @@ compare_entry() {
 		fi
 		lines="$lines | $label"
 	done
+	if [ "$old" = "$new" ] && [ "$old" != "$want" ]; then
+		verdict=UNFIT
+		exits="$exits, and the list has $want"
+	fi
 
 	{
 		printf '%-8s %s | %s | %s%s\n' "$verdict" "$command" "$exits" "$keys" "$lines"
@@ -721,10 +737,18 @@ for v in "${gnarks[@]}"; do
 		cat "$tmp/get.txt" >&2
 		fail "no module on gnark $v could be made"
 	}
+	# Compiled with their tests, and no test is run. broken/ is left out.
+	(
+		cd "$module" &&
+			go test -count=1 -run '^$' $(go list ./... | grep -v '/broken$') >"$tmp/compile.txt" 2>&1
+	) || {
+		cat "$tmp/compile.txt" >&2
+		fail "on gnark $v the packages this script runs the command on do not compile: the copies of example/ and internal/circuits/ and what this script writes next to them no longer fit"
+	}
 	n=0
-	while read -r cwd arguments; do
+	while read -r want cwd arguments; do
 		n=$((n + 1))
-		echo "$v $n $cwd $arguments"
+		echo "$v $n $want $cwd $arguments"
 	done < <(invocations) >>"$tmp/entries"
 done
 
@@ -736,6 +760,7 @@ at_once=$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4) / 2))
 differs=0
 added=0
 same=0
+unfit=0
 shown=""
 started=()
 print_started() {
@@ -751,16 +776,17 @@ print_started() {
 		case $(cat "$run/verdict") in
 		same) same=$((same + 1)) ;;
 		added) added=$((added + 1)) ;;
+		UNFIT) unfit=$((unfit + 1)) ;;
 		*) differs=$((differs + 1)) ;;
 		esac
 	done
 	started=()
 }
-while read -r v n cwd arguments <&3; do
+while read -r v n want cwd arguments <&3; do
 	# Split at spaces, and nothing else: no file name is made of a * here.
 	set -f
 	# shellcheck disable=SC2086
-	compare_entry "$v" "$n" "$cwd" $arguments &
+	compare_entry "$v" "$n" "$want" "$cwd" $arguments &
 	set +f
 	started+=("$v $n")
 	if [ ${#started[@]} -ge "$at_once" ]; then
@@ -771,7 +797,10 @@ done 3<"$tmp/entries"
 wait
 print_started
 
-total=$((same + added + differs))
+total=$((same + added + differs + unfit))
+if [ "$unfit" -ne 0 ]; then
+	fail "$unfit of $total invocations did not get the exit status the list has for them, from either build ($differs more differ): the packages or the list of this script no longer fit the working tree"
+fi
 compared=1
 if [ "$differs" -ne 0 ]; then
 	echo "DIFFERS from $release: $differs of $total invocations ($added more only added lines), on gnark ${gnarks[*]}"

@@ -69,7 +69,12 @@ exit statuses, the keys of the findings and how many lines are gone and new.
 It exits with 0 when nothing the release did has changed, with 1 when an exit
 status differs, a key was added or removed or a line of the release is gone,
 and with 2 when it could not compare. Lines that are only new do not fail it;
-they are listed, and reading them is still to be done. A tag or a commit as
+they are listed, and reading them is still to be done. Its list has, for each
+invocation, the exit status that invocation is there to get. After a change
+to `example/` or `internal/circuits/` an invocation may no longer get it from
+either build, or the packages the script writes may no longer compile: the
+script then exits with 2 and names what does not fit, and its packages or its
+list are changed in the same pull request, which says so. A tag or a commit as
 its argument is what it compares with in place of the newest tag:
 `scripts/compare-with-release.sh "$(git merge-base main HEAD)"` shows what a
 branch alone changed when `main` has changes that no tag has. CI does not run
