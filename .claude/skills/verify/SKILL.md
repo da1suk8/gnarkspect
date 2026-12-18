@@ -36,6 +36,7 @@ anything is run: the checks judge the tree, not the diff.
 | tests | `go test ./...` | 75 s | always |
 | one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 30 s once the module cache has that release | the library, the command or `example/` changed |
 | every supported gnark | `scripts/test-gnark-versions.sh` | long; CI runs it as one job for each release | before a release, or when the change touches how a constraint system is read |
+| against the last release | `scripts/compare-with-release.sh` | 2 to 3 min once the module cache has the two gnark releases it uses | the library, the command, `example/` or `internal/circuits/` changed: before asking for the verifier, and before a release |
 
 The format check leaves out `.claude/`, where other sessions keep their
 worktrees: `gofmt -l .` reads them and `go vet` and `go test` do not. CI runs
@@ -60,6 +61,27 @@ Its last line is `exit status 1`: `example/` has findings on purpose. Read
 that line and not `$?`. `go run` exits with 1 for every failure of the
 program it ran, so the shell sees 1 for status 2 (could not check) as well.
 
+`scripts/compare-with-release.sh` builds the command twice, from the newest
+tag and from the working tree, and runs both with the same arguments on the
+same circuits: a fixed list of invocations, on the gnark `go.mod` pins and on
+the newest supported one. For each invocation it prints one line with the two
+exit statuses, the keys of the findings and how many lines are gone and new.
+It exits with 0 when nothing the release did has changed, with 1 when an exit
+status differs, a key was added or removed or a line of the release is gone,
+and with 2 when it could not compare. Lines that are only new do not fail it;
+they are listed, and reading them is still to be done. A tag or a commit as
+its argument is what it compares with in place of the newest tag:
+`scripts/compare-with-release.sh "$(git merge-base main HEAD)"` shows what a
+branch alone changed when `main` has changes that no tag has. CI does not run
+it. Its header says what it does not compare; the short of it is everything
+outside its list, and whether the output is right.
+
+A status 1 from it is not by itself a mistake, and not something to make go
+away by changing the script: a `fix` changes what the release did on purpose.
+Every line that starts with `DIFFERS` goes in the pull request, with why. One
+that shows another exit status or another key is a breaking change (`CLAUDE.md`,
+"What must not change").
+
 A change to what the command prints is checked against `docs/command.md` and
 `docs/report.md` by reading both: the docs quote the output.
 
@@ -73,6 +95,7 @@ If `CLAUDE.local.md` is present, run the checks it names as well.
 | "nothing else changed" | `git diff --stat`, and for output changes the before and after of the command on `example/` |
 | "it works on every supported gnark" | the version script without arguments, or the CI run of the pull request's last commit (`gh pr checks <number>`) |
 | "the docs match" | the lines of the doc that quote the changed output |
+| "no key and no exit status changed" | the first two lines and the last line of `scripts/compare-with-release.sh`, and every line of it that does not start with `same`. It is evidence for the invocations of its list, on the two gnark releases it ran on, and for nothing else |
 
 Not evidence: a build that succeeds, a test that was not run, a check
 described from memory.
@@ -83,5 +106,6 @@ messages or its pull requests.
 
 ## Cleanup
 
-The version script removes its throwaway modules. `git status --short` at the
-end shows only the files of the change.
+The version script removes its throwaway modules, and so does the comparison
+with the last release. `git status --short` at the end shows only the files
+of the change.

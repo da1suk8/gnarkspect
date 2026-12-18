@@ -206,12 +206,14 @@ in [docs/gnark-versions.md](docs/gnark-versions.md).
 ```bash
 go test ./...                      # against the gnark in go.mod, the oldest supported
 scripts/test-gnark-versions.sh     # the same tests and the command against every supported gnark, plus example/
+scripts/compare-with-release.sh    # the command of the last release against this checkout: exit statuses, keys, lines
 ```
 
-CI runs both on every push, with one job for each gnark release. A second
-workflow runs the script against gnark's `master` once a week
+CI runs the first two on every push, with one job for each gnark release. A
+second workflow runs the version script against gnark's `master` once a week
 (`scripts/test-gnark-versions.sh master`), so that a change there shows before
-it is in a release.
+it is in a release. The third is run by whoever writes or judges a change;
+its header says what it compares and what it does not.
 
 ## License
 
