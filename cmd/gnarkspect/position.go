@@ -262,8 +262,8 @@ func (s *sources) file(path string) *ast.File {
 // or method whose own name starts with "NewHint" (api.Compiler().NewHint, the
 // NewHint methods of emulated.Field and the like) that has the function among
 // its arguments, written as its name or, from another package, as the name
-// after that of the import. A name the function around the call declares is
-// not the hint's, whatever it holds: a parameter, a variable.
+// after that of the import. A name the function around the call has declared
+// by then is not the hint's, whatever it holds: a parameter, a variable.
 //
 // No types are checked, and the list is of the calls the source shows, not of
 // the calls there are. What reaches a NewHint another way is not on it: a
@@ -286,7 +286,7 @@ func (s *sources) hintCalls(hint string) []position {
 		sort.Strings(paths)
 		for _, path := range paths {
 			p := s.pkgs[path]
-			s.callsIn(path, p.Dir, concat(p.GoFiles, p.TestGoFiles))
+			s.callsIn(path, p.Dir, concat(p.GoFiles, p.CgoFiles, p.TestGoFiles))
 			// The files of the external test package are a package of their
 			// own, named after this one.
 			s.callsIn(path+"_test", p.Dir, p.XTestGoFiles)
@@ -353,7 +353,7 @@ func (s *sources) callsIn(importPath, dir string, files []string) {
 					}
 					switch a := arg.(type) {
 					case *ast.Ident:
-						if local[a.Name] {
+						if local.has(a) {
 							continue
 						}
 						// The name is of the package, or of one the file
@@ -365,7 +365,7 @@ func (s *sources) callsIn(importPath, dir string, files []string) {
 						}
 					case *ast.SelectorExpr:
 						x, ok := a.X.(*ast.Ident)
-						if !ok || local[x.Name] || imports[x.Name] == "" {
+						if !ok || local.has(x) || imports[x.Name] == "" {
 							continue
 						}
 						fn := funcName{Pkg: imports[x.Name], Name: a.Sel.Name}
@@ -393,13 +393,37 @@ func (s *sources) callsIn(importPath, dir string, files []string) {
 	}
 }
 
+// declared holds the names a function declares, each with the place its
+// first declaration is in force from.
+type declared map[string]token.Pos
+
+// has reports whether the function has declared the name where id uses it.
+func (d declared) has(id *ast.Ident) bool {
+	from, ok := d[id.Name]
+	return ok && id.Pos() >= from
+}
+
 // declaredIn returns the names a function declares, the function literals
 // inside it included: its receiver, parameters and results, and the
-// variables, constants and types of its body. A name is taken for the whole
-// function, also where it is declared after its use or in a block the use is
-// not in, which leaves a call out sooner than it takes a variable for a hint.
-func declaredIn(fn ast.Node) map[string]bool {
-	names := map[string]bool{}
+// variables, constants and types of its body. A name is in force from where
+// Go puts the start of its scope, which for a variable is after the statement
+// that declares it: in
+//
+//	out, err := api.Compiler().NewHint(out, 1, x)
+//
+// the out that is passed is the one from outside. Where a scope ends is not
+// looked at: a name stays in force to the end of the function, which leaves a
+// call out sooner than it takes a variable for a hint.
+func declaredIn(fn ast.Node) declared {
+	names := declared{}
+	add := func(id *ast.Ident, from token.Pos) {
+		if id == nil || id.Name == "_" {
+			return
+		}
+		if at, ok := names[id.Name]; !ok || from < at {
+			names[id.Name] = from
+		}
+	}
 	fields := func(lists ...*ast.FieldList) {
 		for _, list := range lists {
 			if list == nil {
@@ -407,15 +431,15 @@ func declaredIn(fn ast.Node) map[string]bool {
 			}
 			for _, f := range list.List {
 				for _, id := range f.Names {
-					names[id.Name] = true
+					add(id, id.Pos())
 				}
 			}
 		}
 	}
-	idents := func(exprs ...ast.Expr) {
+	idents := func(from token.Pos, exprs ...ast.Expr) {
 		for _, e := range exprs {
 			if id, ok := e.(*ast.Ident); ok {
-				names[id.Name] = true
+				add(id, from)
 			}
 		}
 	}
@@ -427,23 +451,21 @@ func declaredIn(fn ast.Node) map[string]bool {
 			fields(d.TypeParams, d.Params, d.Results)
 		case *ast.AssignStmt:
 			if d.Tok == token.DEFINE {
-				idents(d.Lhs...)
+				idents(d.End(), d.Lhs...)
 			}
 		case *ast.RangeStmt:
 			if d.Tok == token.DEFINE {
-				idents(d.Key, d.Value)
+				idents(d.Body.Pos(), d.Key, d.Value)
 			}
 		case *ast.ValueSpec:
 			for _, id := range d.Names {
-				names[id.Name] = true
+				add(id, d.End())
 			}
 		case *ast.TypeSpec:
-			names[d.Name.Name] = true
+			add(d.Name, d.Name.Pos())
 		}
 		return true
 	})
-	// The blank name declares nothing.
-	delete(names, "_")
 	return names
 }
 

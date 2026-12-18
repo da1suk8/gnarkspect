@@ -134,10 +134,15 @@ func shadows(api frontend.API, param solver.Hint, x frontend.Variable) (result s
 	}(stored)
 	var hints struct{ Split solver.Hint }
 	api.Compiler().NewHint(hints.Split, 2, x)
-	api.Compiler().NewHint(late, 1, x)
+	api.Compiler().NewHint(late, 1, x) // late
 	late := stored
+	api.Compiler().NewHint(late, 1, x)
+	own, err := api.Compiler().NewHint(own, 1, x) // own, declared by its call
+	api.Compiler().NewHint(own, 1, x)
 	return nil
 }
+
+func own(_ *big.Int, in, out []*big.Int) error { return nil }
 
 func param(_ *big.Int, in, out []*big.Int) error { return nil }
 
@@ -178,6 +183,16 @@ func use(api frontend.API, x frontend.Variable) {
 `,
 		// Not Go, and no reason to find nothing in the rest of the package.
 		"zk/broken_test.go": "package zk\n\nfunc {\n",
+		"zk/cgo.go": `package zk
+
+import "C"
+
+func inCgo(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func viaC(api frontend.API, x frontend.Variable) {
+	api.Compiler().NewHint(inCgo, 1, x) // inCgo
+}
+`,
 		"go-hints/hints.go": `package hints
 
 func Split(_ *big.Int, in, out []*big.Int) error { return nil }
@@ -211,7 +226,7 @@ func half(api frontend.API, x frontend.Variable) {
 
 	const zk, hints = "example.org/target/zk", "example.org/target/go-hints"
 	s := newSources([]*listedPackage{
-		{Dir: filepath.Join(dir, "zk"), ImportPath: zk, Name: "zk", GoFiles: []string{"circuit.go"},
+		{Dir: filepath.Join(dir, "zk"), ImportPath: zk, Name: "zk", GoFiles: []string{"circuit.go"}, CgoFiles: []string{"cgo.go"},
 			TestGoFiles: []string{"circuit_test.go", "broken_test.go"}, XTestGoFiles: []string{"external_test.go"}},
 		// The package is not named after its directory.
 		{Dir: filepath.Join(dir, "go-hints"), ImportPath: hints, Name: "hints", GoFiles: []string{"hints.go"}},
@@ -235,6 +250,10 @@ func half(api frontend.API, x frontend.Variable) {
 		{"a hint of gnark's that the module calls itself, in parentheses", "github.com/consensys/gnark/constraint/solver.InvZeroHint",
 			at("zk/circuit.go: InvZeroHint")},
 		{"a hint of a package the file imports with a dot", "example.org/target/dotted.Dotted", at("zk/circuit.go: Dotted")},
+		// A variable is in force after the statement that declares it.
+		{"a name the function declares further down", zk + ".late", at("zk/circuit.go: late")},
+		{"a name the call itself declares", zk + ".own", at("zk/circuit.go: own, declared by its call")},
+		{"a file that imports C", zk + ".inCgo", at("zk/cgo.go: inCgo")},
 		{"a hint of the external test package", zk + "_test.own", at("zk/external_test.go: own")},
 		{"a hint of the package, called from its external test package", zk + ".Exported", at("zk/external_test.go: Exported")},
 	} {
@@ -251,15 +270,14 @@ func half(api frontend.API, x frontend.Variable) {
 		zk + ".stored",
 		zk + ".passed",
 		zk + ".listed",
-		// A name the function around the call declares is not the hint of
-		// that name: a parameter, a result, a variable, also one declared
-		// after the call, and what stands where an import would.
+		// A name the function around the call has declared is not the hint
+		// of that name: a parameter, a result, a variable, and what stands
+		// where an import would.
 		zk + ".param",
 		zk + ".result",
 		zk + ".local",
 		zk + ".ranged",
 		zk + ".inner",
-		zk + ".late",
 		// The same name in another package.
 		hints + ".double",
 		zk + ".Split",
@@ -272,6 +290,26 @@ func half(api frontend.API, x frontend.Variable) {
 		if got := s.hintCalls(hint); got != nil {
 			t.Errorf("hintCalls(%q) = %+v, want none", hint, got)
 		}
+	}
+}
+
+// TestWriteLinesCalls: the line that lists the calls of a hint names a line
+// of the source once, and comes once for a hint.
+func TestWriteLinesCalls(t *testing.T) {
+	calls := []position{{File: "c.go", Line: 16, Column: 25}, {File: "c.go", Line: 16, Column: 71}, {File: "c.go", Line: 20, Column: 9}, {File: "d.go", Line: 16, Column: 9}}
+	var out bytes.Buffer
+	writeLines(&out,
+		[]string{"first", "second", "third", "fourth"},
+		[]place{{hint: "p.h", calls: calls}, {hint: "p.h", calls: calls}, {hint: "p.one", calls: calls[:2]}, {declared: &calls[2]}},
+		map[string]bool{})
+	want := "first\n" +
+		`note: hint "p.h" is passed to NewHint at c.go:16, c.go:20 and d.go:16; ` + notRecorded + "\n" +
+		"second\n" +
+		"third\n" +
+		`note: hint "p.one" is passed to NewHint at c.go:16; ` + notRecorded + "\n" +
+		"c.go:20: fourth\n"
+	if out.String() != want {
+		t.Errorf("writeLines printed\n%s\nwant\n%s", out.String(), want)
 	}
 }
 

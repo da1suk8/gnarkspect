@@ -381,9 +381,12 @@ func writeLines(w io.Writer, lines []string, places []place, noted map[string]bo
 			continue
 		}
 		noted[at.hint] = true
-		list := make([]string, len(at.calls))
-		for j, c := range at.calls {
-			list[j] = fmt.Sprintf("%s:%d", c.File, c.Line)
+		// Two calls on one line of the source are one place here.
+		var list []string
+		for _, c := range at.calls {
+			if at := fmt.Sprintf("%s:%d", c.File, c.Line); len(list) == 0 || list[len(list)-1] != at {
+				list = append(list, at)
+			}
 		}
 		where := list[0]
 		if n := len(list); n > 1 {

@@ -96,8 +96,10 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   The list is of the calls the source shows, which need not be all there
   are. Not on it: a hint that is a method, a function literal or a generic
   function; a hint that reaches `NewHint` in a variable or a parameter; a
-  call in a package the run is not pointed at, which is where gnark calls
-  its own hints. So the finding may be about a call that is not listed, also
+  call that comes after the function around it has declared a variable of
+  the hint's name; a call in a package the run is not pointed at, which is
+  where gnark calls its own hints. A call of anything else whose name starts
+  with `NewHint` is on it. So the finding may be about a call that is not listed, also
   when one is, and a hint with no call found has no such line. The list is
   where to look. It is not part of the finding, of its key or of the exit
   status, and an allow file does not read it. The findings of
