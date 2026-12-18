@@ -180,8 +180,9 @@ unwrap:
 // notGiven returns the passed-over types that are still to be said: the
 // others the package's GnarkspectCircuits accounted for, by returning a
 // circuit of the type or by giving a circuit the type's name, which is the
-// rule a type compiled from its zero value is dropped by. given has those
-// names by import path. unknown has the packages whose function did not say,
+// rule a type compiled from its zero value is dropped by, or the function of
+// another package returned a circuit of the type. given has those names by
+// import path. unknown has the packages whose function did not say,
 // because it failed or because the generated test that calls it did not run:
 // what it returns is not known, so none of the types it could return is said
 // to be missing. A type of an external test package is out of that function's

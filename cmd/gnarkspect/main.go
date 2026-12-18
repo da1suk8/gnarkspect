@@ -570,11 +570,17 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		for _, name := range res.Outputs {
 			moved[name] = true
 		}
-		for _, name := range res.Given {
-			if given[t.pkg.ImportPath] == nil {
-				given[t.pkg.ImportPath] = map[string]bool{}
+		account := func(pkg, name string) {
+			if given[pkg] == nil {
+				given[pkg] = map[string]bool{}
 			}
-			given[t.pkg.ImportPath][name] = true
+			given[pkg][name] = true
+		}
+		for _, name := range res.Given {
+			account(t.pkg.ImportPath, name)
+		}
+		for _, g := range res.GivenOf {
+			account(g.Package, g.Name)
 		}
 		n := res.tally()
 		total.add(n)
@@ -1497,7 +1503,9 @@ type (
 		Outputs  []string
 		Given    []string
 		Asked    bool
+		GivenOf  []gnarkspectGivenType
 	}
+	gnarkspectGivenType     struct{ Package, Name string }
 	gnarkspectCircuitResult struct {
 		Label     string
 		Skipped   bool
@@ -1691,21 +1699,30 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		}
 		// What the function accounts for, for the command to take off the
 		// types it would say were passed over: the names it gives, and the
-		// types of this package it gives a circuit of. An instantiated type
+		// types it gives a circuit of, those of this package by name and
+		// those of another with the path of theirs. An instantiated type
 		// goes by the name of the generic one.
 		here := gnarkspectReflect.TypeOf(gnarkspectHere{}).PkgPath()
 		for typ := range given {
-			if typ == nil || typ.PkgPath() != here {
+			if typ == nil || typ.PkgPath() == "" {
 				continue
 			}
 			name := typ.Name()
 			if i := gnarkspectStrings.IndexByte(name, '['); i >= 0 {
 				name = name[:i]
 			}
-			result.Given = append(result.Given, name)
+			if typ.PkgPath() == here {
+				result.Given = append(result.Given, name)
+			} else {
+				result.GivenOf = append(result.GivenOf, gnarkspectGivenType{typ.PkgPath(), name})
+			}
 		}
 		result.Given = append(result.Given, labels...)
 		gnarkspectSort.Strings(result.Given)
+		gnarkspectSort.Slice(result.GivenOf, func(i, j int) bool {
+			a, b := result.GivenOf[i], result.GivenOf[j]
+			return a.Package < b.Package || (a.Package == b.Package && a.Name < b.Name)
+		})
 		kept := circuits[:0]
 		for _, c := range circuits {
 			if _, named := listed[c.label]; !named && !given[gnarkspectTypeOf(c.circuit())] {

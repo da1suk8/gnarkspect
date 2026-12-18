@@ -160,9 +160,11 @@ command is run in.
   in that package can compile it: the [test file](test-file.md), with
   `package rec_test` at its top.
 
-A type is no longer named once `GnarkspectCircuits` returns a circuit of it,
-or uses the type's name as a key, which is the rule a type stops being
-compiled from its zero value by. When the `GnarkspectCircuits` of a package
+A type is not named when `GnarkspectCircuits` returns a circuit of it, or
+uses the type's name as a key, which is the rule a type stops being compiled
+from its zero value by. The function may be the one of another package of
+the run: a generic type declared in one package is accounted for by a
+circuit of it that another package returns. When the `GnarkspectCircuits` of a package
 did not return, because it failed (`error: GnarkspectCircuits: ...`) or
 because the generated test did not run
 (`error: the generated test did not run`), the run does not know what it
@@ -177,7 +179,7 @@ them: a report that is saved as the allow file still reads as one. With
 [document](command.md#json-output).
 
 A run that finds no circuit at all to check ends with exit status 2 and an
-error on standard error, as before. The types that were passed over are named
+error on standard error. The types that were passed over are named
 under that error, on standard error as well:
 
 ```
@@ -194,11 +196,23 @@ file that a build constraint leaves out of the build: a type in a file that
 starts with `//go:build integration` is named only by a run that has the tag,
 as with `GOFLAGS=-tags=integration`.
 
-Two kinds of type are still in no line, neither compiled nor named: one whose
-`Define` is in a file that imports `"C"`, which neither search reads, and one
-in a non-test file whose receiver is written with brackets around the type,
-as `func (c *(Transfer)) Define`, which the search for the types to compile
-does not look through.
+Both searches go by what is written: a method named `Define`, declared on
+the type by its name, in a file they read. A type is in no line, neither
+compiled nor named, when:
+
+- it has `Define` through a type it embeds, as
+  `type Wrapper struct{ Base; Extra frontend.Variable }` has the one of
+  `Base`;
+- its `Define` takes `API` by a dot import
+  (`import . "github.com/consensys/gnark/frontend"`);
+- its `Define` is in a file that imports `"C"`, which neither search reads;
+- it is in a non-test file and its receiver is written with brackets around
+  the type, as `func (c *(Transfer)) Define`, which the search for the types
+  to compile does not look through.
+
+`-circuit` and `GnarkspectCircuits` take a circuit of any of them. A type
+that embeds a circuit and is returned by `GnarkspectCircuits` accounts for
+itself only: the type it embeds stays named where it was.
 
 A circuit that drops a value it took from a hint prints this (`example/`, on
 gnark v0.10.0):

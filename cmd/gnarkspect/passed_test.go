@@ -393,6 +393,44 @@ func GnarkspectCircuits() map[string]frontend.Circuit {
 	return map[string]frontend.Circuit{"returned": &returned{}}
 }
 `
+	// A generic type of one package, and the package that gives a circuit
+	// of it.
+	passedLib = `package lib
+
+import "github.com/consensys/gnark/frontend"
+
+type Shared[T any] struct {
+	X, Y frontend.Variable
+	Tag  T ` + "`gnark:\"-\"`" + `
+}
+
+func (c *Shared[T]) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedApp = `package app
+
+import "github.com/consensys/gnark/frontend"
+
+type Plain struct{ X, Y frontend.Variable }
+
+func (c *Plain) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedAppTest = `package app
+
+import (
+	"example.org/target/lib"
+	"github.com/consensys/gnark/frontend"
+)
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"Shared/int": &lib.Shared[int]{}}
+}
+`
 	passedGiven = `package given
 
 import "github.com/consensys/gnark/frontend"
@@ -634,6 +672,9 @@ func TestRunPassedOver(t *testing.T) {
 	write(t, filepath.Join(dir, "unasked", "unasked.go"), passedUnasked)
 	write(t, filepath.Join(dir, "unasked", "unasked_test.go"), passedUnaskedTest)
 	write(t, filepath.Join(dir, "failed", "failed_test.go"), passedFailedTest)
+	write(t, filepath.Join(dir, "lib", "lib.go"), passedLib)
+	write(t, filepath.Join(dir, "app", "app.go"), passedApp)
+	write(t, filepath.Join(dir, "app", "app_test.go"), passedAppTest)
 	runCasesIn(t, dir, []runCase{
 		{
 			// What the first line of the note says to do elsewhere cannot be
@@ -654,6 +695,23 @@ func TestRunPassedOver(t *testing.T) {
 			code:       exitError,
 			stdout:     []string{"# example.org/target/asked\nerror: the generated test did not run\n"},
 			notStdouts: []string{"passed over", "note:", "returned ("},
+		},
+		{
+			// The report has a circuit of the generic type, from the
+			// function of another package, and does not say it has none.
+			name:       "a generic type that another package gives a circuit of",
+			args:       []string{"./lib", "./app"},
+			code:       exitClean,
+			stdout:     []string{"# example.org/target/app\n== Plain\n", "== Shared/int\ngnarkspect: gnark v0.9.0, R1CS, "},
+			notStdouts: []string{"passed over", "note:", "error:"},
+		},
+		{
+			// Alone, the package of the generic type has nothing to check,
+			// and the type is named under the error.
+			name:   "the package of that generic type alone",
+			args:   []string{"./lib"},
+			code:   exitError,
+			stderr: "note: example.org/target/lib: generic, so a circuit of it needs type arguments: Shared (" + at("lib/lib.go", passedLib, "type Shared[") + ")\n",
 		},
 		{
 			// A function that fails says no more about what it returns

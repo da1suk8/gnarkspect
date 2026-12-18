@@ -40,7 +40,15 @@ type packageResult struct {
 	// what it accounts for is not known.
 	Given []string
 	Asked bool
+
+	// GivenOf are the types of other packages the function returns a circuit
+	// of, each with the import path of its package: a package may give
+	// circuits of a generic type that another one declares.
+	GivenOf []givenType
 }
+
+// givenType names a type by the import path of its package.
+type givenType struct{ Package, Name string }
 
 // circuitResult is one circuit of a package: left out, or not checked for the
 // reasons in Errors, or checked, with a report.
