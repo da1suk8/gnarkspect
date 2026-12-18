@@ -274,7 +274,19 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 							"wire": 4,
 							"output": 1,
 							"key": "unused-hint-output:github.com/da1suk8/gnarkspect/example.divMod#1",
-							"allowed": false
+							"allowed": false,
+							"call_sites": [
+								{
+									"file": "circuit.go",
+									"line": 67,
+									"column": 29
+								},
+								{
+									"file": "circuit.go",
+									"line": 94,
+									"column": 29
+								}
+							]
 						}
 					]
 				},
@@ -328,7 +340,10 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   the `wire`; and its `key`, which is what `Report.Allow` takes. A hint output
   has its `output` number as well. An input has the `position` it is declared
   at, with the file named from the current directory, and no `position` if
-  that was not found; see [What it prints](report.md).
+  that was not found; see [What it prints](report.md). A hint output has
+  `call_sites`, the places the source calls the hint at, each written like a
+  `position`: one, several, or no `call_sites` if none was found. With
+  several, which call the finding is about is not known.
 - An [accepted](#accepting-a-finding) finding is listed with `"allowed": true`.
 - Each finding is listed on its own, under its own name: the inputs and the
   hint calls that the report puts on one line are not put together here. An

@@ -78,8 +78,9 @@ circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) a
 
 `#` names the package and `==` the circuit. The lines under them are described
 in [What it prints](docs/report.md); the line of an input starts with the file
-and the line the input is declared at. To check less than the whole module,
-name the packages, as for `go test`: `./circuit`, `./zk/...`.
+and the line the input is declared at, and the line of a hint with where the
+hint is called, when the source calls it in one place. To check less than the
+whole module, name the packages, as for `go test`: `./circuit`, `./zk/...`.
 
 Nothing in the module is written to: not `go.mod`, not `go.sum`, and no file is
 added. The command writes the test file of [docs/test-file.md](docs/test-file.md)
