@@ -8,3 +8,9 @@
 
 # Editors / OS
 .DS_Store
+
+# Private instructions for agents
+CLAUDE.local.md
+
+# Worktrees of agent sessions
+/.claude/worktrees/
