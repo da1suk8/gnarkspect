@@ -83,7 +83,9 @@
 #     number that follows a file under it becomes <line>;
 #   - the temporary directory a run makes becomes <tmp>, written from the
 #     root or, as the go command writes a path that is shorter that way, from
-#     the directory the run is in;
+#     the directory the run is in. The runs make it in a directory of this
+#     script's, as the go command makes its own (TMPDIR), so that a run that
+#     is stopped leaves nothing outside what the script removes;
 #   - a line number in the test file the command generates becomes <line>;
 #   - the time `go test` prints after a package becomes <time>;
 #   - the directory this script keeps the files of one run in becomes <run>,
@@ -215,7 +217,12 @@ below=$(find "$root/example" "$root/internal/circuits" -mindepth 2 -name '*.go' 
 
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
-mkdir "$tmp/release" "$tmp/bin" "$tmp/allow" "$tmp/keys"
+mkdir "$tmp/release" "$tmp/bin" "$tmp/allow" "$tmp/keys" "$tmp/t"
+# Where the go command and the runs make their temporary directories from
+# here on, so that a run that is stopped leaves nothing outside what this
+# script removes. Its name is short because it is in what the go command
+# prints.
+export TMPDIR="$tmp/t"
 
 echo "release: $release ($(git -C "$root" rev-parse --short "$commit"))"
 echo "tree:    $(git -C "$root" rev-parse --short HEAD)$([ -z "$(git -C "$root" status --porcelain)" ] || echo ' and changes that are not committed')"
@@ -610,12 +617,7 @@ quote() { printf '%s' "$1" | sed 's/[][\\.*^$|(){}+?#]/\\&/g'; }
 source_release="($(quote "$tmp/release"))"
 source_tree="($(quote "$root")|$(quote "$(cd "$root" && pwd -P)"))"
 compare=$(quote "$tmp")
-# Where the command makes its temporary directory, as os.TempDir has it.
-system_tmp=${TMPDIR:-/tmp}
-if [ "$system_tmp" = / ]; then system_tmp=""; else
-	system_tmp=${system_tmp%/}
-	system_tmp="($(quote "$system_tmp")|$(quote "$(cd "$system_tmp" && pwd -P)"))"
-fi
+runs_tmp=$(quote "$tmp/t")
 tab=$(printf '\t')
 normalise() {
 	local run source=$source_tree
@@ -632,8 +634,8 @@ normalise() {
 	if [ "$1" = release ]; then first=("${own[@]}"); else last=("${own[@]}"); fi
 	sed -E \
 		-e "s#${run}/#<run>/#g" \
-		-e "s#${system_tmp}/gnarkspect-[0-9]+#<tmp>#g" \
-		-e 's#(\.\./)+gnarkspect-[0-9]+#<tmp>#g' \
+		-e "s#${runs_tmp}/gnarkspect-[0-9]+#<tmp>#g" \
+		-e 's#(\.\./)+t/gnarkspect-[0-9]+#<tmp>#g' \
 		${first[@]+"${first[@]}"} \
 		-e "s#${compare}/#<compare>/#g" \
 		${last[@]+"${last[@]}"} \

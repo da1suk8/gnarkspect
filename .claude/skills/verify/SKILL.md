@@ -7,7 +7,8 @@ description: Run gnarkspect's checks and show evidence that a change works. Use 
 
 A change is verified by running the checks below on the working tree, in this
 order, and quoting what they printed. CI (`.github/workflows/test.yml`) runs
-them on every pull request and on every push to `main`. A branch that has no
+them on every pull request and on every push to `main`, all but the
+comparison with the last release, which no CI job runs. A branch that has no
 pull request yet has no CI run.
 
 ## Launch
