@@ -43,8 +43,9 @@ not change on its own.
   (`docs/gnark-versions.md`). Do not raise it to make something compile. The
   same source builds on every supported release: no build tag selects a
   gnark release.
-- **A tag is never moved or pushed again.** The Go module proxy keeps a
-  version forever. Releases are the owner's decision; an agent does not tag.
+- **A tag is never moved, deleted or pushed again.** The Go module proxy
+  keeps a version forever, so a release that is wrong is answered by the next
+  one. An agent tags only as "Releasing" below says.
 - **Findings that look harmless are not hidden by a rule.** A mutation
   finding that looks like "the value is unused in this branch" has pointed at
   a real defect before. Group them, explain them, show them.
@@ -54,14 +55,20 @@ not change on its own.
 
 ## From a goal to `main`
 
-The owner gives a goal. An agent takes it to `main` without waiting for a
-review, and the owner reads `main` afterwards. What makes that safe is the
-order below, not the agent's care.
+The owner gives the aim: a checker that coding agents and people can both
+put to use on gnark circuits without help from its author. An agent chooses
+the next goal towards it, or takes one the owner gives, and takes it to
+`main` without waiting for a review. The owner reads `main` afterwards. The
+pull request says why this goal was the next one. "Out of scope" above is
+not chosen. What makes this safe is the order below, not the agent's care.
 
-`main` is not a protected branch. That nothing is pushed to it, and that CI
-passed before a merge, are held by this file alone, which is the third place
-on the ladder at the end of this file. Protecting the branch is a repository
-setting, and the owner's.
+`main` is a protected branch. A change reaches it only through a pull
+request whose CI jobs all passed on its last commit, for the owner's account
+as well, and it cannot be force-pushed or deleted. That is a repository
+setting and the owner's to change; it names the CI jobs one by one, so a job
+added to the workflow is not required until the owner adds it there. What
+the setting does not hold is held by this file: the verifier, the private
+check, and who merges what.
 
 1. **One change, one branch, one pull request.** Nothing is pushed to `main`.
    A pull request is small enough to be reverted alone; a goal that needs
@@ -94,7 +101,7 @@ Opened and left for the owner, never merged by an agent:
   list;
 - a change to what judges a change: `.github/workflows/`,
   `scripts/test-gnark-versions.sh`, the section "What must not change" above,
-  this section, and anything that makes the `verify` skill, the `verifier` or
+  this section, "Releasing" below, and anything that makes the `verify` skill, the `verifier` or
   the pull request template ask for less;
 - a change the verifier and the author still disagree on.
 
@@ -136,8 +143,41 @@ was and as it is. The verifier reads the diff of the tests and of what they
 run on against that list. What the list leaves out, and what the verifier
 cannot place, count as asking for less.
 
-Only the owner's: tags and releases, repository settings, and anything sent
-to the maintainers of another project.
+Only the owner's: repository settings, and anything sent to the maintainers
+of another project.
+
+## Releasing
+
+An agent tags a release when `main` holds a change that a user of gnarkspect
+would see, a `feat` or a `fix`, and that no tag has. It does not wait to
+collect more: projects name a release in their CI, so a new one reaches
+nobody who did not ask for it. Changes to instructions, tests and docs alone
+are not released.
+
+A `fix` alone raises the patch number, a `feat` the minor number. A release
+that holds a change to a key or to the exit status is the owner's to number
+and to tag.
+
+Before the tag, all of these hold for the commit that gets it:
+
+1. `README.md` names the new version in its CI example. That is a pull
+   request of its own, merged like any other, and its commit is the one
+   tagged.
+2. Every CI job passed for that commit on `main`.
+3. The private check passed in full, when `CLAUDE.local.md` is present and
+   names one.
+4. A `verifier` was given the range from the last tag to that commit in
+   place of a pull request, and reported nothing that asks for less beyond
+   what the pull requests in the range list as asking for less. Those were
+   left for the owner; GitHub does not record who of the two merged, since
+   an agent merges under the owner's account.
+
+Then the tag: annotated, its message the version, pushed once
+(`git tag -a vX.Y.Z -m vX.Y.Z`, `git push origin refs/tags/vX.Y.Z`). The
+released version is then run from another module
+(`go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@vX.Y.Z`) to see that
+the proxy serves it. The agent tells the owner the version, the changes in
+it and what the four checks printed.
 
 ## When something goes wrong twice
 

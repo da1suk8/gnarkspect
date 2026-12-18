@@ -64,3 +64,13 @@ change is the owner's to merge, findings or none. The second is
 
 If `CLAUDE.local.md` names a private check, run it and report its result as
 counts only.
+
+## Before a release
+
+Given a range of commits (`<tag>..<commit>`) in place of a pull request, do
+steps 2 and 5 on the whole range (`git diff <tag> <commit> -- ...`). The
+descriptions to compare with are those of the pull requests merged in the
+range (`gh pr list --state merged`). For everything of an existing test that
+asks for less, say which pull request changed it and whether its description
+lists it as asking for less. Run the private check in full if
+`CLAUDE.local.md` names one. End with the same two lines.
