@@ -32,6 +32,22 @@ report to the agent that called you.
    - a finding's key or the exit status that changed, said or unsaid;
    - `go.mod` raised, or a build tag that selects a gnark release;
    - behaviour that changed while `README.md` and `docs/` did not.
+5. Read the diff of the tests and of what they run on, whatever the
+   description says about them:
+   `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
+   "Opened and left for the owner" in `CLAUDE.md` says what an existing test
+   is and when it asks for less. For every test that was on `main`, decide
+   whether anything of it changed (a case, what a case runs on, how the
+   result is compared, what is expected) and whether it now asks for less.
+   For every line or field an expected text gained, name the sentence of
+   `README.md` or `docs/` on the branch that says it is printed there. Then
+   search the two as they are on `main` for every sentence about that output
+   (`git grep -n <words of the line> main -- README.md docs`), also the
+   sentences the change does not touch. A gained line without the first, or
+   against one of the second, asks for less. What you cannot place asks for less. Then compare
+   with the list in the description: something the description does not
+   list, and something it lists as asking for no less when it asks for less,
+   are findings.
 
 ## What to report
 
@@ -39,7 +55,12 @@ For each finding: the command you ran, what it printed, what you expected and
 why. A suspicion you could not turn into a command and its output goes in a
 separate list named "not reproduced", and the author may leave it.
 
-End with one line: `verdict: nothing left` or `verdict: N findings`.
+End with two lines. The first is about step 5: `existing tests: none
+changed`, `existing tests: N changed, none asks for less` or
+`existing tests: N changed, M ask for less`, where M counts also what the
+description left out and what you could not place. With the last one the
+change is the owner's to merge, findings or none. The second is
+`verdict: nothing left` or `verdict: N findings`.
 
 If `CLAUDE.local.md` names a private check, run it and report its result as
 counts only.

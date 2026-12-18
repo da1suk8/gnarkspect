@@ -68,8 +68,9 @@ setting, and the owner's.
    more is split.
 2. **The pull request carries its evidence.** `.github/pull_request_template.md`
    asks for the commands that ran on the last commit, what they printed,
-   what was not checked, and who wrote the change and who judged it. A
-   private check appears as counts.
+   everything of an existing test that changed, what was not checked,
+   and who wrote the change and who judged it. A private check appears as
+   counts.
 3. **Someone who did not write it tries to break it.** The `verifier` agent
    (`.claude/agents/verifier.md`) gets the pull request and nothing of the
    conversation that produced it. What it can reproduce is fixed before
@@ -89,11 +90,51 @@ goal, hands each piece to its own session and reads what comes back.
 Opened and left for the owner, never merged by an agent:
 
 - a change to a finding's key or to the exit status;
+- a change that makes an existing test ask for less, as defined below this
+  list;
 - a change to what judges a change: `.github/workflows/`,
-  `scripts/test-gnark-versions.sh`, what an existing test asserts, the
-  section "What must not change" above, and anything that makes the `verify`
-  skill or the `verifier` ask for less;
+  `scripts/test-gnark-versions.sh`, the section "What must not change" above,
+  this section, and anything that makes the `verify` skill, the `verifier` or
+  the pull request template ask for less;
 - a change the verifier and the author still disagree on.
+
+A change to behaviour changes what existing tests expect, and that alone
+does not send it to the owner. An existing test is everything of it that is
+on `main`: its cases, what each case runs on (a circuit, a source, the
+arguments, a witness, whether that is in the test file, in
+`internal/circuits/`, in a `testdata/` or in `example/`), how what the code
+returned is compared, and what is expected.
+
+A change leaves an existing test asking for no less when nothing happened to
+it but these:
+
+- it checks something further: a case, an expected text, a text that must
+  not appear or a check was added, or a comparison was made stricter, and
+  nothing that was there changed. A value a case leaves out is there too: it
+  is expected as what the test takes its absence to mean, no error or no
+  finding, and giving it a value changes it;
+- a text it expects gained lines or fields for output the pull request adds.
+  Every line and field expected before is still expected, unchanged and in
+  the same order. Each one gained is output that `README.md` or `docs/` now
+  say is printed there, and no sentence of theirs on `main` says otherwise,
+  changed by the pull request or not. An exact text also says what is not
+  printed, so a line gained where the docs have none takes a check away.
+  What counts is what their sentences say: an example of output they quote
+  says nothing of a line it does not show. The comma a JSON field gains because
+  another now follows it, and a line number that moved because lines were
+  added above the line it names, are not changes.
+
+Anything else makes the test ask for less. That includes: a test or a case
+deleted or skipped; what a case runs on changed; what the code returned
+filtered or rewritten before it is compared; an expected line or field taken
+out, reworded or moved; an exact text replaced by a pattern or by a part of
+it; a text that must not appear narrowed or dropped; a number allowed to be
+more than the one it had to be.
+
+The pull request lists everything of an existing test that it changed, as it
+was and as it is. The verifier reads the diff of the tests and of what they
+run on against that list. What the list leaves out, and what the verifier
+cannot place, count as asking for less.
 
 Only the owner's: tags and releases, repository settings, and anything sent
 to the maintainers of another project.
