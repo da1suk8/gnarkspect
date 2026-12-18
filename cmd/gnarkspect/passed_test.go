@@ -458,6 +458,36 @@ func GnarkspectCircuits() map[string]frontend.Circuit {
 	return map[string]frontend.Circuit{"Shared/int": &lib.Shared[int]{}}
 }
 `
+	// The function of local returns a circuit of a type it declares itself
+	// under the name of a type of the test file. No circuit of that one is
+	// in the run.
+	passedLocal = `package local
+
+import "github.com/consensys/gnark/frontend"
+
+type Plain struct{ X, Y frontend.Variable }
+
+func (c *Plain) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedLocalTest = `package local
+
+import "github.com/consensys/gnark/frontend"
+
+type helper struct{ X, Y, Forgotten frontend.Variable }
+
+func (c *helper) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	type helper struct{ Plain }
+	return map[string]frontend.Circuit{"sized": &helper{}}
+}
+`
 	passedGiven = `package given
 
 import "github.com/consensys/gnark/frontend"
@@ -564,7 +594,7 @@ func TestRunPassedOver(t *testing.T) {
 				"# example.org/target/mix\n== Plain\n",
 				`unconstrained-input: public input "Nonce"`,
 				// After the last circuit, and before the line that counts
-				// them, which is still the last one.
+				// them, which is the last one.
 				whole + "gnarkspect: 5 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n",
 			},
 			once: []string{"passed over"},
@@ -608,8 +638,8 @@ func TestRunPassedOver(t *testing.T) {
 			notStdouts: []string{"passed over", "error:"},
 		},
 		{
-			// Nothing to check is still an error, with the message it had.
-			// The types that are there come under it.
+			// Nothing to check is an error, and the types that are there
+			// come under its message.
 			name:       "a package with a circuit in its tests alone",
 			args:       []string{"./only"},
 			code:       exitError,
@@ -702,6 +732,8 @@ func TestRunPassedOver(t *testing.T) {
 	write(t, filepath.Join(dir, "lib", "lib.go"), passedLib)
 	write(t, filepath.Join(dir, "app", "app.go"), passedApp)
 	write(t, filepath.Join(dir, "app", "app_test.go"), passedAppTest)
+	write(t, filepath.Join(dir, "local", "local.go"), passedLocal)
+	write(t, filepath.Join(dir, "local", "local_test.go"), passedLocalTest)
 	runCasesIn(t, dir, []runCase{
 		{
 			// What the first line of the note says to do elsewhere cannot be
@@ -731,6 +763,18 @@ func TestRunPassedOver(t *testing.T) {
 			code:       exitClean,
 			stdout:     []string{"# example.org/target/app\n== Plain\n", "== Shared/int\ngnarkspect: gnark v0.9.0, R1CS, "},
 			notStdouts: []string{"passed over", "note:", "error:"},
+		},
+		{
+			// A type that a function declares is not the type of the test
+			// file that has its name.
+			name: "a circuit of a function's own type with the name of a type in a test file",
+			args: []string{"./local"},
+			code: exitClean,
+			stdout: []string{
+				"== sized\n",
+				"note: 1 type that has a Define method was passed over, and no line of the report is about it. To have it checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.\n" +
+					"note: example.org/target/local: Define is in a _test.go file: helper (" + at("local/local_test.go", passedLocalTest, "type helper ") + ")\n",
+			},
 		},
 		{
 			// A function that failed may be the one that returns a circuit

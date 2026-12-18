@@ -164,7 +164,9 @@ A type is not named when `GnarkspectCircuits` returns a circuit of it, or
 uses the type's name as a key, which is the rule a type stops being compiled
 from its zero value by. The function may be the one of another package of
 the run: a generic type declared in one package is accounted for by a
-circuit of it that another package returns. When the `GnarkspectCircuits` of a package
+circuit of it that another package returns. A generic type is known by its
+name alone, so a generic type that a function declares under the same name
+counts as it. When the `GnarkspectCircuits` of a package
 did not return, because it failed (`error: GnarkspectCircuits: ...`) or
 because the generated test did not run
 (`error: the generated test did not run`), the run does not know what it

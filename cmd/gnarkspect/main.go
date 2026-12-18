@@ -392,6 +392,14 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			passed = append(passed, passedOver(p)...)
 		}
 	}
+	// The ones a generated test can tell from a type of the same name that
+	// a function declares: those of the package's own test files.
+	inTests := map[string][]string{}
+	for _, t := range passed {
+		if t.Reason == passedTestFile {
+			inTests[t.Package] = append(inTests[t.Package], t.Name)
+		}
+	}
 	targets, err := chooseTargets(pkgs, o)
 	if err != nil {
 		// A module whose circuits are all in test files, or all generic, has
@@ -468,6 +476,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			Imports:    t.imports,
 			Sizing:     sizing,
 			Listed:     t.listed,
+			InTests:    inTests[t.pkg.ImportPath],
 			Allowed:    t.sortedAllowed(),
 			Skipped:    t.sortedSkipped(),
 			GnarkHints: o.gnarkHints,
@@ -592,7 +601,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		}
 	}
 	// The types that were passed over come after the packages and before the
-	// line that counts the circuits, which stays the last one. They are not
+	// line that counts the circuits, which is the last one. They are not
 	// findings and not errors: the exit status is what it is without them.
 	if passed = notGiven(passed, given, unknown); len(passed) > 0 {
 		if o.json {
@@ -1378,6 +1387,12 @@ type testData struct {
 	// what it returns as well.
 	Listed bool
 
+	// InTests names the types of the package that have their Define in a
+	// test file and are not generic. The test tells by them whether a
+	// circuit the function returns is of one of these types or of a type
+	// with the same name that a function declares.
+	InTests []string
+
 	// Allowed holds the findings the allow file accepts in the package.
 	Allowed []allowedCircuit
 
@@ -1702,19 +1717,28 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		// types it gives a circuit of, those of this package by name and
 		// those of another with the path of theirs. An instantiated type
 		// goes by the name of the generic one.
+		//
+		// A type that a function declares has the name and the package of a
+		// type declared outside it, so a type of this package that is not
+		// generic is taken by what it is, among the ones with a Define in a
+		// test file, and not by its name.
+		inTests := map[gnarkspectReflect.Type]bool{
+{{range .InTests}}			gnarkspectReflect.TypeOf((*{{.}})(nil)).Elem(): true,
+{{end}}		}
 		here := gnarkspectReflect.TypeOf(gnarkspectHere{}).PkgPath()
 		for typ := range given {
 			if typ == nil || typ.PkgPath() == "" {
 				continue
 			}
-			name := typ.Name()
+			name, generic := typ.Name(), false
 			if i := gnarkspectStrings.IndexByte(name, '['); i >= 0 {
-				name = name[:i]
+				name, generic = name[:i], true
 			}
-			if typ.PkgPath() == here {
-				result.Given = append(result.Given, name)
-			} else {
+			switch {
+			case typ.PkgPath() != here:
 				result.GivenOf = append(result.GivenOf, gnarkspectGivenType{typ.PkgPath(), name})
+			case generic || inTests[typ]:
+				result.Given = append(result.Given, name)
 			}
 		}
 		result.Given = append(result.Given, labels...)
