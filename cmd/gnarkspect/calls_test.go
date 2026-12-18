@@ -11,6 +11,9 @@ import (
 	"testing"
 )
 
+// notRecorded is how the line that lists the calls of a hint ends.
+const notRecorded = "a compiled system does not record which call a finding is about, and it may be one that is not listed"
+
 // TestHintFunc: the name of a hint is that of a function declared at the top
 // level of a package, or it names nothing the source is searched for.
 func TestHintFunc(t *testing.T) {
@@ -74,6 +77,7 @@ import (
 	renamed "example.org/elsewhere/other"
 	"example.org/target/go-hints"
 	_ "example.org/target/unused"
+	. "example.org/target/dotted"
 )
 
 func double(_ *big.Int, in, out []*big.Int) error { return nil }
@@ -114,6 +118,45 @@ func (c *Circuit) Define(api frontend.API) error {
 
 func callHint(api frontend.API, h solver.Hint, x frontend.Variable) {
 	api.Compiler().NewHint(h, 1, x)
+}
+
+// The names of hints, declared by the functions around the calls.
+func shadows(api frontend.API, param solver.Hint, x frontend.Variable) (result solver.Hint) {
+	api.Compiler().NewHint(param, 1, x)
+	api.Compiler().NewHint(result, 1, x)
+	local := stored
+	api.Compiler().NewHint(local, 1, x)
+	for _, ranged := range []solver.Hint{stored} {
+		api.Compiler().NewHint(ranged, 1, x)
+	}
+	func(inner solver.Hint) {
+		api.Compiler().NewHint(inner, 1, x)
+	}(stored)
+	var hints struct{ Split solver.Hint }
+	api.Compiler().NewHint(hints.Split, 2, x)
+	api.Compiler().NewHint(late, 1, x)
+	late := stored
+	return nil
+}
+
+func param(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func result(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func local(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func ranged(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func inner(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func late(_ *big.Int, in, out []*big.Int) error { return nil }
+
+func dots(api frontend.API, x frontend.Variable) {
+	api.Compiler().NewHint(Dotted, 1, x) // Dotted
+}
+
+var atTopLevel = func(api frontend.API, x frontend.Variable) {
+	api.Compiler().NewHint(double, 1, x) // double in a literal
 }
 `,
 		"zk/circuit_test.go": `package zk
@@ -182,7 +225,7 @@ func half(api frontend.API, x frontend.Variable) {
 	}{
 		{"every call in the package, in its own files and its test files", zk + ".double",
 			at("zk/circuit.go: double first", "zk/circuit.go: double emulated", "zk/circuit.go: double native",
-				"zk/circuit.go: double generic", "zk/circuit_test.go: double in a test file")},
+				"zk/circuit.go: double generic", "zk/circuit.go: double in a literal", "zk/circuit_test.go: double in a test file")},
 		{"a call from another package of the run, and one at home", hints + ".Split",
 			at("go-hints/hints.go: Split at home", "zk/circuit.go: Split from zk")},
 		{"a hint of a package out of reach, under the name before its version", "example.org/elsewhere/lib/v2.Far",
@@ -191,6 +234,7 @@ func half(api frontend.API, x frontend.Variable) {
 			at("zk/circuit.go: other.Hint")},
 		{"a hint of gnark's that the module calls itself, in parentheses", "github.com/consensys/gnark/constraint/solver.InvZeroHint",
 			at("zk/circuit.go: InvZeroHint")},
+		{"a hint of a package the file imports with a dot", "example.org/target/dotted.Dotted", at("zk/circuit.go: Dotted")},
 		{"a hint of the external test package", zk + "_test.own", at("zk/external_test.go: own")},
 		{"a hint of the package, called from its external test package", zk + ".Exported", at("zk/external_test.go: Exported")},
 	} {
@@ -207,6 +251,15 @@ func half(api frontend.API, x frontend.Variable) {
 		zk + ".stored",
 		zk + ".passed",
 		zk + ".listed",
+		// A name the function around the call declares is not the hint of
+		// that name: a parameter, a result, a variable, also one declared
+		// after the call, and what stands where an import would.
+		zk + ".param",
+		zk + ".result",
+		zk + ".local",
+		zk + ".ranged",
+		zk + ".inner",
+		zk + ".late",
 		// The same name in another package.
 		hints + ".double",
 		zk + ".Split",
@@ -223,8 +276,10 @@ func half(api frontend.API, x frontend.Variable) {
 }
 
 // The source of the package TestRunHintCalls checks. Twice calls one hint in
-// two places and drops its second output in both; Kept reaches its hint
-// through a variable.
+// two places and drops its second output in both. Indirect drops the second
+// output of the same hint, which it reaches through a variable: its call is
+// not one the source shows. Kept does the same with a hint the source shows
+// no call of.
 const twiceSource = `package twice
 
 import (
@@ -246,7 +301,10 @@ func single(_ *big.Int, in, out []*big.Int) error {
 	return nil
 }
 
-var kept solver.Hint = single
+var (
+	held solver.Hint = pair
+	kept solver.Hint = single
+)
 
 type Twice struct {
 	In frontend.Variable ` + "`gnark:\",public\"`" + `
@@ -270,23 +328,38 @@ func again(api frontend.API, in frontend.Variable) error {
 	return nil
 }
 
+type Indirect struct {
+	In frontend.Variable ` + "`gnark:\",public\"`" + `
+}
+
+func (c *Indirect) Define(api frontend.API) error {
+	return drop(api, held, c.In)
+}
+
 type Kept struct {
 	In frontend.Variable ` + "`gnark:\",public\"`" + `
 }
 
 func (c *Kept) Define(api frontend.API) error {
-	out, err := api.Compiler().NewHint(kept, 2, c.In)
+	return drop(api, kept, c.In)
+}
+
+// drop calls the hint it is given and reads the first output. Its parameter
+// has the name of a hint.
+func drop(api frontend.API, single solver.Hint, in frontend.Variable) error {
+	out, err := api.Compiler().NewHint(single, 2, in)
 	if err != nil {
 		return err
 	}
-	api.AssertIsEqual(out[0], c.In)
+	api.AssertIsEqual(out[0], in)
 	return nil
 }
 `
 
-// TestRunHintCalls: a hint the source calls in several places has its line
-// without a place and the calls on a note under it, once for a circuit, and a
-// hint whose call the source does not show has neither.
+// TestRunHintCalls: the calls the source has of a hint are on a line under
+// the first line of a circuit that is about the hint, and never in front of
+// a line, where they would stand for the call the finding is about. A hint
+// the source shows no call of has no such line.
 func TestRunHintCalls(t *testing.T) {
 	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
 		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
@@ -300,41 +373,45 @@ func TestRunHintCalls(t *testing.T) {
 		file   = filepath.Join("twice", "twice.go")
 		first  = lineOf(t, twiceSource, "out, err := api.Compiler().NewHint(pair, 2, c.In)")
 		second = lineOf(t, twiceSource, "out, err := api.Compiler().NewHint(pair, 2, in)")
-		note   = fmt.Sprintf(`note: hint "example.org/target/twice.pair" is called at %s:%d and %s:%d; a compiled system does not record which call a finding is about`,
-			file, first, file, second)
+		note   = fmt.Sprintf("note: hint %q is passed to NewHint at %s:%d and %s:%d; %s\n",
+			"example.org/target/twice.pair", file, first, file, second, notRecorded)
 	)
 	const (
-		unread = `unused-hint-output: output 1 of hint "example.org/target/twice.%s" is read by no constraint and no other hint `
-		kept   = "== Kept\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 0 secret inputs: 0 unconstrained; 2 hint outputs: 1 unused\n"
-		twice  = "== Twice\ngnarkspect: gnark v0.9.0, R1CS, 2 constraints, 1 public and 0 secret inputs: 0 unconstrained; 4 hint outputs: 2 unused\n"
+		unread   = `unused-hint-output: output 1 of hint "example.org/target/twice.%s" is read by no constraint and no other hint `
+		one      = ", R1CS, 1 constraints, 1 public and 0 secret inputs: 0 unconstrained; 2 hint outputs: 1 unused\n"
+		indirect = "== Indirect\ngnarkspect: gnark v0.9.0" + one
+		kept     = "== Kept\ngnarkspect: gnark v0.9.0" + one
+		twice    = "== Twice\ngnarkspect: gnark v0.9.0, R1CS, 2 constraints, 1 public and 0 secret inputs: 0 unconstrained; 4 hint outputs: 2 unused\n"
+		counted  = "gnarkspect: 3 circuits in 1 package: "
 	)
 	runCasesIn(t, dir, []runCase{
 		{
-			name: "the calls on a note under the line",
+			name: "the calls on a line under the finding",
 			args: []string{"./twice"},
 			// An output nothing reads does not change the exit status.
 			code: exitClean,
 			stdout: []string{
-				// No call of single is in the source: its line is as the
-				// library made it.
-				kept + fmt.Sprintf(unread, "single") + "(wire 3)\n" +
-					twice + fmt.Sprintf(unread, "pair") + "in 2 calls (first at wire 3)\n" +
-					note + "\n" +
-					"gnarkspect: 2 circuits in 1 package: ",
+				// The call of Indirect is not one of the two, and they are
+				// listed all the same: they are where the source calls the
+				// hint. No line starts with a place.
+				indirect + fmt.Sprintf(unread, "pair") + "(wire 3)\n" + note +
+					// No call of single is in the source: the parameter of
+					// that name is not the hint.
+					kept + fmt.Sprintf(unread, "single") + "(wire 3)\n" +
+					twice + fmt.Sprintf(unread, "pair") + "in 2 calls (first at wire 3)\n" + note +
+					counted,
 			},
-			once: []string{"note: "},
+			notStdouts: []string{".go:" + fmt.Sprint(first) + ": ", ".go:" + fmt.Sprint(second) + ": ", "twice.single\" is passed"},
 		},
 		{
-			name: "one note for the lines of a circuit",
+			name: "one such line for the lines of a circuit",
 			args: []string{"-each", "./twice"},
 			code: exitClean,
 			stdout: []string{
-				twice + fmt.Sprintf(unread, "pair") + "(wire 3)\n" +
-					note + "\n" +
+				twice + fmt.Sprintf(unread, "pair") + "(wire 3)\n" + note +
 					fmt.Sprintf(unread, "pair") + "(wire 5)\n" +
-					"gnarkspect: 2 circuits in 1 package: ",
+					counted,
 			},
-			once: []string{"note: "},
 		},
 	})
 
@@ -342,6 +419,9 @@ func TestRunHintCalls(t *testing.T) {
 		var report, stdout, stderr bytes.Buffer
 		if code := run([]string{"./twice"}, &report, &stderr); code != exitClean {
 			t.Fatalf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
+		}
+		if n := strings.Count(report.String(), "note: "); n != 2 {
+			t.Fatalf("the report has %d notes, want one under Indirect and one under Twice:\n%s", n, report.String())
 		}
 		saved := filepath.Join(allowDir, "twice-report.txt")
 		write(t, saved, report.String())
@@ -352,10 +432,11 @@ func TestRunHintCalls(t *testing.T) {
 		if strings.Contains(stdout.String(), "unused-hint-output:") || strings.Contains(stdout.String(), "note: ") {
 			t.Errorf("an accepted finding is still listed, or its note is:\n%s", stdout.String())
 		}
-		for _, want := range []string{"; 2 hint outputs: 0 unused, 1 allowed\n", "; 4 hint outputs: 0 unused, 2 allowed\n"} {
-			if !strings.Contains(stdout.String(), want) {
-				t.Errorf("stdout lacks %q:\n%s", want, stdout.String())
-			}
+		if n := strings.Count(stdout.String(), "; 2 hint outputs: 0 unused, 1 allowed\n"); n != 2 {
+			t.Errorf("stdout has %d circuits with one output allowed, want 2:\n%s", n, stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "; 4 hint outputs: 0 unused, 2 allowed\n") {
+			t.Errorf("stdout lacks Twice with two outputs allowed:\n%s", stdout.String())
 		}
 	})
 
@@ -379,31 +460,33 @@ func TestRunHintCalls(t *testing.T) {
 		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
 			t.Fatalf("stdout is not the document: %v\n%s", err, stdout.String())
 		}
-		if strings.Contains(stdout.String(), "note: ") {
-			t.Errorf("the document has a note:\n%s", stdout.String())
+		if strings.Contains(stdout.String(), "note: ") || strings.Contains(stdout.String(), `"call_sites": null`) {
+			t.Errorf("the document has a note, or call sites that are null:\n%s", stdout.String())
 		}
-		if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 2 {
-			t.Fatalf("the document is not about two circuits of one package:\n%s", stdout.String())
+		if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 3 {
+			t.Fatalf("the document is not about three circuits of one package:\n%s", stdout.String())
 		}
 		// Every call is 28 columns in: a tab, and "out, err := api.Compiler()."
-		want := []jsonPosition{{File: "twice/twice.go", Line: first, Column: 29}, {File: "twice/twice.go", Line: second, Column: 29}}
+		both := []jsonPosition{{File: "twice/twice.go", Line: first, Column: 29}, {File: "twice/twice.go", Line: second, Column: 29}}
 		for _, c := range doc.Packages[0].Circuits {
+			want, findings := both, 1
 			switch c.Circuit {
+			case "Indirect":
 			case "Kept":
-				if len(c.Findings) != 1 || c.Findings[0].Position != nil || strings.Contains(stdout.String(), `"call_sites": null`) || c.Findings[0].CallSites != nil {
-					t.Errorf("Kept has findings %+v, want one with no place", c.Findings)
-				}
+				want = nil
 			case "Twice":
-				if len(c.Findings) != 2 {
-					t.Fatalf("Twice has findings %+v, want two", c.Findings)
-				}
-				for _, f := range c.Findings {
-					if f.Position != nil || !reflect.DeepEqual(f.CallSites, want) {
-						t.Errorf("the finding about %s has position %+v and call sites %+v, want none and %+v", f.Name, f.Position, f.CallSites, want)
-					}
-				}
+				findings = 2
 			default:
 				t.Errorf("the document has a circuit %q", c.Circuit)
+				continue
+			}
+			if len(c.Findings) != findings {
+				t.Errorf("%s has findings %+v, want %d", c.Circuit, c.Findings, findings)
+			}
+			for _, f := range c.Findings {
+				if f.Position != nil || !reflect.DeepEqual(f.CallSites, want) {
+					t.Errorf("%s: the finding about %s has position %+v and call sites %+v, want none and %+v", c.Circuit, f.Name, f.Position, f.CallSites, want)
+				}
 			}
 		}
 	})

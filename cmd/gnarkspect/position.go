@@ -26,8 +26,8 @@ import (
 // A hint has no such place: a compiled system does not record where a hint
 // was called from. What it has is the name of the hint function, and the
 // source says where a function of that name is handed to a NewHint; see
-// hintCalls below. With several such calls, which one a finding is about is
-// not known.
+// hintCalls below. Which of those calls a finding is about is not known, and
+// it may be none of them.
 
 // fieldStep is one struct field on the way from a circuit to an input: the
 // struct type the field is declared in, by the import path of its package and
@@ -262,12 +262,16 @@ func (s *sources) file(path string) *ast.File {
 // or method whose own name starts with "NewHint" (api.Compiler().NewHint, the
 // NewHint methods of emulated.Field and the like) that has the function among
 // its arguments, written as its name or, from another package, as the name
-// after that of the import. No types are checked, so this is where to look
-// and not a proof that the hint was called from there, and what the source
-// reaches another way has no place: a hint that is a method, a function
-// literal or a generic function, one kept in a variable, and one that a
-// function of the module's own takes and hands on. A hint of gnark's is
-// called from gnark, which the run is not pointed at.
+// after that of the import. A name the function around the call declares is
+// not the hint's, whatever it holds: a parameter, a variable.
+//
+// No types are checked, and the list is of the calls the source shows, not of
+// the calls there are. What reaches a NewHint another way is not on it: a
+// hint that is a method, a function literal or a generic function, one kept
+// in a variable, one that a function of the module's own takes and hands on,
+// and a call in a package the run is not pointed at, which is where gnark
+// calls its own hints. So a finding may be about a call that is not listed,
+// also when one is, and the list is where to look and nothing more.
 func (s *sources) hintCalls(hint string) []position {
 	fn, ok := hintFunc(hint)
 	if !ok {
@@ -325,42 +329,122 @@ func (s *sources) callsIn(importPath, dir string, files []string) {
 		if f == nil {
 			continue
 		}
-		imports := s.importNames(f)
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			callee := calleeName(call.Fun)
-			if callee == nil || !strings.HasPrefix(callee.Name, "NewHint") {
-				return true
-			}
-			for _, arg := range call.Args {
-				for {
-					paren, ok := arg.(*ast.ParenExpr)
-					if !ok {
-						break
-					}
-					arg = paren.X
+		imports, dots := s.importNames(f)
+		// in records the calls inside one function, whose own names are not
+		// those of the package or of an import.
+		in := func(fn ast.Node) {
+			local := declaredIn(fn)
+			ast.Inspect(fn, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
 				}
-				var fn funcName
-				switch a := arg.(type) {
-				case *ast.Ident:
-					fn = funcName{Pkg: importPath, Name: a.Name}
-				case *ast.SelectorExpr:
-					x, ok := a.X.(*ast.Ident)
-					if !ok || imports[x.Name] == "" {
-						continue
-					}
-					fn = funcName{Pkg: imports[x.Name], Name: a.Sel.Name}
-				default:
-					continue
+				callee := calleeName(call.Fun)
+				if callee == nil || !strings.HasPrefix(callee.Name, "NewHint") {
+					return true
 				}
-				s.calls[fn] = append(s.calls[fn], callee.Pos())
+				for _, arg := range call.Args {
+					for {
+						paren, ok := arg.(*ast.ParenExpr)
+						if !ok {
+							break
+						}
+						arg = paren.X
+					}
+					switch a := arg.(type) {
+					case *ast.Ident:
+						if local[a.Name] {
+							continue
+						}
+						// The name is of the package, or of one the file
+						// imports with a dot. Which is not looked up: a
+						// function is declared in one of them at most.
+						for _, pkg := range append([]string{importPath}, dots...) {
+							fn := funcName{Pkg: pkg, Name: a.Name}
+							s.calls[fn] = append(s.calls[fn], callee.Pos())
+						}
+					case *ast.SelectorExpr:
+						x, ok := a.X.(*ast.Ident)
+						if !ok || local[x.Name] || imports[x.Name] == "" {
+							continue
+						}
+						fn := funcName{Pkg: imports[x.Name], Name: a.Sel.Name}
+						s.calls[fn] = append(s.calls[fn], callee.Pos())
+					}
+				}
+				return true
+			})
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				in(fn)
+				continue
 			}
-			return true
-		})
+			// A function literal outside every function: the value of a
+			// variable of the package.
+			ast.Inspect(decl, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					in(lit)
+					return false
+				}
+				return true
+			})
+		}
 	}
+}
+
+// declaredIn returns the names a function declares, the function literals
+// inside it included: its receiver, parameters and results, and the
+// variables, constants and types of its body. A name is taken for the whole
+// function, also where it is declared after its use or in a block the use is
+// not in, which leaves a call out sooner than it takes a variable for a hint.
+func declaredIn(fn ast.Node) map[string]bool {
+	names := map[string]bool{}
+	fields := func(lists ...*ast.FieldList) {
+		for _, list := range lists {
+			if list == nil {
+				continue
+			}
+			for _, f := range list.List {
+				for _, id := range f.Names {
+					names[id.Name] = true
+				}
+			}
+		}
+	}
+	idents := func(exprs ...ast.Expr) {
+		for _, e := range exprs {
+			if id, ok := e.(*ast.Ident); ok {
+				names[id.Name] = true
+			}
+		}
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.FuncDecl:
+			fields(d.Recv)
+		case *ast.FuncType:
+			fields(d.TypeParams, d.Params, d.Results)
+		case *ast.AssignStmt:
+			if d.Tok == token.DEFINE {
+				idents(d.Lhs...)
+			}
+		case *ast.RangeStmt:
+			if d.Tok == token.DEFINE {
+				idents(d.Key, d.Value)
+			}
+		case *ast.ValueSpec:
+			for _, id := range d.Names {
+				names[id.Name] = true
+			}
+		case *ast.TypeSpec:
+			names[d.Name.Name] = true
+		}
+		return true
+	})
+	// The blank name declares nothing.
+	delete(names, "_")
+	return names
 }
 
 // calleeName returns the name a call is made by: the function's, or the
@@ -386,13 +470,14 @@ func calleeName(fun ast.Expr) *ast.Ident {
 }
 
 // importNames returns the import paths of a file by the names the file uses
-// them under. An import without a name of its own goes by the name of its
-// package: the one the go command gave for a package of the run, and for any
-// other the last element of the path, or the one before a version ("v2").
-// That is what nearly every package is named, and where it is not the calls
-// of its hints are not found.
-func (s *sources) importNames(f *ast.File) map[string]string {
-	names := map[string]string{}
+// them under, and the paths it imports with a dot, whose names it uses as its
+// own. An import without a name of its own goes by the name of its package:
+// the one the go command gave for a package of the run, and for any other the
+// last element of the path, or the one before a version ("v2"). That is what
+// nearly every package is named, and where it is not the calls of its hints
+// are not found.
+func (s *sources) importNames(f *ast.File) (names map[string]string, dots []string) {
+	names = map[string]string{}
 	for _, im := range f.Imports {
 		path, err := strconv.Unquote(im.Path.Value)
 		if err != nil {
@@ -411,12 +496,15 @@ func (s *sources) importNames(f *ast.File) map[string]string {
 				name = elems[len(elems)-2]
 			}
 		}
-		// "_" and "." are names no selector starts with.
-		if name != "_" && name != "." {
+		switch name {
+		case "_":
+		case ".":
+			dots = append(dots, path)
+		default:
 			names[name] = path
 		}
 	}
-	return names
+	return names, dots
 }
 
 // shown names a file the way a compiler does: relative to the current

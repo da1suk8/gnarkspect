@@ -324,8 +324,8 @@ func (r *packageResult) writeText(w io.Writer) {
 //
 // An input whose declaration was not found has its line as the library made
 // it. A line about several findings names the wire of the first of them, and
-// the place in front is that of the first as well. A line about a hint gets
-// the place the hint is called at; see writeLines.
+// the place in front is that of the first as well. A line about a hint is
+// followed by where the source calls the hint; see writeLines.
 func (r *reportResult) writeText(w io.Writer, noted map[string]bool) {
 	places := make([]place, len(r.Lines))
 	taken := make([]bool, len(r.Lines))
@@ -338,7 +338,7 @@ func (r *reportResult) writeText(w io.Writer, noted map[string]bool) {
 		taken[f.Line] = true
 		switch {
 		case f.at != nil:
-			places[f.Line] = place{calls: []position{*f.at}}
+			places[f.Line] = place{declared: f.at}
 		case f.Check == checkHint:
 			places[f.Line] = place{hint: f.Name, calls: f.calls}
 		}
@@ -348,22 +348,24 @@ func (r *reportResult) writeText(w io.Writer, noted map[string]bool) {
 }
 
 // place is what is known of where the finding of a line is: the declaration
-// of an input, or the calls of the hint the line is about, by its name.
+// of an input, or the calls the source has of the hint the line is about.
 type place struct {
-	hint  string
-	calls []position
+	declared *position
+	hint     string
+	calls    []position
 }
 
-// writeLines prints the lines of a report, each with its place in front where
-// there is one place to give. A hint that the source calls in one place has
-// that place in front of its line, as an input has its declaration:
+// writeLines prints the lines of a report. The line of an input has the place
+// the input is declared at in front. The line of a hint is as the library
+// made it, and the calls the source has of the hint come on a line of their
+// own under it, once for a circuit:
 //
-//	circuit.go:67: unused-hint-output: output 1 of hint "example.org/zk.divMod" is read by no constraint and no other hint (wire 4)
+//	unused-hint-output: output 1 of hint "example.org/zk.divMod" is read by no constraint and no other hint (wire 4)
+//	note: hint "example.org/zk.divMod" is passed to NewHint at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about, and it may be one that is not listed
 //
-// A hint that is called in several has its line as the library made it, with
-// the calls on a line of their own under it, once for a circuit:
-//
-//	note: hint "example.org/zk.divMod" is called at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about
+// The calls are not in front of the line, where the declaration of an input
+// is: that place is the input's, and these are where to look. The finding may
+// be about a call that hintCalls does not find, even when it finds one.
 //
 // An allow file skips a line that starts with "note: ", so a report with
 // these lines is still one. noted holds the hints of the circuit that have
@@ -371,19 +373,23 @@ type place struct {
 func writeLines(w io.Writer, lines []string, places []place, noted map[string]bool) {
 	for i, line := range lines {
 		at := places[i]
-		if len(at.calls) == 1 {
-			fmt.Fprintf(w, "%s:%d: ", at.calls[0].File, at.calls[0].Line)
+		if at.declared != nil {
+			fmt.Fprintf(w, "%s:%d: ", at.declared.File, at.declared.Line)
 		}
 		fmt.Fprintln(w, line)
-		if len(at.calls) > 1 && !noted[at.hint] {
-			noted[at.hint] = true
-			list := make([]string, len(at.calls))
-			for j, c := range at.calls {
-				list[j] = fmt.Sprintf("%s:%d", c.File, c.Line)
-			}
-			fmt.Fprintf(w, "note: hint %q is called at %s and %s; a compiled system does not record which call a finding is about\n",
-				at.hint, strings.Join(list[:len(list)-1], ", "), list[len(list)-1])
+		if len(at.calls) == 0 || noted[at.hint] {
+			continue
 		}
+		noted[at.hint] = true
+		list := make([]string, len(at.calls))
+		for j, c := range at.calls {
+			list[j] = fmt.Sprintf("%s:%d", c.File, c.Line)
+		}
+		where := list[0]
+		if n := len(list); n > 1 {
+			where = strings.Join(list[:n-1], ", ") + " and " + list[n-1]
+		}
+		fmt.Fprintf(w, "note: hint %q is passed to NewHint at %s; a compiled system does not record which call a finding is about, and it may be one that is not listed\n", at.hint, where)
 	}
 }
 
@@ -477,8 +483,8 @@ type (
 		Key        string   `json:"key"`
 		Allowed    bool     `json:"allowed"`
 		InGnark    bool     `json:"in_gnark,omitempty"`
-		// CallSites are the places the source calls the hint at, where it
-		// was found to; see hintCalls in position.go.
+		// CallSites are the calls the source has of the hint, which the
+		// finding may be about one of; see hintCalls in position.go.
 		CallSites []jsonPosition `json:"call_sites,omitempty"`
 	}
 
@@ -505,8 +511,8 @@ type (
 		Allowed  bool          `json:"allowed"`
 		InGnark  bool          `json:"in_gnark,omitempty"`
 		Position *jsonPosition `json:"position,omitempty"`
-		// CallSites are the places the source calls the hint of an unused
-		// output at, where it was found to.
+		// CallSites are the calls the source has of the hint of an unused
+		// output, which the finding may be about one of.
 		CallSites []jsonPosition `json:"call_sites,omitempty"`
 	}
 

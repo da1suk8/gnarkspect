@@ -59,16 +59,15 @@
 //
 // A report of more than one circuit ends with a line that counts them. The
 // line of an unconstrained input starts with the file and the line the input
-// is declared at, where that could be found, and the line of a hint with the
-// place the source calls the hint at, where it calls it in one place; a hint
-// called in several has them on a line under its own, which starts with
-// "note: ". See position.go. Findings that belong together share a line: the
-// inputs whose names differ only in an index, and the calls of a hint that
-// leave the same outputs unused. -each prints every finding on a line of its
-// own. The report of a sparse system with an unconstrained public input has
-// one line more, which starts with "note: " and says what that finding means
-// under PLONK. -json prints one JSON document in place of the report; see
-// result.go.
+// is declared at, where that could be found. Under the first line of a
+// circuit that is about a hint comes a line that starts with "note: " and
+// lists where the source calls the hint. See position.go. Findings that
+// belong together share a line: the inputs whose names differ only in an
+// index, and the calls of a hint that leave the same outputs unused. -each
+// prints every finding on a line of its own. The report of a sparse system
+// with an unconstrained public input has one line more, which starts with
+// "note: " and says what that finding means under PLONK. -json prints one
+// JSON document in place of the report; see result.go.
 //
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
 // when a circuit could not be checked or the allow file has an entry that

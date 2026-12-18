@@ -341,9 +341,10 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   has its `output` number as well. An input has the `position` it is declared
   at, with the file named from the current directory, and no `position` if
   that was not found; see [What it prints](report.md). A hint output has
-  `call_sites`, the places the source calls the hint at, each written like a
-  `position`: one, several, or no `call_sites` if none was found. With
-  several, which call the finding is about is not known.
+  `call_sites`, where the source passes the hint to `NewHint`, each written
+  like a `position`, and no `call_sites` if none was found. They are where to
+  look: which of them the finding is about is not known, and it may be a
+  call the source does not show.
 - An [accepted](#accepting-a-finding) finding is listed with `"allowed": true`.
 - Each finding is listed on its own, under its own name: the inputs and the
   hint calls that the report puts on one line are not put together here. An

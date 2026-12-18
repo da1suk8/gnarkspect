@@ -78,31 +78,30 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   comes from another module, or from a package the run was not pointed at, it
   is at `Proof`, in the circuit's own struct. An input whose field was not
   found has its line without a place.
-- The command starts the line of a hint with the place the hint is called at,
-  when the packages of the run call it in one place:
+- Under the first line of a circuit that is about a hint, the command lists
+  where the source passes that hint to `NewHint`:
 
   ```
-  circuit/divide.go:21: unused-hint-output: output 1 of hint "example.org/zkapp/circuit.divMod" is read by no constraint and no other hint (wire 4)
+  unused-hint-output: output 1 of hint "example.org/zkapp/circuit.divMod" is read by no constraint and no other hint (wire 4)
+  note: hint "example.org/zkapp/circuit.divMod" is passed to NewHint at circuit/divide.go:21 and circuit/split.go:40; a compiled system does not record which call a finding is about, and it may be one that is not listed
   ```
 
-  When they call it in several, the line has no place, and a line under it
-  lists them, once for a circuit:
+  The line of the finding itself is as the library prints it, with no place
+  in front: a compiled system has the name of the hint function and not where
+  it was called from. The calls are looked up in the source of the packages
+  of the run by that name: a call of a function or method whose own name
+  starts with `NewHint`, with the hint function among its arguments, by its
+  name or by `pkg.Name`. No types are checked.
 
-  ```
-  note: hint "example.org/zkapp/circuit.divMod" is called at circuit/divide.go:21 and circuit/split.go:40; a compiled system does not record which call a finding is about
-  ```
-
-  A compiled system has the name of the hint function and not where it was
-  called from, so the places are looked up in the source by that name: a call
-  of a function or method whose own name starts with `NewHint`, with the hint
-  function among its arguments. No types are checked. A place says where to
-  look; it is not part of the finding, of its key or of the exit status. A
-  hint that reaches `NewHint` some other way has no place: a method or a
-  function literal, a hint kept in a variable, one that a function of the
-  module takes and hands on. A hint of gnark's own has one only where the
-  module calls it itself. The findings of
-  [`-mutate`](hint-mutation.md#from-the-command) have their places the same
-  way.
+  The list is of the calls the source shows, which need not be all there
+  are. Not on it: a hint that is a method, a function literal or a generic
+  function; a hint that reaches `NewHint` in a variable or a parameter; a
+  call in a package the run is not pointed at, which is where gnark calls
+  its own hints. So the finding may be about a call that is not listed, also
+  when one is, and a hint with no call found has no such line. The list is
+  where to look. It is not part of the finding, of its key or of the exit
+  status, and an allow file does not read it. The findings of
+  [`-mutate`](hint-mutation.md#from-the-command) have the same line.
 - A run of the command on more than one circuit ends with a line that counts
   them:
 
