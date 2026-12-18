@@ -9,8 +9,10 @@
 #
 # The exit status is 0 when nothing the release did has changed, 1 when
 # something has, and 2 when the comparison could not be made: a build failed,
-# the tag is not there, a gnark could not be fetched, or the packages and the
-# list below no longer fit the working tree.
+# the tag is not there, a gnark could not be fetched, the packages and the
+# list below no longer fit the working tree, or the script was stopped by a
+# signal or could not print its last line. Stopped, it ends what it started
+# and removes its directory first.
 #
 # What is compared
 #
@@ -63,13 +65,13 @@
 # An entry is in the list to get one exit status, which the list has in front
 # of it: a report with findings, a report without, or a refusal. When both
 # builds exit with the same status and it is another one, as written or with
-# -json, the line starts with "UNFIT": the entry no longer tests what it was written for, as when a
-# circuit it names was renamed and both builds fail on it alike. Then the
-# script exits with 2, whatever the other entries say, and the packages or
-# the list have to be brought back in step with the working tree. For the
-# same reason every package the script runs the command on, but the one that
-# is there not to compile, is compiled with its tests before the first run,
-# and the script exits with 2 if one does not.
+# -json, the line starts with "UNFIT": the entry no longer tests what it was
+# written for, as when a circuit it names was renamed and both builds fail on
+# it alike. Then the script exits with 2, whatever the other entries say, and
+# the packages or the list have to be brought back in step with the working
+# tree. For the same reason every package the script runs the command on, but
+# the one that is there not to compile, is compiled with its tests before the
+# first run, and the script exits with 2 if one does not.
 #
 # What counts as the same line
 #
@@ -131,39 +133,81 @@ compared=0
 said=0
 # stop_runs ends what this script started and is still running: on a signal
 # the entries in the background would go on, and write into the directory
-# that is being removed. It looks more than once, because a process that is
-# ending may have started another.
+# that is being removed. A process that is killed while it starts another
+# leaves that one without a parent to find it by, so nothing is killed before
+# everything is stopped: a stopped process starts nothing and keeps its
+# children. What this script started is every process that descends from it,
+# and every process whose command line names the directory of this script,
+# which is how one is found whose parent a signal to the whole process group
+# ended first.
 stop_runs() {
-	local all pid pids alive round
-	for round in 1 2 3 4 5; do
-		all=$(ps -A -o pid= -o ppid= 2>/dev/null) || return 0
-		pids=$(awk -v root=$$ '
-			{ parent[$1] = $2 }
+	local all found pid new stopped="" calm=0 round
+	for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+		all=$(ps -A -ww -o pid= -o ppid= -o command= 2>/dev/null) || break
+		found=$(awk -v root=$$ -v mark="$tmp/" '
+			{ parent[$1] = $2; if (index($0, mark)) named[$1] = 1 }
 			END {
 				for (pid in parent) {
+					if (pid == root) continue
 					up = pid
 					while (up in parent && up != root && parent[up] != up) up = parent[up]
-					if (up == root && pid != root) print pid
+					if (up == root || pid in named) print pid
 				}
 			}' <<<"$all")
 		# The ps above is in the list, and is gone by now.
-		alive=""
-		for pid in $pids; do
-			! kill -0 "$pid" 2>/dev/null || alive="$alive $pid"
+		new=""
+		for pid in $found; do
+			# A process id and nothing else: 0 would be every process of
+			# the group this script is in.
+			case $pid in
+			"" | *[!0-9]* | 0 | 1 | $$) continue ;;
+			esac
+			case " $stopped " in
+			*" $pid "*) ;;
+			*) ! kill -STOP "$pid" 2>/dev/null || new="$new $pid" ;;
+			esac
 		done
-		[ -n "$alive" ] || return 0
-		# shellcheck disable=SC2086
-		kill $alive 2>/dev/null || true
-		sleep 1
+		stopped="$stopped$new"
+		# Two looks in a row that find nothing new: nothing is left to start
+		# anything.
+		if [ -z "$new" ]; then
+			calm=$((calm + 1))
+			[ "$calm" -lt 2 ] || break
+		else
+			calm=0
+		fi
+	done
+	[ -n "$stopped" ] || return 0
+	# shellcheck disable=SC2086
+	kill -KILL $stopped 2>/dev/null
+	wait 2>/dev/null
+	# Until they are gone, for a little while.
+	for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+		found=""
+		for pid in $stopped; do
+			! kill -0 "$pid" 2>/dev/null || found="$found $pid"
+		done
+		[ -n "$found" ] || break
+		stopped=$found
+		sleep 0.1
 	done
 }
 
+# finish is how the script ends, whatever ended it. Nothing in it may end it
+# early: the place the last message goes to may be closed, which is one of
+# the ways to get here.
 finish() {
 	local status=$?
+	set +e
 	trap '' HUP INT QUIT PIPE TERM
+	# Nothing more goes to standard output. A line that could not be written
+	# to it is still held by the shell, and would come out in the next
+	# command substitution: this lets go of it.
+	exec >/dev/null
+	echo
 	if [ -n "$tmp" ]; then
 		[ "$compared" -eq 1 ] || stop_runs
-		rm -rf "$tmp"
+		rm -rf "$tmp" 2>/dev/null
 	fi
 	if [ "$compared" -ne 1 ]; then
 		[ "$said" -eq 1 ] || echo "compare-with-release: could not build or run; the comparison was not made" >&2
@@ -179,7 +223,7 @@ trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 fail() {
-	echo "compare-with-release: $*; the comparison was not made" >&2
+	echo "compare-with-release: $*; the comparison was not made" >&2 || true
 	said=1
 	exit 2
 }
@@ -621,6 +665,7 @@ invocations() {
 0 . ./passedover
 0 . -allow PASSED ./passedover
 2 . -allow NOTPASSED ./passedover
+1 . ./passedover ./nohint
 2 . ./slices
 2 . ./empty
 2 . ./broken
@@ -896,9 +941,12 @@ total=$((same + added + differs + unfit))
 if [ "$unfit" -ne 0 ]; then
 	fail "$unfit of $total invocations did not get the exit status the list has for them, from either build ($differs more differ): the packages or the list of this script no longer fit the working tree"
 fi
-compared=1
+# The comparison is made once its last line is printed: a reader that left
+# before it did not get what the exit status is about.
 if [ "$differs" -ne 0 ]; then
 	echo "DIFFERS from $release: $differs of $total invocations ($added more only added lines), on gnark ${gnarks[*]}"
+	compared=1
 	exit 1
 fi
 echo "nothing $release did has changed: $same of $total invocations the same, $added only added lines, on gnark ${gnarks[*]}"
+compared=1
