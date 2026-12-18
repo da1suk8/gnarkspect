@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: Judges a gnarkspect pull request it did not write. Give it the pull request number or the branch and nothing else. It runs the checks, tries to break the change and reports only what it reproduced.
+description: Judges a gnarkspect pull request it did not write. Give it the pull request number or the branch, or before a release a range of commits, and nothing else. It runs the checks, tries to break the change and reports only what it reproduced.
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -67,10 +67,22 @@ counts only.
 
 ## Before a release
 
-Given a range of commits (`<tag>..<commit>`) in place of a pull request, do
-steps 2 and 5 on the whole range (`git diff <tag> <commit> -- ...`). The
-descriptions to compare with are those of the pull requests merged in the
-range (`gh pr list --state merged`). For everything of an existing test that
-asks for less, say which pull request changed it and whether its description
-lists it as asking for less. Run the private check in full if
-`CLAUDE.local.md` names one. End with the same two lines.
+Given a range of commits (`<tag>..<commit>`) in place of a pull request:
+
+- Step 2, on `<commit>`. `git rev-parse HEAD` has to print it; if it does
+  not, say so and stop.
+- The third line of step 4, on the whole range (`git diff <tag> <commit>`):
+  a finding's key or the exit status that changed.
+- Step 5, for each pull request merged in the range, one at a time
+  (`git log --format='%h %s' <tag>..<commit>` lists the squashes, each with
+  its number). Read each against the commit before it
+  (`git diff <squash>^ <squash> -- ...`), so that a test one of them added
+  and a later one loosened is seen. Where step 5 says the docs on `main`,
+  read them at `<squash>^`. The description to compare with is that pull
+  request's.
+- The private check in full, if `CLAUDE.local.md` names one.
+
+End with three lines: `keys and exit status: unchanged` or
+`keys and exit status: changed`; then
+`existing tests: N changed, M ask for less, L of them listed by their pull requests`;
+then the verdict.

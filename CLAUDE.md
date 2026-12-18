@@ -74,10 +74,10 @@ check, and who merges what.
    A pull request is small enough to be reverted alone; a goal that needs
    more is split.
 2. **The pull request carries its evidence.** `.github/pull_request_template.md`
-   asks for the commands that ran on the last commit, what they printed,
-   everything of an existing test that changed, what was not checked,
-   and who wrote the change and who judged it. A private check appears as
-   counts.
+   asks for why the goal was the next one when the agent chose it, the
+   commands that ran on the last commit, what they printed, everything of an
+   existing test that changed, what was not checked, and who wrote the
+   change and who judged it. A private check appears as counts.
 3. **Someone who did not write it tries to break it.** The `verifier` agent
    (`.claude/agents/verifier.md`) gets the pull request and nothing of the
    conversation that produced it. What it can reproduce is fixed before
@@ -101,8 +101,8 @@ Opened and left for the owner, never merged by an agent:
   list;
 - a change to what judges a change: `.github/workflows/`,
   `scripts/test-gnark-versions.sh`, the section "What must not change" above,
-  this section, "Releasing" below, and anything that makes the `verify` skill, the `verifier` or
-  the pull request template ask for less;
+  this section, "Releasing" below, and anything that makes the `verify`
+  skill, the `verifier` or the pull request template ask for less;
 - a change the verifier and the author still disagree on.
 
 A change to behaviour changes what existing tests expect, and that alone
@@ -150,34 +150,45 @@ of another project.
 
 An agent tags a release when `main` holds a change that a user of gnarkspect
 would see, a `feat` or a `fix`, and that no tag has. It does not wait to
-collect more: projects name a release in their CI, so a new one reaches
-nobody who did not ask for it. Changes to instructions, tests and docs alone
-are not released.
+collect more. A CI job that names a release, as `README.md` tells it to, is
+not changed by a new one. A command that says `@latest` runs the new one
+from then on, which is what the checks below are for. Changes to
+instructions, tests and docs alone are not released.
 
 A `fix` alone raises the patch number, a `feat` the minor number. A release
 that holds a change to a key or to the exit status is the owner's to number
-and to tag.
+and to tag. An agent releases only from a checkout that has `CLAUDE.local.md`
+and the private check it names; elsewhere it prepares step 1 and stops.
 
-Before the tag, all of these hold for the commit that gets it:
+The steps, in this order:
 
-1. `README.md` names the new version in its CI example. That is a pull
-   request of its own, merged like any other, and its commit is the one
-   tagged.
-2. Every CI job passed for that commit on `main`.
-3. The private check passed in full, when `CLAUDE.local.md` is present and
-   names one.
-4. A `verifier` was given the range from the last tag to that commit in
-   place of a pull request, and reported nothing that asks for less beyond
-   what the pull requests in the range list as asking for less. Those were
-   left for the owner; GitHub does not record who of the two merged, since
-   an agent merges under the owner's account.
+1. A pull request on top of the last commit of `main` that names the new
+   version in the CI example of `README.md` and changes nothing else.
+2. On the last commit of that pull request, checked out: the private check
+   in full, and a `verifier` given the range from the last tag to that
+   commit in place of a pull request. The release stops and the pull request
+   is closed when the private check fails, when the verifier finds a key or
+   the exit status changed, or when it finds something that asks for less
+   and that the pull request which changed it did not list. What a pull
+   request listed was left for the owner when it was merged.
+3. The pull request is merged like any other, and nothing else is merged
+   until the tag is pushed. The commit to tag is its squash on `main`, by
+   name (`gh pr view <number> --json mergeCommit`, then `git fetch origin`).
+   Its tree is the tree the checks ran on
+   (`git diff --quiet <checked> <squash>`), and the jobs of `test.yml` passed
+   for it on `main`.
+4. The tag names that commit, is annotated, has the version as its message
+   and is pushed once: `git tag -a vX.Y.Z -m vX.Y.Z <squash>`,
+   `git push origin refs/tags/vX.Y.Z`.
+5. The released version is run from a module outside the repository, through
+   the proxy alone, to see that the proxy serves it:
+   `GOPROXY=https://proxy.golang.org go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@vX.Y.Z`.
+6. The agent tells the owner the version, the changes in it and what the
+   checks printed, the private check as counts.
 
-Then the tag: annotated, its message the version, pushed once
-(`git tag -a vX.Y.Z -m vX.Y.Z`, `git push origin refs/tags/vX.Y.Z`). The
-released version is then run from another module
-(`go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@vX.Y.Z`) to see that
-the proxy serves it. The agent tells the owner the version, the changes in
-it and what the four checks printed.
+If a job fails on `main` in step 3, `README.md` names a version that does
+not exist yet. The fix is the next pull request and nothing is merged before
+it. Steps 2 and 3 are done again on it, and the tag goes on its squash.
 
 ## When something goes wrong twice
 

@@ -1,6 +1,7 @@
 ## What changes
 
-<!-- What a user of gnarkspect sees differently, and why. One change only. -->
+<!-- What a user of gnarkspect sees differently, and why. One change only.
+     For a goal the agent chose itself: why it was the next one. -->
 
 ## Evidence
 
