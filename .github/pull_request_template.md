@@ -10,3 +10,9 @@
 ## Not checked
 
 <!-- What was skipped, and what the checks above cannot tell. "Nothing" is an answer. -->
+
+## Written and judged by
+
+<!-- Who wrote the change (for an agent, the model) and who judged it: the
+     verifier agent, the owner, or nobody yet. Name the commits the judge
+     did not read. -->

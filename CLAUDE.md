@@ -67,8 +67,9 @@ setting, and the owner's.
    A pull request is small enough to be reverted alone; a goal that needs
    more is split.
 2. **The pull request carries its evidence.** `.github/pull_request_template.md`
-   asks for the commands that ran on the last commit, what they printed and
-   what was not checked. A private check appears as counts.
+   asks for the commands that ran on the last commit, what they printed,
+   what was not checked, and who wrote the change and who judged it. A
+   private check appears as counts.
 3. **Someone who did not write it tries to break it.** The `verifier` agent
    (`.claude/agents/verifier.md`) gets the pull request and nothing of the
    conversation that produced it. What it can reproduce is fixed before
