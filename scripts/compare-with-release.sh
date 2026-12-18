@@ -160,7 +160,7 @@ stop_runs() {
 
 finish() {
 	local status=$?
-	trap '' HUP INT TERM
+	trap '' HUP INT QUIT PIPE TERM
 	if [ -n "$tmp" ]; then
 		[ "$compared" -eq 1 ] || stop_runs
 		rm -rf "$tmp"
@@ -174,6 +174,8 @@ finish() {
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 fail() {
@@ -215,7 +217,9 @@ below=$(find "$root/example" "$root/internal/circuits" -mindepth 2 -name '*.go' 
 [ -z "$below" ] ||
 	fail "${below#"$root"/} is in a directory this script does not copy; it copies the Go files of example/ and of internal/circuits/ and nothing below them"
 
-tmp=$(mktemp -d)
+# In TMPDIR when there is one, as on Linux: the mktemp of macOS does not read
+# it unless it is given a place.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 tmp=$(cd "$tmp" && pwd -P)
 mkdir "$tmp/release" "$tmp/bin" "$tmp/allow" "$tmp/keys" "$tmp/t"
 # Where the go command and the runs make their temporary directories from
@@ -550,12 +554,23 @@ skipped: sized somewhere else
 == OneInputUnused
 unconstrained-input: public input "Nonce"
 ALLOW
+cat >"$tmp/allow/passed" <<'ALLOW'
+# gnarkspect.invalid/compare/passedover
+passed over: Sized (passedover/passedover.go:15)
+passed over: inTestFile: only there for the tests
+ALLOW
+cat >"$tmp/allow/passed-stale" <<'ALLOW'
+// Plain is compiled from its zero value, so the run does not pass it over.
+# gnarkspect.invalid/compare/passedover
+passed over: Plain
+ALLOW
 
 # The invocations
 #
 # One on a line: the exit status the entry is there to get, the directory to
-# run in, where "." is the root of the module, then the arguments. Arguments are split at spaces, so none has a
-# space in it. After -allow comes the name of a file:
+# run in, where "." is the root of the module, then the arguments. Arguments
+# are split at spaces, so none has a space in it. After -allow comes the name
+# of a file:
 #
 #   OWN      the report the same build prints for the other arguments
 #   RELEASE  the report the release prints for them, given to both builds: a
@@ -563,6 +578,8 @@ ALLOW
 #   EMPTY    a file with nothing in it
 #   STALE    an entry that matches nothing
 #   SKIPPED  a circuit left out, and a finding accepted without its position
+#   PASSED   the types the run passes over, said not to be there to be checked
+#   NOTPASSED  the same said of a type that the run does not pass over
 #   MISSING  a file that is not there
 invocations() {
 	cat <<'LIST'
@@ -602,6 +619,8 @@ invocations() {
 1 . ./nohint ./twohints
 1 . -x ./nohint
 0 . ./passedover
+0 . -allow PASSED ./passedover
+2 . -allow NOTPASSED ./passedover
 2 . ./slices
 2 . ./empty
 2 . ./broken
@@ -669,6 +688,8 @@ run_build() {
 			EMPTY) arg="$tmp/allow/empty" ;;
 			STALE) arg="$tmp/allow/stale" ;;
 			SKIPPED) arg="$tmp/allow/skipped" ;;
+			PASSED) arg="$tmp/allow/passed" ;;
+			NOTPASSED) arg="$tmp/allow/passed-stale" ;;
 			MISSING) arg="$tmp/allow/missing" ;;
 			esac
 		elif [ "$arg" != -allow ]; then
