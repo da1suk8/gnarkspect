@@ -84,6 +84,7 @@ gnarkspect: gnark v0.10.0, R1CS, 3 constraints, 2 public and 1 secret inputs: 0 
 == OneHintOutputUnused
 gnarkspect: gnark v0.10.0, R1CS, 2 constraints, 2 public and 0 secret inputs: 0 unconstrained; 2 hint outputs: 1 unused
 unused-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" is read by no constraint and no other hint (wire 4)
+note: hint "github.com/da1suk8/gnarkspect/example.divMod" is passed to NewHint at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about, and it may be one that is not listed
 gnarkspect: witness 1 of 1: 1 hint call; 15 of 15 mutations tried: 2 accepted
 free-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" can be 1 in place of 0 with every constraint still satisfied (inputs 15, 5)
 == OneInputUnused
@@ -93,6 +94,7 @@ circuit.go:37: unconstrained-input: public input "Nonce" (wire 2) appears in no 
 gnarkspect: gnark v0.10.0, R1CS, 21 constraints, 3 public and 0 secret inputs: 0 unconstrained; 18 hint outputs: 0 unused
 gnarkspect: witness 1 of 1: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted
 free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" 2, 7 in place of 3, 2 (inputs 17, 5)
+note: hint "github.com/da1suk8/gnarkspect/example.divMod" is passed to NewHint at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about, and it may be one that is not listed
 == SliceOfInputs
 gnarkspect: gnark v0.10.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 unconstrained; no hints
 gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked; 2 mutated: 1 with free hint outputs, 1 with free public outputs
@@ -108,6 +110,11 @@ follows from it.
   many replacements were tried and accepted. Its findings follow. The last
   line of the report counts the circuits that were solved with a witness, and
   those with a finding of each kind.
+- A `note:` line under the first finding of a circuit lists where the source
+  passes the hint to `NewHint`. `divMod` is called in two places, one in each
+  circuit, and both are listed under each: which call a finding is about is
+  not recorded. See [What it prints](report.md) for how the calls are found
+  and which are not.
 - `-output` names a public input that is a result of the circuit
   ([below](#public-inputs-named-as-outputs)), and may be repeated. A name goes
   for every circuit with a witness that has a public input of that name. A
@@ -211,7 +218,19 @@ the run above:
 				"public_from": "3",
 				"public_to": "2",
 				"key": "free-public-output:Quotient@github.com/da1suk8/gnarkspect/example.divMod#0,1",
-				"allowed": false
+				"allowed": false,
+				"call_sites": [
+					{
+						"file": "circuit.go",
+						"line": 67,
+						"column": 29
+					},
+					{
+						"file": "circuit.go",
+						"line": 94,
+						"column": 29
+					}
+				]
 			}
 		]
 	}
@@ -229,7 +248,9 @@ the run above:
   has the `public_input` that moved and its two values as well. Values are
   decimal strings, because no JSON number holds a field element, and are
   reduced modulo the field: what the text prints as -1 is the order of the
-  field less 1 here.
+  field less 1 here. `call_sites` are where the source passes the hint to
+  `NewHint`, as for a [hint output](command.md#json-output), and are left out
+  when none was found.
 - `key` is what `MutationReport.Allow` takes. An accepted finding is listed
   with `"allowed": true`, and one about a hint of gnark's own with
   `"in_gnark": true`. Each finding is listed on its own, the ones that share

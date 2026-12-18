@@ -96,6 +96,10 @@ cli="$tmp/gnarkspect"
 # Then comes a run with -json. What it prints has to be the document alone,
 # with the same finding at the same place and the exit status in it.
 #
+# The hint of example/ is called in two places. The report has to list both
+# on one line under the finding about the hint, and the document has to have
+# them with that finding.
+#
 # Then SliceOfInputs is named by its type, to be compiled from its zero
 # value. The command tells a slice nobody sized by its being nil, so this
 # gnark has to have left the slice nil when it compiled the circuit.
@@ -109,11 +113,15 @@ cli="$tmp/gnarkspect"
 # mutations on. The report of that run, handed back with -allow, has to be
 # accepted whole, and -json has to have the finding under its key.
 check_cli() {
-	local want=$1 before after out each status nonce allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
+	local want=$1 before after out each status nonce first second calls allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
 	local counted='gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked'
 	local dropped='free-hint-output: output 1 of hint ".*\.divMod" can be 1 in place of 0 with every constraint still satisfied (inputs 15, 5)'
 	local quotient='free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint ".*\.divMod" 2, 7 in place of 3, 2 (inputs 17, 5)'
 	nonce=$(awk '/^type OneInputUnused /{found=1} found && /Nonce /{print NR; exit}' circuit.go)
+	# The two lines the circuits pass divMod to NewHint at, and how the line
+	# under a finding about the hint lists them.
+	read -r first second < <(awk '/NewHint\(divMod, /{printf "%d ", NR}' circuit.go)
+	calls="circuit.go:$first and circuit.go:$second"
 	before=$(cat go.mod go.sum | cksum)
 	out=$("$cli" 2>&1) && status=0 || status=$?
 	after=$(cat go.mod go.sum | cksum)
@@ -127,6 +135,7 @@ check_cli() {
 		! grep -q ', 1 public and 3 secret inputs: 0 unconstrained; no hints$' <<<"$out" ||
 		grep -q '^error: ' <<<"$out" ||
 		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out" ||
+		[ "$(grep -c "^note: hint \".*\.divMod\" is passed to NewHint at $calls; " <<<"$out")" -ne 1 ] ||
 		! grep -q "^$counted\$" <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
@@ -173,7 +182,10 @@ check_cli() {
 		! grep -q "\"line\": $nonce,\$" <<<"$out" ||
 		! grep -q '"key": "unused-hint-output:.*\.divMod#1",$' <<<"$out" ||
 		! grep -q '"output": 1,$' <<<"$out" ||
-		grep -q '"errors": ' <<<"$out"; then
+		[ "$(grep -c '"call_sites": \[$' <<<"$out")" -ne 1 ] ||
+		[ "$(grep -c "\"line\": $first,\$" <<<"$out")" -ne 1 ] ||
+		[ "$(grep -c "\"line\": $second,\$" <<<"$out")" -ne 1 ] ||
+		grep -q -e 'note: ' -e '"errors": ' <<<"$out"; then
 		echo "cmd/gnarkspect -json: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
 		cat "$errors" >&2
@@ -201,6 +213,7 @@ check_cli() {
 		[ "$(grep -c '^gnarkspect: witness 1 of 1: ' <<<"$out")" -ne 2 ] ||
 		! grep -q '^gnarkspect: witness 1 of 1: 1 hint call; 15 of 15 mutations tried: 2 accepted$' <<<"$out" ||
 		! grep -q "^$dropped\$" <<<"$out" ||
+		[ "$(grep -c "^note: hint \".*\.divMod\" is passed to NewHint at $calls; " <<<"$out")" -ne 1 ] ||
 		! grep -q '^gnarkspect: witness 1 of 1: .* left as they are; 17 of 17 mutations tried: 0 accepted$' <<<"$out" ||
 		grep -q 'free-public-output' <<<"$out" ||
 		! grep -q "^$counted; 2 mutated: 1 with free hint outputs, 0 with free public outputs\$" <<<"$out"; then

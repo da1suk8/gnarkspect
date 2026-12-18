@@ -894,8 +894,9 @@ skipped
 				"\ngnarkspect: 5 circuits in 4 packages: 1 with unconstrained inputs, 1 with unused hint outputs, 2 could not be checked\n",
 			},
 			// A package without circuits is passed over. The note about PLONK
-			// is for a sparse system, and these are R1CS.
-			notStdouts: []string{"example.org/target/plain", "note:"},
+			// is for a sparse system, and these are R1CS. The line that lists
+			// the calls of a hint starts with "note: " as well.
+			notStdouts: []string{"example.org/target/plain", "note: for a public input"},
 		},
 		{
 			// One circuit needs no counting.
@@ -1938,6 +1939,10 @@ func (c *Head) Define(api frontend.API) error {
 			limb = at(file, indexedSource, "Limbs [4]")
 			rows = at(file, indexedSource, "Rows ")
 			last = at(file, indexedSource, "Last ")
+			// Where the source calls the hint of Loop, on a line under the
+			// first one that is about the hint.
+			pair = fmt.Sprintf("note: hint %q is passed to NewHint at %s:%d; %s\n", "example.org/target/indexed.pair",
+				file, lineOf(t, indexedSource, "out, err := api.Compiler().NewHint(pair, "), notRecorded)
 		)
 		const (
 			batch     = "== Batch\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 3 public and 24 secret inputs: "
@@ -2002,7 +2007,7 @@ unconstrained-input: "Last_*"
 					// An input alone has its line as it always was.
 					last + `unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint` + "\n" +
 					loop + "3 unused\n" +
-					"unused-hint-output: output 1 " + unread + "in 3 calls (first at wire 3)\n" +
+					"unused-hint-output: output 1 " + unread + "in 3 calls (first at wire 3)\n" + pair +
 					"gnarkspect: 2 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked\n"},
 			},
 			{
@@ -2020,7 +2025,7 @@ unconstrained-input: "Last_*"
 						limb + `unconstrained-input: secret input "Tail_0_Limbs_0" (wire 15) appears in no constraint`,
 					last + `unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint` + "\n" +
 						loop + "3 unused\n" +
-						"unused-hint-output: output 1 " + unread + "(wire 3)\n" +
+						"unused-hint-output: output 1 " + unread + "(wire 3)\n" + pair +
 						"unused-hint-output: output 1 " + unread + "(wire 5)\n" +
 						"unused-hint-output: output 1 " + unread + "(wire 7)\n" +
 						"gnarkspect: 2 circuits in 1 package: ",
@@ -2210,7 +2215,14 @@ skipped: nothing to see
 									"output": 0,
 									"key": "unused-hint-output:github.com/consensys/gnark/constraint/solver.InvZeroHint#0",
 									"allowed": false,
-									"in_gnark": true
+									"in_gnark": true,
+									"call_sites": [
+										{
+											"file": "hints/hints.go",
+											"line": 25,
+											"column": 30
+										}
+									]
 								},
 								{
 									"check": "unused-hint-output",
@@ -2219,7 +2231,14 @@ skipped: nothing to see
 									"wire": 6,
 									"output": 1,
 									"key": "unused-hint-output:example.org/target/hints.pair#1",
-									"allowed": true
+									"allowed": true,
+									"call_sites": [
+										{
+											"file": "hints/hints.go",
+											"line": 28,
+											"column": 29
+										}
+									]
 								}
 							]
 						}
@@ -2892,7 +2911,10 @@ func TestRunMutate(t *testing.T) {
 		freeQuotient   = `free-public-output: public input "Quotient" can be 2 in place of 3 for the same secret inputs, with outputs 0, 1 of hint "` + divMod + `" 2, 7 in place of 3, 2 (inputs 17, 5)`
 		freeQuotient2  = `free-public-output: public input "Quotient" can be 3 in place of 4 for the same secret inputs, with outputs 0, 1 of hint "` + divMod + `" 3, 8 in place of 4, 3 (inputs 23, 5)`
 		noOutputs      = "; 3 mutated: 1 with free hint outputs, 0 with free public outputs\n"
-		declare        = "Declare func GnarkspectWitnesses() map[string][]frontend.Circuit in a _test.go file of the package"
+		// Where the source of div calls divMod, on a line under the first
+		// one of a circuit that is about the hint.
+		called  = `note: hint "` + divMod + `" is passed to NewHint at div/circuit.go:17; ` + notRecorded + "\n"
+		declare = "Declare func GnarkspectWitnesses() map[string][]frontend.Circuit in a _test.go file of the package"
 	)
 	// An entry for a circuit whose witness is of no use is not known to be
 	// out of date, and the run has its error to report.
@@ -2919,7 +2941,7 @@ func TestRunMutate(t *testing.T) {
 				// The call with 17 and 5 is made twice, and the two are
 				// replaced together. The call with 23 and 5 is the other.
 				"gnarkspect: witness 1 of 1: 9 hint calls, 6 of gnark's own left as they are; 35 of 35 mutations tried: 2 accepted\n" +
-					freeShares + "; likewise in 1 other call\n== Square\n",
+					freeShares + "; likewise in 1 other call\n" + called + "== Square\n",
 				"gnarkspect: witness 1 of 1: 0 hint calls; 0 of 0 mutations tried: 0 accepted\n" +
 					"gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked" + noOutputs,
 			},
@@ -2932,7 +2954,7 @@ func TestRunMutate(t *testing.T) {
 			stdout: []string{
 				division +
 					`gnarkspect: witness 1 of 2: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted` + "\n" +
-					freeQuotient + "\n" +
+					freeQuotient + "\n" + called +
 					`gnarkspect: witness 2 of 2: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 77 of 77 mutations tried: 1 accepted` + "\n" +
 					freeQuotient2 + "\n== Idle\n",
 				// Shares has no input of the name, and is solved as before.
@@ -2945,7 +2967,7 @@ func TestRunMutate(t *testing.T) {
 			args: []string{"-mutate", "-each", "./div"},
 			code: exitClean,
 			stdout: []string{
-				freeShares + "\n" + freeSharesNext + "\n== Square\n",
+				freeShares + "\n" + called + freeSharesNext + "\n== Square\n",
 				noOutputs,
 			},
 			notStdouts: []string{"likewise in"},
@@ -3063,7 +3085,7 @@ func TestRunMutate(t *testing.T) {
 			args:   []string{"-mutate", "-allow", accepted, "./div"},
 			code:   exitError,
 			stdout: []string{"35 of 35 mutations tried: 2 accepted; 2 findings allowed\n"},
-			stderr: accepted + ":5: " + stale + accepted + ":7: " + stale,
+			stderr: accepted + ":5: " + stale + accepted + ":8: " + stale,
 		},
 		{
 			// A run without -mutate solves nothing, and has nothing to say
@@ -3161,7 +3183,8 @@ func TestRunMutate(t *testing.T) {
 			Check: checkFreePublic, Hint: divMod, Outputs: []int{0, 1}, Inputs: []string{"17", "5"}, Calls: 1,
 			From: []string{"3", "2"}, To: []string{"2", "7"},
 			Public: "Quotient", PublicFrom: "3", PublicTo: "2",
-			Key: "free-public-output:Quotient@" + divMod + "#0,1",
+			Key:       "free-public-output:Quotient@" + divMod + "#0,1",
+			CallSites: []jsonPosition{{File: "div/circuit.go", Line: 17, Column: 29}},
 		}
 		if len(first.Findings) != 1 || !reflect.DeepEqual(first.Findings[0], want) {
 			t.Errorf("the first witness of Division has findings\n%+v\nwant\n%+v", first.Findings, want)

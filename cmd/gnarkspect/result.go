@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // What the generated test hands back, and the two ways it is printed.
@@ -83,6 +84,10 @@ type freeResult struct {
 	Public, PublicFrom, PublicTo string
 	Line                         int // as in a findingResult
 	Allowed, InGnark             bool
+
+	// calls are the places the hint is called at, once locate has found
+	// them; see hintCalls in position.go.
+	calls []position
 }
 
 // failed reports whether a witness of the circuit could not be used.
@@ -144,6 +149,10 @@ type findingResult struct {
 
 	// at is where the input is declared, once locate has found it.
 	at *position
+
+	// calls are the places the hint of an unused output is called at, once
+	// locate has found them; see hintCalls in position.go.
+	calls []position
 }
 
 // staleEntry is an allow entry that matched nothing: its number, and whether
@@ -179,15 +188,22 @@ func readResult(file string) (*packageResult, error) {
 	return r, nil
 }
 
-// locate finds where the unconstrained inputs are declared.
+// locate finds where the unconstrained inputs are declared, and where the
+// hints of the other findings are called.
 func (r *packageResult) locate(src *sources) {
 	for _, c := range r.Circuits {
-		if c.Report == nil {
-			continue
+		if c.Report != nil {
+			for _, f := range c.Report.Findings {
+				if f.Check == checkHint {
+					f.calls = src.hintCalls(f.Name)
+				} else if pos, ok := src.position(f.Fields); ok {
+					f.at = &pos
+				}
+			}
 		}
-		for _, f := range c.Report.Findings {
-			if pos, ok := src.position(f.Fields); ok {
-				f.at = &pos
+		for _, m := range c.Mutations {
+			for _, f := range m.Findings {
+				f.calls = src.hintCalls(f.Hint)
 			}
 		}
 	}
@@ -270,8 +286,10 @@ func (r *packageResult) writeText(w io.Writer) {
 		for _, e := range c.Errors {
 			fmt.Fprintf(w, "error: %s\n", e)
 		}
+		// The hints whose calls a note of this circuit has listed.
+		noted := map[string]bool{}
 		if c.Report != nil {
-			c.Report.writeText(w)
+			c.Report.writeText(w, noted)
 		}
 		// What -mutate found comes under the report on the system, witness
 		// by witness. Each starts with a summary line, which starts like the
@@ -284,9 +302,16 @@ func (r *packageResult) writeText(w io.Writer) {
 				fmt.Fprintf(w, "error: witness %d of %d: %s\n", m.Witness, m.Of, m.Error)
 			default:
 				fmt.Fprintln(w, m.Summary)
-				for _, line := range m.Lines {
-					fmt.Fprintln(w, line)
+				places := make([]place, len(m.Lines))
+				taken := make([]bool, len(m.Lines))
+				for _, f := range m.Findings {
+					if f.Line < 0 || f.Line >= len(m.Lines) || taken[f.Line] {
+						continue
+					}
+					taken[f.Line] = true
+					places[f.Line] = place{hint: f.Hint, calls: f.calls}
 				}
+				writeLines(w, m.Lines, places, noted)
 			}
 		}
 	}
@@ -299,25 +324,75 @@ func (r *packageResult) writeText(w io.Writer) {
 //
 // An input whose declaration was not found has its line as the library made
 // it. A line about several findings names the wire of the first of them, and
-// the place in front is that of the first as well. Which check the line comes
-// from makes no difference here.
-func (r *reportResult) writeText(w io.Writer) {
-	places := make([]string, len(r.Lines))
+// the place in front is that of the first as well. A line about a hint is
+// followed by where the source calls the hint; see writeLines.
+func (r *reportResult) writeText(w io.Writer, noted map[string]bool) {
+	places := make([]place, len(r.Lines))
 	taken := make([]bool, len(r.Lines))
 	// The inputs are in the order of their wires, so the first one met on a
-	// line is the first of the line. A hint has no place.
+	// line is the first of the line.
 	for _, f := range r.Findings {
 		if f.Line < 0 || f.Line >= len(r.Lines) || taken[f.Line] {
 			continue
 		}
 		taken[f.Line] = true
-		if f.at != nil {
-			places[f.Line] = fmt.Sprintf("%s:%d: ", f.at.File, f.at.Line)
+		switch {
+		case f.at != nil:
+			places[f.Line] = place{declared: f.at}
+		case f.Check == checkHint:
+			places[f.Line] = place{hint: f.Name, calls: f.calls}
 		}
 	}
 	fmt.Fprintln(w, r.Summary)
-	for i, line := range r.Lines {
-		fmt.Fprintf(w, "%s%s\n", places[i], line)
+	writeLines(w, r.Lines, places, noted)
+}
+
+// place is what is known of where the finding of a line is: the declaration
+// of an input, or the calls the source has of the hint the line is about.
+type place struct {
+	declared *position
+	hint     string
+	calls    []position
+}
+
+// writeLines prints the lines of a report. The line of an input has the place
+// the input is declared at in front. The line of a hint is as the library
+// made it, and the calls the source has of the hint come on a line of their
+// own under it, once for a circuit:
+//
+//	unused-hint-output: output 1 of hint "example.org/zk.divMod" is read by no constraint and no other hint (wire 4)
+//	note: hint "example.org/zk.divMod" is passed to NewHint at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about, and it may be one that is not listed
+//
+// The calls are not in front of the line, where the declaration of an input
+// is: that place is the input's, and these are where to look. The finding may
+// be about a call that hintCalls does not find, even when it finds one.
+//
+// An allow file skips a line that starts with "note: ", so a report with
+// these lines is still one. noted holds the hints of the circuit that have
+// had their line.
+func writeLines(w io.Writer, lines []string, places []place, noted map[string]bool) {
+	for i, line := range lines {
+		at := places[i]
+		if at.declared != nil {
+			fmt.Fprintf(w, "%s:%d: ", at.declared.File, at.declared.Line)
+		}
+		fmt.Fprintln(w, line)
+		if len(at.calls) == 0 || noted[at.hint] {
+			continue
+		}
+		noted[at.hint] = true
+		// Two calls on one line of the source are one place here.
+		var list []string
+		for _, c := range at.calls {
+			if at := fmt.Sprintf("%s:%d", c.File, c.Line); len(list) == 0 || list[len(list)-1] != at {
+				list = append(list, at)
+			}
+		}
+		where := list[0]
+		if n := len(list); n > 1 {
+			where = strings.Join(list[:n-1], ", ") + " and " + list[n-1]
+		}
+		fmt.Fprintf(w, "note: hint %q is passed to NewHint at %s; a compiled system does not record which call a finding is about, and it may be one that is not listed\n", at.hint, where)
 	}
 }
 
@@ -411,6 +486,9 @@ type (
 		Key        string   `json:"key"`
 		Allowed    bool     `json:"allowed"`
 		InGnark    bool     `json:"in_gnark,omitempty"`
+		// CallSites are the calls the source has of the hint, which the
+		// finding may be about one of; see hintCalls in position.go.
+		CallSites []jsonPosition `json:"call_sites,omitempty"`
 	}
 
 	// jsonChecked is what there is to say about a circuit that was checked.
@@ -436,6 +514,9 @@ type (
 		Allowed  bool          `json:"allowed"`
 		InGnark  bool          `json:"in_gnark,omitempty"`
 		Position *jsonPosition `json:"position,omitempty"`
+		// CallSites are the calls the source has of the hint of an unused
+		// output, which the finding may be about one of.
+		CallSites []jsonPosition `json:"call_sites,omitempty"`
 	}
 
 	jsonPosition struct {
@@ -480,6 +561,7 @@ func (r *packageResult) json(importPath string) jsonPackage {
 					// file is named with slashes.
 					jf.Position = &jsonPosition{File: filepath.ToSlash(f.at.File), Line: f.at.Line, Column: f.at.Column}
 				}
+				jf.CallSites = jsonPositions(f.calls)
 				jc.Findings = append(jc.Findings, jf)
 			}
 		}
@@ -514,6 +596,7 @@ func (r *packageResult) json(importPath string) jsonPackage {
 						Key:        f.Key,
 						Allowed:    f.Allowed,
 						InGnark:    f.InGnark,
+						CallSites:  jsonPositions(f.calls),
 					})
 				}
 			}
@@ -522,6 +605,16 @@ func (r *packageResult) json(importPath string) jsonPackage {
 		p.Circuits = append(p.Circuits, jc)
 	}
 	return p
+}
+
+// jsonPositions names the files of the places with slashes, as the place of
+// an input is written.
+func jsonPositions(at []position) []jsonPosition {
+	var list []jsonPosition
+	for _, p := range at {
+		list = append(list, jsonPosition{File: filepath.ToSlash(p.File), Line: p.Line, Column: p.Column})
+	}
+	return list
 }
 
 // orNone is a list that is written as [] when it is empty, not as null.

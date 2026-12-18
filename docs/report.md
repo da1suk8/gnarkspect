@@ -77,8 +77,33 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   `Proof_Path_2` is at `Path`, in the struct that `Proof` is. If that struct
   comes from another module, or from a package the run was not pointed at, it
   is at `Proof`, in the circuit's own struct. An input whose field was not
-  found has its line without a place. A hint has none: a compiled system does
-  not record where a hint was called from.
+  found has its line without a place.
+- Under the first line of a circuit that is about a hint, the command lists
+  where the source passes that hint to `NewHint`:
+
+  ```
+  unused-hint-output: output 1 of hint "example.org/zkapp/circuit.divMod" is read by no constraint and no other hint (wire 4)
+  note: hint "example.org/zkapp/circuit.divMod" is passed to NewHint at circuit/divide.go:21 and circuit/split.go:40; a compiled system does not record which call a finding is about, and it may be one that is not listed
+  ```
+
+  The line of the finding itself is as the library prints it, with no place
+  in front: a compiled system has the name of the hint function and not where
+  it was called from. The calls are looked up in the source of the packages
+  of the run by that name: a call of a function or method whose own name
+  starts with `NewHint`, with the hint function among its arguments, by its
+  name or by `pkg.Name`. No types are checked.
+
+  The list is of the calls the source shows, which need not be all there
+  are. Not on it: a hint that is a method, a function literal or a generic
+  function; a hint that reaches `NewHint` in a variable or a parameter; a
+  call that comes after the function around it has declared a variable of
+  the hint's name; a call in a package the run is not pointed at, which is
+  where gnark calls its own hints. A call of anything else whose name starts
+  with `NewHint` is on it. So the finding may be about a call that is not listed, also
+  when one is, and a hint with no call found has no such line. The list is
+  where to look. It is not part of the finding, of its key or of the exit
+  status, and an allow file does not read it. The findings of
+  [`-mutate`](hint-mutation.md#from-the-command) have the same line.
 - A run of the command on more than one circuit ends with a line that counts
   them:
 
