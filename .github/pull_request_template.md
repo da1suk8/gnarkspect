@@ -15,7 +15,8 @@
      as it is. Say of each which it is: something further is checked and
      nothing that was there changed; an expected text gained lines or fields
      for output this pull request adds (name the sentence of the docs that
-     says it is printed there); or anything else. Anything else leaves the
+     says it is printed there, and every sentence the docs on `main` have
+     about that output); or anything else. Anything else leaves the
      pull request for the owner to merge (`CLAUDE.md`, "From a goal to
      `main`"). "None changed" is an answer. -->
 

@@ -40,10 +40,11 @@ report to the agent that called you.
    whether anything of it changed (a case, what a case runs on, how the
    result is compared, what is expected) and whether it now asks for less.
    For every line or field an expected text gained, name the sentence of
-   `README.md` or `docs/` on the branch that says it is printed there, and
-   read `git diff main...<branch> -- README.md docs` for a sentence of
-   `main` that said otherwise; a gained line without the first, or with the
-   second, asks for less. What you cannot place asks for less. Then compare
+   `README.md` or `docs/` on the branch that says it is printed there. Then
+   search the two as they are on `main` for every sentence about that output
+   (`git grep -n <words of the line> main -- README.md docs`), also the
+   sentences the change does not touch. A gained line without the first, or
+   against one of the second, asks for less. What you cannot place asks for less. Then compare
    with the list in the description: something the description does not
    list, and something it lists as asking for no less when it asks for less,
    are findings.

@@ -110,13 +110,17 @@ it but these:
 
 - it checks something further: a case, an expected text, a text that must
   not appear or a check was added, or a comparison was made stricter, and
-  nothing that was there changed;
+  nothing that was there changed. A value a case leaves out is there too: it
+  is expected as what the test takes its absence to mean, no error or no
+  finding, and giving it a value changes it;
 - a text it expects gained lines or fields for output the pull request adds.
   Every line and field expected before is still expected, unchanged and in
   the same order. Each one gained is output that `README.md` or `docs/` now
-  say is printed there, and what they said on `main` does not say otherwise.
-  An exact text also says what is not printed, so a line gained where the
-  docs have none takes a check away. The comma a JSON field gains because
+  say is printed there, and no sentence of theirs on `main` says otherwise,
+  changed by the pull request or not. An exact text also says what is not
+  printed, so a line gained where the docs have none takes a check away.
+  What counts is what their sentences say: an example of output they quote
+  says nothing of a line it does not show. The comma a JSON field gains because
   another now follows it, and a line number that moved because lines were
   added above the line it names, are not changes.
 
