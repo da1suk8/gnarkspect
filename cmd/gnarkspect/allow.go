@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"go/token"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // An allow file lists the findings that are accepted as they are. It is
@@ -48,6 +50,19 @@ import (
 // which is why a report of such a run is still its own allow file. What comes
 // after the word is a reason, and is not read.
 //
+// A type that the run passes over (passed.go) and that is not there to be
+// checked is said to be so by a line under the name of its package, and of no
+// circuit:
+//
+//	# example.org/zkapp/merkle
+//	passed over: pathCircuit (merkle/path_test.go:14)
+//
+// The run then no longer names the type. What is read is the name of the
+// type, which is how a report writes it; the place and anything else after it
+// is not read, and a reason can be written there. A report prints no such
+// line: its own lines about these types start with "note: " and are not read,
+// so a report that is saved as the file accepts none of them.
+//
 // The findings of a run with -mutate are entries too:
 //
 //	free-hint-output: outputs 0, 1 of hint "example.org/zkapp/circuit.divMod" can be 2, 7 in place of 3, 2 with every constraint still satisfied (inputs 17, 5)
@@ -75,14 +90,19 @@ const (
 // and a reason.
 const skipWord = "skipped"
 
+// passedWord starts the line that says a type the run passes over is not
+// there to be checked: the word, ": " and the name of the type.
+const passedWord = "passed over"
+
 // allowEntry is one accepted finding, which is an input, one output of a
-// hint or a finding of -mutate, or one circuit to leave out.
+// hint or a finding of -mutate, or one circuit to leave out, or one type that
+// is passed over on purpose.
 type allowEntry struct {
 	line    int
 	pkg     string // import path
 	circuit string // the label the report prints after "== "
 	check   string
-	name    string // of the input, or of the hint
+	name    string // of the input, of the hint, or of the type passed over
 	output  int    // of a hint, for an output nothing reads
 
 	// outputs are the outputs of the hint a finding of -mutate is about, and
@@ -95,9 +115,14 @@ type allowEntry struct {
 	skip   bool
 	reason string
 
+	// passed says the entry is a "passed over" line: name is a type of pkg
+	// that the run makes no circuit of, and the run is not to name it. Such
+	// an entry has no circuit and no check.
+	passed bool
+
 	// stale says why the entry stands for nothing, once a run has shown that
-	// it does.
-	stale string
+	// it does. advice is what to write in its place, when the run can tell.
+	stale, advice string
 }
 
 // mutation reports whether the entry is about a finding of -mutate.
@@ -161,6 +186,19 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 			// What is left has to be a finding. It comes last because its
 			// line may start with a file name, which can be anything.
 			check, rest, ok := findingLine(line)
+			if !ok && (line == passedWord || strings.HasPrefix(line, passedWord+":")) {
+				// After the findings, so that a line that was one before
+				// this word had a meaning is one still.
+				if pkg == "" {
+					return nil, fail(`a "%s" line has to come under a "# package" line`, passedWord)
+				}
+				name, err := passedName(line)
+				if err != nil {
+					return nil, fail("%v", err)
+				}
+				entries = append(entries, &allowEntry{line: i + 1, pkg: pkg, name: name, passed: true})
+				continue
+			}
 			if !ok {
 				return nil, fail("not a line of a gnarkspect report: %q", line)
 			}
@@ -204,6 +242,24 @@ func parseAllow(file string, data []byte) ([]*allowEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// passedName returns the name of the type a "passed over" line is about: the
+// Go identifier after the word and its colon. What follows the name is not
+// read: the place a report gives in brackets, or a reason.
+func passedName(line string) (string, error) {
+	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, passedWord), ":"))
+	end := strings.IndexFunc(rest, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	name := rest
+	if end >= 0 {
+		name = rest[:end]
+	}
+	if !token.IsIdentifier(name) {
+		return "", fmt.Errorf(`want the name of a type after "%s: ", as a report writes it, in %q`, passedWord, line)
+	}
+	return name, nil
 }
 
 // findingLine splits the line of a finding into its check and what follows
@@ -304,6 +360,9 @@ func movedWith(s string) (hint string, outputs []int, err error) {
 // known before it runs. That is also why a circuit to leave out is handed to
 // the test and not taken off the list here. A package in which nothing is
 // checked has no test, so its entries are stale here and now.
+//
+// An entry about a type that is passed over is about no circuit, and is not
+// handed to a test: allowPassed takes it once the tests have run.
 func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*target, mutate bool) {
 	inRun := map[string]bool{}
 	for _, p := range listed {
@@ -314,7 +373,7 @@ func assignAllowed(entries []*allowEntry, listed []*listedPackage, targets []*ta
 		byPkg[t.pkg.ImportPath] = t
 	}
 	for id, e := range entries {
-		if !inRun[e.pkg] || (e.mutation() && !mutate) {
+		if !inRun[e.pkg] || e.passed || (e.mutation() && !mutate) {
 			continue
 		}
 		t := byPkg[e.pkg]
