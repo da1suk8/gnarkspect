@@ -31,20 +31,23 @@ type packageResult struct {
 	// has, among those -mutate solved.
 	Outputs []string
 
-	// Given are the names the package's GnarkspectCircuits accounts for: the
-	// names it gives its circuits, and the types of the package it returns a
-	// circuit of, an instantiated type under the name of the generic one. A
-	// type with a Define method that is among them was not passed over.
-	// Asked says that the function returned, so that Given is all of them.
-	// Where it did not, by failing or because the test did not get that far,
-	// what it accounts for is not known.
-	Given []string
-	Asked bool
-
-	// GivenOf are the types of other packages the function returns a circuit
-	// of, each with the import path of its package: a package may give
-	// circuits of a generic type that another one declares.
-	GivenOf []givenType
+	// What the package's GnarkspectCircuits accounts for, so that a type
+	// with a Define method that is among them is not said to be passed over.
+	// Given are the names it gives its circuits. GivenInTests are the types
+	// of the package with a Define in a test file that it returns a circuit
+	// of, told by what they are and not by name. GivenGeneric are the
+	// generic types of the package it returns an instantiated circuit of,
+	// by the name of the generic type, and GivenOf those of other packages,
+	// each with the import path of its package.
+	//
+	// Asked says that the function returned, so that these are all there
+	// is. Where it did not, by failing or because the test did not get that
+	// far, what it accounts for is not known.
+	Given        []string
+	GivenInTests []string
+	GivenGeneric []string
+	GivenOf      []givenType
+	Asked        bool
 }
 
 // givenType names a type by the import path of its package.

@@ -166,21 +166,45 @@ func TestNotGiven(t *testing.T) {
 		{Package: "a", Name: "outside", Reason: passedExternalTest},
 		{Package: "b", Name: "helper", Reason: passedTestFile},
 	}
-	given := map[string]map[string]bool{"a": {"helper": true, "Outer": true, "outside": true}}
-	var got []string
-	for _, pt := range notGiven(passed, given, nil) {
-		got = append(got, pt.Package+"."+pt.Name)
+	names := func(left []passedType) []string {
+		var got []string
+		for _, pt := range left {
+			got = append(got, pt.Package+"."+pt.Name)
+		}
+		return got
 	}
-	if want := []string{"a.outside", "b.helper"}; !reflect.DeepEqual(got, want) {
+	// By the names the function gives its circuits.
+	given := newAccounted()
+	given.add("a", &packageResult{Given: []string{"helper", "Outer", "outside"}})
+	if got, want := names(notGiven(passed, given, nil)), []string{"a.outside", "b.helper"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("notGiven = %v, want %v", got, want)
 	}
-	if got := notGiven(passed, nil, nil); len(got) != len(passed) {
+	// By the circuits it returns: of a type of its test files, of a generic
+	// type of its own, and of a generic type of another package.
+	given = newAccounted()
+	given.add("a", &packageResult{GivenInTests: []string{"helper"}, GivenGeneric: []string{"Outer"}})
+	if got, want := names(notGiven(passed, given, nil)), []string{"a.outside", "b.helper"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("notGiven = %v, want %v", got, want)
+	}
+	given = newAccounted()
+	given.add("b", &packageResult{GivenOf: []givenType{{"a", "Outer"}, {"a", "helper"}}})
+	if got, want := names(notGiven(passed, given, nil)), []string{"a.helper", "a.outside", "b.helper"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("notGiven, a circuit from another package = %v, want %v", got, want)
+	}
+	// An instantiated type has the name of a type that is not generic when
+	// a function declares it, and is not that type.
+	given = newAccounted()
+	given.add("a", &packageResult{GivenGeneric: []string{"helper"}, GivenInTests: []string{"Outer"}})
+	if got := notGiven(passed, given, nil); len(got) != len(passed) {
+		t.Errorf("notGiven, names of the other kind = %v, want all %d", names(got), len(passed))
+	}
+	if got := notGiven(passed, newAccounted(), nil); len(got) != len(passed) {
 		t.Errorf("notGiven with nothing given = %d types, want all %d", len(got), len(passed))
 	}
 
 	// The function of a was not called: what it returns is not known.
-	got = nil
-	for _, pt := range notGiven(passed, nil, map[string]bool{"a": true, "b": false}) {
+	var got []string
+	for _, pt := range notGiven(passed, newAccounted(), map[string]bool{"a": true, "b": false}) {
 		got = append(got, pt.Package+"."+pt.Name)
 	}
 	if want := []string{"a.outside", "b.helper"}; !reflect.DeepEqual(got, want) {
@@ -196,13 +220,13 @@ func TestNotGiven(t *testing.T) {
 		{Package: "b", Name: "helper", Reason: passedTestFile, file: "b_test.go"},
 	}
 	got = nil
-	for _, pt := range notGiven(elsewhere, nil, map[string]bool{"a": true}) {
+	for _, pt := range notGiven(elsewhere, newAccounted(), map[string]bool{"a": true}) {
 		got = append(got, pt.Package+"."+pt.Name)
 	}
 	if want := []string{"b.inTests", "b.helper"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("notGiven, a generic type and the function of another package not called = %v, want %v", got, want)
 	}
-	if got := notGiven(elsewhere, nil, map[string]bool{"a": false}); len(got) != len(elsewhere) {
+	if got := notGiven(elsewhere, newAccounted(), map[string]bool{"a": false}); len(got) != len(elsewhere) {
 		t.Errorf("notGiven, every function called = %d types, want all %d", len(got), len(elsewhere))
 	}
 }
@@ -488,6 +512,159 @@ func GnarkspectCircuits() map[string]frontend.Circuit {
 	return map[string]frontend.Circuit{"sized": &helper{}}
 }
 `
+	// The types of the test file of shadow have the names of variables of
+	// the generated test.
+	passedShadow = `package shadow
+
+import "github.com/consensys/gnark/frontend"
+
+type Plain struct{ X, Y frontend.Variable }
+
+func (c *Plain) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedShadowTest = `package shadow
+
+import "github.com/consensys/gnark/frontend"
+
+type result struct{ X, Y frontend.Variable }
+
+func (c *result) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type circuits struct{ X, Y frontend.Variable }
+
+func (c *circuits) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type err struct{ X, Y frontend.Variable }
+
+func (c *err) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type t struct{ X, Y frontend.Variable }
+
+func (c *t) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type listed struct{ X, Y frontend.Variable }
+
+func (c *listed) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type given struct{ X, Y frontend.Variable }
+
+func (c *given) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type labels struct{ X, Y frontend.Variable }
+
+func (c *labels) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type allowed struct{ X, Y frontend.Variable }
+
+func (c *allowed) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type skipped struct{ X, Y frontend.Variable }
+
+func (c *skipped) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type checked struct{ X, Y frontend.Variable }
+
+func (c *checked) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type moved struct{ X, Y frontend.Variable }
+
+func (c *moved) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+type witnesses struct{ X, Y frontend.Variable }
+
+func (c *witnesses) Define(api frontend.API) error { api.AssertIsEqual(c.X, c.Y); return nil }
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"sized": &result{}}
+}
+`
+	// The function of localgen returns an instantiated circuit of a generic
+	// type it declares itself under the name of a type of the test file
+	// that is not generic.
+	passedLocalGen = `package localgen
+
+import "github.com/consensys/gnark/frontend"
+
+type Plain struct{ X, Y frontend.Variable }
+
+func (c *Plain) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedLocalGenTest = `package localgen
+
+import "github.com/consensys/gnark/frontend"
+
+type helper struct{ X, Y, Forgotten frontend.Variable }
+
+func (c *helper) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	type helper[T any] struct {
+		Plain
+		Tag T ` + "`gnark:\"-\"`" + `
+	}
+	return map[string]frontend.Circuit{"sized": &helper[int]{}}
+}
+`
+	// A function of maker declares a type under the name of a type of
+	// maker's test file, and another package returns a circuit of it.
+	passedMaker = `package maker
+
+import "github.com/consensys/gnark/frontend"
+
+type Plain struct{ X, Y frontend.Variable }
+
+func (c *Plain) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+
+func New() frontend.Circuit {
+	type helper struct{ Plain }
+	return &helper{}
+}
+`
+	passedMakerTest = `package maker
+
+import "github.com/consensys/gnark/frontend"
+
+type helper struct{ X, Y, Forgotten frontend.Variable }
+
+func (c *helper) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedTaker = `package taker
+
+import "github.com/consensys/gnark/frontend"
+
+type Plain struct{ X, Y frontend.Variable }
+
+func (c *Plain) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+`
+	passedTakerTest = `package taker
+
+import (
+	"example.org/target/maker"
+	"github.com/consensys/gnark/frontend"
+)
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"made": maker.New()}
+}
+`
 	passedGiven = `package given
 
 import "github.com/consensys/gnark/frontend"
@@ -734,6 +911,18 @@ func TestRunPassedOver(t *testing.T) {
 	write(t, filepath.Join(dir, "app", "app_test.go"), passedAppTest)
 	write(t, filepath.Join(dir, "local", "local.go"), passedLocal)
 	write(t, filepath.Join(dir, "local", "local_test.go"), passedLocalTest)
+	write(t, filepath.Join(dir, "shadow", "shadow.go"), passedShadow)
+	write(t, filepath.Join(dir, "shadow", "shadow_test.go"), passedShadowTest)
+	write(t, filepath.Join(dir, "localgen", "localgen.go"), passedLocalGen)
+	write(t, filepath.Join(dir, "localgen", "localgen_test.go"), passedLocalGenTest)
+	write(t, filepath.Join(dir, "maker", "maker.go"), passedMaker)
+	write(t, filepath.Join(dir, "maker", "maker_test.go"), passedMakerTest)
+	write(t, filepath.Join(dir, "taker", "taker.go"), passedTaker)
+	write(t, filepath.Join(dir, "taker", "taker_test.go"), passedTakerTest)
+	helperNote := func(pkg, source string) string {
+		return "note: 1 type that has a Define method was passed over, and no line of the report is about it. To have it checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.\n" +
+			"note: example.org/target/" + pkg + ": Define is in a _test.go file: helper (" + at(pkg+"/"+pkg+"_test.go", source, "type helper ") + ")\n"
+	}
 	runCasesIn(t, dir, []runCase{
 		{
 			// What the first line of the note says to do elsewhere cannot be
@@ -775,6 +964,40 @@ func TestRunPassedOver(t *testing.T) {
 				"note: 1 type that has a Define method was passed over, and no line of the report is about it. To have it checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.\n" +
 					"note: example.org/target/local: Define is in a _test.go file: helper (" + at("local/local_test.go", passedLocalTest, "type helper ") + ")\n",
 			},
+		},
+		{
+			// The generated test has variables of its own. A type of a test
+			// file that has the name of one is that type all the same: the
+			// test builds, the one the function returns is not named and
+			// the others are.
+			name: "types of a test file named like the variables of the generated test",
+			args: []string{"./shadow"},
+			code: exitClean,
+			stdout: []string{
+				"== Plain\n", "== sized\n",
+				"note: 11 types that have a Define method were passed over, and no line of the report is about them.",
+				"note: example.org/target/shadow: Define is in a _test.go file: circuits (" + at("shadow/shadow_test.go", passedShadowTest, "type circuits ") + "), err (",
+				"), t (", "), listed (", "), given (", "), labels (", "), allowed (", "), skipped (", "), checked (", "), moved (",
+				"), witnesses (" + at("shadow/shadow_test.go", passedShadowTest, "type witnesses ") + ")\n" +
+					"gnarkspect: 2 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n",
+			},
+			notStdouts: []string{"result (", "error:"},
+		},
+		{
+			// An instantiated type that a function declares has the name
+			// of the type of the test file, and is not it.
+			name:   "an instantiated circuit of a function's own type with the name of a type in a test file",
+			args:   []string{"./localgen"},
+			code:   exitClean,
+			stdout: []string{"== sized\n", helperNote("localgen", passedLocalGenTest)},
+		},
+		{
+			// No other package can return a circuit of a type of a test
+			// file, whatever the name of the type it returns.
+			name:   "a circuit another package returns, of a type with the name of a type in a test file",
+			args:   []string{"./maker", "./taker"},
+			code:   exitClean,
+			stdout: []string{"== made\n", helperNote("maker", passedMakerTest)},
 		},
 		{
 			// A function that failed may be the one that returns a circuit

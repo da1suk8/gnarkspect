@@ -538,10 +538,10 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	var notRun []string
 	// The names given with -output that some circuit with a witness has.
 	moved := map[string]bool{}
-	// The names each package's GnarkspectCircuits accounts for, by import
-	// path, and the packages whose function did not say: it failed, or the
-	// generated test that calls it did not run.
-	given, unknown := map[string]map[string]bool{}, map[string]bool{}
+	// What each package's GnarkspectCircuits accounts for, and the packages
+	// whose function did not say: it failed, or the generated test that
+	// calls it did not run.
+	given, unknown := newAccounted(), map[string]bool{}
 	for _, t := range targets {
 		res, err := readResult(t.resultFile)
 		switch {
@@ -579,18 +579,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		for _, name := range res.Outputs {
 			moved[name] = true
 		}
-		account := func(pkg, name string) {
-			if given[pkg] == nil {
-				given[pkg] = map[string]bool{}
-			}
-			given[pkg][name] = true
-		}
-		for _, name := range res.Given {
-			account(t.pkg.ImportPath, name)
-		}
-		for _, g := range res.GivenOf {
-			account(g.Package, g.Name)
-		}
+		given.add(t.pkg.ImportPath, res)
 		n := res.tally()
 		total.add(n)
 		switch {
@@ -1516,9 +1505,11 @@ type (
 		Circuits []*gnarkspectCircuitResult
 		Stale    []gnarkspectStale
 		Outputs  []string
-		Given    []string
-		Asked    bool
-		GivenOf  []gnarkspectGivenType
+		Given        []string
+		GivenInTests []string
+		GivenGeneric []string
+		GivenOf      []gnarkspectGivenType
+		Asked        bool
 	}
 	gnarkspectGivenType     struct{ Package, Name string }
 	gnarkspectCircuitResult struct {
@@ -1713,36 +1704,36 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			given[gnarkspectTypeOf(c)] = true
 		}
 		// What the function accounts for, for the command to take off the
-		// types it would say were passed over: the names it gives, and the
-		// types it gives a circuit of, those of this package by name and
-		// those of another with the path of theirs. An instantiated type
-		// goes by the name of the generic one.
+		// types it would say were passed over: the names it gives, the
+		// types of this package with a Define in a test file that it gives a
+		// circuit of, and the generic types it gives an instantiated circuit
+		// of, by the name of the generic type and for another package with
+		// its path.
 		//
 		// A type that a function declares has the name and the package of a
-		// type declared outside it, so a type of this package that is not
-		// generic is taken by what it is, among the ones with a Define in a
-		// test file, and not by its name.
-		inTests := map[gnarkspectReflect.Type]bool{
-{{range .InTests}}			gnarkspectReflect.TypeOf((*{{.}})(nil)).Elem(): true,
-{{end}}		}
+		// type declared outside it. A type that is not generic is therefore
+		// taken by what it is and not by its name; an instantiated one has
+		// only its name, with the type arguments in brackets after it.
 		here := gnarkspectReflect.TypeOf(gnarkspectHere{}).PkgPath()
 		for typ := range given {
 			if typ == nil || typ.PkgPath() == "" {
 				continue
 			}
-			name, generic := typ.Name(), false
-			if i := gnarkspectStrings.IndexByte(name, '['); i >= 0 {
-				name, generic = name[:i], true
-			}
+			name := typ.Name()
+			i := gnarkspectStrings.IndexByte(name, '[')
 			switch {
-			case typ.PkgPath() != here:
-				result.GivenOf = append(result.GivenOf, gnarkspectGivenType{typ.PkgPath(), name})
-			case generic || inTests[typ]:
-				result.Given = append(result.Given, name)
+			case i < 0 && gnarkspectInTests[typ]:
+				result.GivenInTests = append(result.GivenInTests, name)
+			case i >= 0 && typ.PkgPath() == here:
+				result.GivenGeneric = append(result.GivenGeneric, name[:i])
+			case i >= 0:
+				result.GivenOf = append(result.GivenOf, gnarkspectGivenType{typ.PkgPath(), name[:i]})
 			}
 		}
 		result.Given = append(result.Given, labels...)
 		gnarkspectSort.Strings(result.Given)
+		gnarkspectSort.Strings(result.GivenInTests)
+		gnarkspectSort.Strings(result.GivenGeneric)
 		gnarkspectSort.Slice(result.GivenOf, func(i, j int) bool {
 			a, b := result.GivenOf[i], result.GivenOf[j]
 			return a.Package < b.Package || (a.Package == b.Package && a.Name < b.Name)
@@ -2040,6 +2031,14 @@ func gnarkspectValidName(name string) bool {
 // gnarkspectHere is a type of this package, for the path the package's types
 // have in this binary.
 type gnarkspectHere struct{}
+
+// gnarkspectInTests are the types of this package that have their Define in
+// a test file and are not generic. They are written here and not inside the
+// test, where a variable of the test would stand in front of a type that has
+// its name.
+var gnarkspectInTests = map[gnarkspectReflect.Type]bool{
+{{range .InTests}}	gnarkspectReflect.TypeOf((*{{.}})(nil)).Elem(): true,
+{{end}}}
 
 // gnarkspectListed calls the function the package gives its circuits with. It
 // is the package's own code, and can panic like any other.

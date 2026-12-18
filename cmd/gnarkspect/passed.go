@@ -195,19 +195,67 @@ unwrap:
 	return "", false
 }
 
+// accounted is what the GnarkspectCircuits functions of a run account for,
+// each set by the import path of the package the names are of. labels are
+// the names a function gives its circuits, which stand for a type of its own
+// package with that name. inTests are the types with a Define in a test file
+// that a function returned a circuit of, which only the function of their
+// package can do. generic are the generic types some function, of any
+// package, returned an instantiated circuit of.
+type accounted struct {
+	labels, inTests, generic map[string]map[string]bool
+}
+
+func newAccounted() accounted {
+	return accounted{map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]map[string]bool{}}
+}
+
+// add takes what the generated test of pkg said its function accounts for.
+func (a accounted) add(pkg string, res *packageResult) {
+	put := func(set map[string]map[string]bool, pkg, name string) {
+		if set[pkg] == nil {
+			set[pkg] = map[string]bool{}
+		}
+		set[pkg][name] = true
+	}
+	for _, name := range res.Given {
+		put(a.labels, pkg, name)
+	}
+	for _, name := range res.GivenInTests {
+		put(a.inTests, pkg, name)
+	}
+	for _, name := range res.GivenGeneric {
+		put(a.generic, pkg, name)
+	}
+	for _, g := range res.GivenOf {
+		put(a.generic, g.Package, g.Name)
+	}
+}
+
+// has says whether a function accounted for t: by giving a circuit the
+// type's name, which is the rule a type compiled from its zero value is
+// dropped by, or by returning a circuit of the type. A type that is not
+// generic was told by what it is; a generic one by its name.
+func (a accounted) has(t passedType) bool {
+	if a.labels[t.Package][t.Name] {
+		return true
+	}
+	if t.Reason == passedGeneric {
+		return a.generic[t.Package][t.Name]
+	}
+	return a.inTests[t.Package][t.Name]
+}
+
 // notGiven returns the passed-over types that are still to be said: the
-// others the package's GnarkspectCircuits accounted for, by returning a
-// circuit of the type or by giving a circuit the type's name, which is the
-// rule a type compiled from its zero value is dropped by, or the function of
-// another package returned a circuit of the type. given has those names by
-// import path. unknown has the packages whose function did not say,
-// because it failed or because the generated test that calls it did not run:
-// what it returns is not known, so none of the types it could return is said
-// to be missing. That goes for the types of its own package, and for the
-// generic types that any package of the run declares in a non-test file,
-// which the function of another package can return a circuit of. A type of
-// an external test package is out of every such function's reach and stays.
-func notGiven(passed []passedType, given map[string]map[string]bool, unknown map[string]bool) []passedType {
+// others a GnarkspectCircuits accounted for. unknown has the packages whose
+// function did not say, because it failed or because the generated test that
+// calls it did not run: what it returns is not known, so none of the types
+// it could return is said to be missing. That goes for the types of its own
+// package, and for the generic types that any package of the run declares in
+// a non-test file, which the function of another package can return a
+// circuit of. A type of an external test package is out of every such
+// function's reach and stays.
+func notGiven(passed []passedType, given accounted, unknown map[string]bool) []passedType {
 	someUnknown := false
 	for _, is := range unknown {
 		someUnknown = someUnknown || is
@@ -215,7 +263,7 @@ func notGiven(passed []passedType, given map[string]map[string]bool, unknown map
 	var left []passedType
 	for _, t := range passed {
 		elsewhere := t.Reason == passedGeneric && !strings.HasSuffix(t.file, "_test.go")
-		if t.Reason != passedExternalTest && (given[t.Package][t.Name] || unknown[t.Package] || (elsewhere && someUnknown)) {
+		if t.Reason != passedExternalTest && (given.has(t) || unknown[t.Package] || (elsewhere && someUnknown)) {
 			continue
 		}
 		left = append(left, t)
