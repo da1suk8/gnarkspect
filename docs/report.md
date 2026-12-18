@@ -104,6 +104,9 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   where to look. It is not part of the finding, of its key or of the exit
   status, and an allow file does not read it. The findings of
   [`-mutate`](hint-mutation.md#from-the-command) have the same line.
+- After the last package, the command names the types it
+  [passed over](#types-that-were-passed-over): the ones that have a `Define`
+  method and that it made no circuit of.
 - A run of the command on more than one circuit ends with a line that counts
   them:
 
@@ -118,6 +121,105 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 
 What an unconstrained input means under each proof system is in
 [checks.md](checks.md#what-an-unconstrained-input-means).
+
+## Types that were passed over
+
+A run without `-circuit` makes a circuit of a type, from its zero value, when
+the type's `Define` is written in a non-test file of its package and the type
+is not generic. A type that has a `Define` method and is not one of those is
+passed over: the report has no `==` line for it, and nothing in the counts
+says it is there. So that a report is not read as one about every circuit of
+the module, the command names those types after the last package:
+
+```
+note: 3 types that have a Define method were passed over, and no line of the report is about them. To have one checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.
+note: example.org/zkapp/merkle: Define is in a _test.go file: pathCircuit (merkle/path_test.go:14)
+note: example.org/zkapp/rec: generic, so a circuit of it needs type arguments: Outer (rec/outer.go:21)
+note: example.org/zkapp/rec: declared in package rec_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: wrapper (rec/outer_test.go:9)
+```
+
+The first line says how many types there are and what to do about one. What
+it says to do works for a type of the package itself; when every type named
+is of an external test package, the line ends after the count. Under it is a
+line for each package and each reason, with the types and, in brackets, the
+file and the line each is declared at; a type whose declaration was not found
+has the place of its `Define`. The file is named from the directory the
+command is run in.
+
+- `Define is in a _test.go file`: the type, or its `Define`, is in a test file
+  of the package. Return a circuit of it from
+  [`GnarkspectCircuits`](command.md#circuits-that-have-to-be-set-up), or name
+  it with `-circuit`, as `-circuit pathCircuit ./merkle`.
+- `generic`: the type has type parameters, in a test file or not, and the
+  command has no arguments for them. Return an instantiated circuit from
+  `GnarkspectCircuits`, as `&Outer[Params]{}`, or give `-circuit` that
+  expression.
+- `declared in package rec_test`: the type is in the external test package.
+  `GnarkspectCircuits` is declared in the package itself, and a `-circuit`
+  expression is compiled there, so neither can name the type. A test written
+  in that package can compile it: the [test file](test-file.md), with
+  `package rec_test` at its top.
+
+A type is not named when `GnarkspectCircuits` returns a circuit of it, or
+uses the type's name as a key, which is the rule a type stops being compiled
+from its zero value by. The function may be the one of another package of
+the run: a generic type declared in one package is accounted for by a
+circuit of it that another package returns. A generic type is known by its
+name alone: a type that a function declares under the same name, and that
+has type arguments, counts as it. A type that is not generic is known by
+what it is, whatever a function calls a type of its own. When the `GnarkspectCircuits` of a package
+did not return, because it failed (`error: GnarkspectCircuits: ...`) or
+because the generated test did not run
+(`error: the generated test did not run`), the run does not know what it
+returns: no type of that package is named but those of its external test
+package, and no generic type that a package of the run declares in a
+non-test file, since that function may be the one that returns a circuit of
+it. A package without the function has its types named all the same. A run with `-circuit` is of the
+circuits it names, and has no such lines.
+
+The lines are not findings and not errors. They are not counted in the last
+line, they do not change the exit status, and an allow file does not read
+them: a report that is saved as the allow file still reads as one. With
+`-json` they are the `passed_over` list of the
+[document](command.md#json-output).
+
+A run that finds no circuit at all to check ends with exit status 2 and an
+error on standard error. The types that were passed over are named
+under that error, on standard error as well:
+
+```
+gnarkspect: no type in example.org/zkapp/merkle has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit
+note: 1 type that has a Define method was passed over, and no line of the report is about it. To have it checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.
+note: example.org/zkapp/merkle: Define is in a _test.go file: pathCircuit (merkle/path_test.go:14)
+```
+
+The types are found the way the circuit types are, by reading the source: a
+method named `Define` with one parameter written `pkg.API`, or with a name the
+package has declared for that, and the result `error`. No types are checked,
+and a test file that does not parse is passed over without a word. So is a
+file that a build constraint leaves out of the build: a type in a file that
+starts with `//go:build integration` is named only by a run that has the tag,
+as with `GOFLAGS=-tags=integration`.
+
+Both searches go by what is written: a method named `Define`, declared on
+the type by its name, in a file they read. A `Define` written on an alias
+of a type of the package (`type helper = real`) is taken for the type's, and
+the type is named as `real`. A type is in no line, neither
+compiled nor named, when:
+
+- it has `Define` through a type it embeds, as
+  `type Wrapper struct{ Base; Extra frontend.Variable }` has the one of
+  `Base`;
+- its `Define` takes `API` by a dot import
+  (`import . "github.com/consensys/gnark/frontend"`);
+- its `Define` is in a file that imports `"C"`, which neither search reads;
+- it is in a non-test file and its receiver is written with brackets around
+  the type, as `func (c *(Transfer)) Define`, which the search for the types
+  to compile does not look through.
+
+`-circuit` and `GnarkspectCircuits` take a circuit of any of them. A type
+that embeds a circuit and is returned by `GnarkspectCircuits` accounts for
+itself only: the type it embeds stays named where it was.
 
 A circuit that drops a value it took from a hint prints this (`example/`, on
 gnark v0.10.0):

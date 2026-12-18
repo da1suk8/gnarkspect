@@ -82,6 +82,14 @@ and the line the input is declared at, and a `note:` line under a finding
 about a hint lists where the source calls the hint. To check less than the
 whole module, name the packages, as for `go test`: `./circuit`, `./zk/...`.
 
+Not every type with a `Define` method has a zero value the command can
+compile: one whose `Define` is written in a `_test.go` file is not looked for,
+and a generic one has no type arguments. The report has nothing about the
+circuits of such a type, so the run names the types themselves, in `note:`
+lines after the last package: where each is declared, and what to write to
+have it checked. They are in
+[Types that were passed over](docs/report.md#types-that-were-passed-over).
+
 Nothing in the module is written to: not `go.mod`, not `go.sum`, and no file is
 added. The command writes the test file of [docs/test-file.md](docs/test-file.md)
 into a temporary directory and has the go command read it from there, together
