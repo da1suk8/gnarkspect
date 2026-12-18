@@ -68,8 +68,9 @@ setting, and the owner's.
    more is split.
 2. **The pull request carries its evidence.** `.github/pull_request_template.md`
    asks for the commands that ran on the last commit, what they printed,
-   what was not checked, and who wrote the change and who judged it. A
-   private check appears as counts.
+   every assertion of an existing test that changed, what was not checked,
+   and who wrote the change and who judged it. A private check appears as
+   counts.
 3. **Someone who did not write it tries to break it.** The `verifier` agent
    (`.claude/agents/verifier.md`) gets the pull request and nothing of the
    conversation that produced it. What it can reproduce is fixed before
@@ -89,11 +90,28 @@ goal, hands each piece to its own session and reads what comes back.
 Opened and left for the owner, never merged by an agent:
 
 - a change to a finding's key or to the exit status;
+- a change that makes an existing test ask for less, as defined below this
+  list;
 - a change to what judges a change: `.github/workflows/`,
-  `scripts/test-gnark-versions.sh`, what an existing test asserts, the
-  section "What must not change" above, and anything that makes the `verify`
-  skill or the `verifier` ask for less;
+  `scripts/test-gnark-versions.sh`, the section "What must not change" above,
+  this section, and anything that makes the `verify` skill, the `verifier` or
+  the pull request template ask for less;
 - a change the verifier and the author still disagree on.
+
+A change to behaviour changes what existing tests expect, and that alone
+does not send it to the owner. An assertion of an existing test
+asks for no less when every line and field it expected is still expected as
+it was, and what is new was added to them. A line or column number that
+moved because the source or the report gained lines is still as it was. The
+assertion asks for less when anything else happened to it: a test or a case
+deleted or skipped, an expected line or field taken out or reworded, an exact
+text replaced by a pattern or by a part of it, a text that must not appear
+narrowed or dropped, a number allowed to be more than the one it had to be.
+
+The pull request lists every assertion of an existing test it changed, as it
+was and as it is. The verifier reads the diff of the tests against that list.
+An assertion the list leaves out, and one the verifier cannot place, count as
+asking for less.
 
 Only the owner's: tags and releases, repository settings, and anything sent
 to the maintainers of another project.
