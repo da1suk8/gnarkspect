@@ -9,12 +9,13 @@
 
 ## Existing tests
 
-<!-- Every assertion of an existing test that changed: what it expected and
-     what it expects now. Say of each whether a line or field was only added
-     or a line number only moved, or whether something was taken out,
-     reworded or made looser. One of the second kind leaves the pull request
-     for the owner to merge (`CLAUDE.md`, "From a goal to `main`").
-     "None changed" is an answer. -->
+<!-- Everything of a test already on `main` that changed: a case, what a
+     case runs on (also in `internal/circuits/`, a `testdata/` or `example/`),
+     how the result is compared, what is expected. Give each as it was and
+     as it is. Say of each whether an expected text only gained lines or
+     fields, or whether anything else happened. Anything else leaves the
+     pull request for the owner to merge (`CLAUDE.md`, "From a goal to
+     `main`"). "None changed" is an answer. -->
 
 ## Not checked
 

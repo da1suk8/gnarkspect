@@ -68,7 +68,7 @@ setting, and the owner's.
    more is split.
 2. **The pull request carries its evidence.** `.github/pull_request_template.md`
    asks for the commands that ran on the last commit, what they printed,
-   every assertion of an existing test that changed, what was not checked,
+   everything of an existing test that changed, what was not checked,
    and who wrote the change and who judged it. A private check appears as
    counts.
 3. **Someone who did not write it tries to break it.** The `verifier` agent
@@ -99,19 +99,28 @@ Opened and left for the owner, never merged by an agent:
 - a change the verifier and the author still disagree on.
 
 A change to behaviour changes what existing tests expect, and that alone
-does not send it to the owner. An assertion of an existing test
-asks for no less when every line and field it expected is still expected as
-it was, and what is new was added to them. A line or column number that
-moved because the source or the report gained lines is still as it was. The
-assertion asks for less when anything else happened to it: a test or a case
-deleted or skipped, an expected line or field taken out or reworded, an exact
-text replaced by a pattern or by a part of it, a text that must not appear
-narrowed or dropped, a number allowed to be more than the one it had to be.
+does not send it to the owner. An existing test is everything of it that is
+on `main`: its cases, what each case runs on (a circuit, a source, the
+arguments, a witness, whether that is in the test file, in
+`internal/circuits/`, in a `testdata/` or in `example/`), how what the code
+returned is compared, and what is expected. A change leaves the test asking
+for no less when one thing only happened to it: a text it expects gained
+lines or fields, and every line and field that was expected is still
+expected as it was, where it was and in the order it was. A line number in
+such a text that moved because the report gained lines above it is still as
+it was.
 
-The pull request lists every assertion of an existing test it changed, as it
-was and as it is. The verifier reads the diff of the tests against that list.
-An assertion the list leaves out, and one the verifier cannot place, count as
-asking for less.
+Anything else makes the test ask for less. That includes: a test or a case
+deleted or skipped; what a case runs on changed; what the code returned
+filtered or rewritten before it is compared; an expected line or field taken
+out, reworded or moved; an exact text replaced by a pattern or by a part of
+it; a text that must not appear narrowed or dropped; a number allowed to be
+more than the one it had to be.
+
+The pull request lists everything of an existing test that it changed, as it
+was and as it is. The verifier reads the diff of the tests and of what they
+run on against that list. What the list leaves out, and what the verifier
+cannot place, count as asking for less.
 
 Only the owner's: tags and releases, repository settings, and anything sent
 to the maintainers of another project.

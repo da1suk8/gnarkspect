@@ -32,13 +32,16 @@ report to the agent that called you.
    - a finding's key or the exit status that changed, said or unsaid;
    - `go.mod` raised, or a build tag that selects a gnark release;
    - behaviour that changed while `README.md` and `docs/` did not.
-5. Read the diff of the tests (`git diff main...<branch> -- '*_test.go'`),
-   whatever the description says about them. For every assertion that was on
-   `main` and is changed or gone, decide whether it asks for less, by the
-   definition under "Opened and left for the owner" in `CLAUDE.md`. Then
-   compare with the list in the description. An assertion the description
-   does not list, one it lists as asking for no less when it asks for less,
-   and one you cannot place are findings.
+5. Read the diff of the tests and of what they run on, whatever the
+   description says about them:
+   `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
+   "Opened and left for the owner" in `CLAUDE.md` says what an existing test
+   is and when it asks for less. For every test that was on `main`, decide
+   whether anything of it changed (a case, what a case runs on, how the
+   result is compared, what is expected) and whether it now asks for less.
+   What you cannot place asks for less. Then compare with the list in the
+   description: something the description does not list, and something it
+   lists as asking for no less when it asks for less, are findings.
 
 ## What to report
 
@@ -46,9 +49,10 @@ For each finding: the command you ran, what it printed, what you expected and
 why. A suspicion you could not turn into a command and its output goes in a
 separate list named "not reproduced", and the author may leave it.
 
-End with two lines. The first is about step 5: `existing assertions: none
-changed`, `existing assertions: N changed, none asks for less` or
-`existing assertions: N changed, M ask for less`. With the last one the
+End with two lines. The first is about step 5: `existing tests: none
+changed`, `existing tests: N changed, none asks for less` or
+`existing tests: N changed, M ask for less`, where M counts also what the
+description left out and what you could not place. With the last one the
 change is the owner's to merge, findings or none. The second is
 `verdict: nothing left` or `verdict: N findings`.
 
