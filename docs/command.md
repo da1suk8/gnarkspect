@@ -397,8 +397,8 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   compiles none of them itself.
 - It has no way to say that a type that was passed over is not meant to be
   checked. Its line is printed on every run. A `skipped` entry is for a
-  circuit the run would compile, and one that names such a type is an entry
-  that matches nothing.
+  circuit that has a `==` line in the report, and one that names a type that
+  was passed over is an entry that matches nothing.
 - It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
   inside one. A module that only builds inside its workspace needs the
   [test file](test-file.md).
