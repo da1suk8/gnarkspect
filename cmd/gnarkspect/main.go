@@ -410,14 +410,17 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		// the error, which says what to do about one.
 		// No function was called, so every one of them is still to be said,
 		// but for those the allow file accepts. For the same reason the run
-		// knows which entries about such a type stand for nothing, and says
-		// so here: it has no report to say it after.
+		// knows which entries of the file stand for nothing: one about a
+		// type that is not among them, and every one about a circuit of a
+		// package of the run, which has none. It says so here, having no
+		// report to say it after.
 		if errors.Is(err, errNoCircuits) && len(o.circuits) == 0 {
+			assignAllowed(allowed, pkgs, nil, o.mutate)
 			allowPassed(allowed, pkgs, passed, passed, newAccounted())
 			lines := passedLines(notAllowed(passed), newSources(pkgs).shown)
 			for _, e := range allowed {
-				if e.passed && e.stale != "" {
-					lines = append(lines, fmt.Sprintf("%s:%d: %s; delete the line", o.allow, e.line, e.stale))
+				if e.stale != "" {
+					lines = append(lines, fmt.Sprintf("%s:%d: %s; delete the line%s", o.allow, e.line, e.stale, e.advice))
 				}
 			}
 			if len(lines) > 0 {

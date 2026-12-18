@@ -364,6 +364,32 @@ skipped
 			t.Errorf("stderr =\n%s\nwant it to end with\n%s", stderr, want)
 		}
 	})
+	t.Run("entries about circuits in a run with nothing to check", func(t *testing.T) {
+		// No package of the run has a circuit, so every entry about one
+		// matches nothing, and a "skipped" one that names a type the run
+		// passes over is told what to write. An entry about a finding of
+		// -mutate is not looked at in a run without it.
+		none := allow("none.txt", `# example.org/target/only
+== Helper
+skipped: a fixture
+passed over: gone
+== Gone
+unconstrained-input: "X"
+free-hint-output: output 0 of hint "example.org/target/only.h" can be 2 in place of 3
+# example.org/target/mix
+== Gone
+skipped
+`)
+		stdout, stderr := lines(t, []string{"-allow", none, "./only"}, exitError)
+		want := "gnarkspect: no type in example.org/target/only has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit\n" +
+			"note: 1 type that has a Define method was passed over, and no line of the report is about it. To have it checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.\n" + onlyLine +
+			none + `:3: example.org/target/only has no circuit Helper; delete the line. Helper is a type the run passes over, and not a circuit of the report: the line that says it is not there to be checked is "passed over: Helper", under the "# " line of its package` + "\n" +
+			none + ":4: example.org/target/only has no type gone that the run passes over; delete the line\n" +
+			none + ":6: example.org/target/only has no circuit Gone; delete the line\n"
+		if stdout != "" || stderr != want {
+			t.Errorf("stdout =\n%s\nstderr =\n%s\nwant no stdout and stderr\n%s", stdout, stderr, want)
+		}
+	})
 	t.Run("a skipped entry for a type that was passed over", func(t *testing.T) {
 		const told = `: the line that says it is not there to be checked is "passed over: `
 		_, stderr := lines(t, []string{"-allow", skips}, exitError)

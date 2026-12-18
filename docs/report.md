@@ -200,8 +200,8 @@ type of that name; see
 
 A run that finds no circuit at all to check ends with exit status 2 and an
 error on standard error. The types that were passed over are named
-under that error, on standard error as well, and after them the
-`passed over` entries of the allow file that match nothing:
+under that error, on standard error as well, and after them the entries of
+the allow file that match nothing:
 
 ```
 gnarkspect: no type in example.org/zkapp/merkle has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit

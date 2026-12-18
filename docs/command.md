@@ -292,14 +292,17 @@ gnarkspect -allow gnarkspect.allow
   any of them in a run with `-circuit`, which names no type as passed over;
   and one about a type that may be accounted for by a `GnarkspectCircuits`
   that did not return, which the run does not name either.
-- A run that finds no circuit to check has no report, and says which of
-  these entries match nothing under its error, on standard error. A run in
+- A run that finds no circuit to check has no report, and says which
+  entries of the file match nothing under its error, on standard error:
+  these, and every entry about a circuit of a package of the run, which has
+  none. A run in
   which a generated test did not run (`error: the generated test did not
   run`) ends with the go command's errors and says nothing about any entry
   of the file, of this kind or another.
 - `skipped` is not the line for such a type. It leaves out a circuit that
   has a `==` line in the report, and one that names a type that was passed
-  over is an entry that matches nothing. Its error says what to write:
+  over is an entry that matches nothing. Its error says what to write,
+  unless the file has that line already:
 
   ```
   gnarkspect.allow:3: example.org/zkapp/merkle has no circuit pathCircuit; delete the line. pathCircuit is a type the run passes over, and not a circuit of the report: the line that says it is not there to be checked is "passed over: pathCircuit", under the "# " line of its package
