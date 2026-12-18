@@ -484,9 +484,9 @@ no package is checked, there is no report, and the exit status is 2.
 Standard error has the go command's own errors, which say what is wrong
 and often what to run.
 
-When the go command listed packages that loaded, two more lines follow its
-errors and name them. A module with three packages, one of which imports a
-package that no module provides, prints this:
+When the go command listed packages of the module that loaded, two more
+lines follow its errors and name them. A module with three packages, one
+of which imports a package that no module provides, prints this:
 
 ```
 gnarkspect: go list ./...: exit status 1
@@ -498,29 +498,32 @@ example.org/zkapp/circuit example.org/zkapp/merkle
 
 The last line has the import paths of all of them, with a space between
 two, as arguments of the next run take them. A package is among them when
-it is one of the module and neither it nor a package it imports has an
-error: a package that imports `tool` is not, though the go command's
-errors do not name it. So when the package that does not load is not one
-to check, a tool or an example, the circuits are checked by a run of the
-packages of that line:
+it is one of the module and the go command found no error in it or in a
+package it imports: a package that imports `tool` is not, though the go
+command's errors do not name it. So when the package that does not load is
+not one to check, a tool or an example, a run of the packages of that line
+gets past the listing:
 
 ```bash
 go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest example.org/zkapp/circuit example.org/zkapp/merkle
 ```
 
-The two lines are not there when the go command listed no package that
-loaded. After some errors it lists none at all: a `go.mod` that
-`go mod tidy` would change is one, and a file that does not start with a
-`package` line is another. That says nothing about whether a run of fewer
-packages would get further.
+The two lines are not there when the go command listed no package of the
+module that loaded. After some errors it lists none at all: a `go.mod`
+that it says has to be updated (`go: updates to go.mod needed`) is one,
+and a file that does not start with a `package` line is another. That says
+nothing about whether a run of fewer packages would get further.
 
 Which errors make the listing fail is the go command's to decide. Go 1.25
 fails the listing above, of three packages, and does not fail the listing
-of `./tool` alone. With that go command, a package that is listed in spite
-of such an import and has a circuit stops the run at a later step, when
-gnarkspect is added and the packages are loaded again, with the go
-command's errors of that step (`gnarkspect: go list: exit status 1`) and
-without the two lines.
+of `./tool` alone. Nor does the listing load what a test file imports. So
+a run of packages that were listed can still stop at a later step, when
+gnarkspect is added and the packages that have a circuit are loaded again,
+with their test files. With that go command, a package with a circuit
+that is given alone and has such an import, or that has one in a test
+file, ends there with the go command's errors of that step
+(`gnarkspect: go list: exit status 1`), without the two lines and with
+nothing checked.
 
 ## What the command does not do yet
 
