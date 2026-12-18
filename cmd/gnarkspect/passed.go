@@ -48,6 +48,10 @@ type passedType struct {
 	// in the files that were read.
 	file         string
 	line, column int
+
+	// allowed says an entry of the allow file names the type as one that is
+	// passed over on purpose. The report then has no line about it.
+	allowed bool
 }
 
 // passedOver returns the types of a package that have a Define method and
@@ -271,6 +275,79 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 	return left
 }
 
+// allowPassed takes the entries of the allow file that say a type is passed
+// over on purpose. all are the types passedOver found in the packages of the
+// run, and left the ones of them that notGiven kept, which the report would
+// name: each that an entry names is marked as allowed. An entry stands for
+// every type of its package with that name, the one of the external test
+// package included.
+//
+// An entry that names no type of left is stale, like an entry about a finding
+// that is not there: the type is gone, or the run makes a circuit of it now,
+// from its zero value or because a GnarkspectCircuits accounts for it. Left
+// in the file, the entry would keep the run silent the day a type of that
+// name is passed over again. Two entries are not judged: one about a package
+// the run does not check, like any other entry, and one about a type that
+// notGiven dropped because a function did not say what it returns, since
+// the run does not know whether the type is still passed over.
+//
+// A "skipped" entry that is stale and whose circuit has the name of a type
+// of left is told what the line for such a type is, unless the file has
+// that line already.
+func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []passedType, given accounted) {
+	inRun := map[string]bool{}
+	for _, p := range listed {
+		inRun[p.ImportPath] = true
+	}
+	for _, e := range entries {
+		if !inRun[e.pkg] || !e.passed {
+			continue
+		}
+		found, unknown := false, false
+		for i := range left {
+			if left[i].Package == e.pkg && left[i].Name == e.name {
+				left[i].allowed, found = true, true
+			}
+		}
+		if found {
+			continue
+		}
+		for _, t := range all {
+			if t.Package == e.pkg && t.Name == e.name && !given.has(t) {
+				unknown = true
+			}
+		}
+		if !unknown {
+			e.stale = fmt.Sprintf("%s has no type %s that the run passes over", e.pkg, e.name)
+		}
+	}
+	// After the entries about the types, which say whether the file has the
+	// line already.
+	for _, e := range entries {
+		if !inRun[e.pkg] || !e.skip || e.stale == "" {
+			continue
+		}
+		for _, t := range left {
+			if t.Package == e.pkg && t.Name == e.circuit && !t.allowed {
+				e.advice = fmt.Sprintf(`. %s is a type the run passes over, and not a circuit of the report: the line that says it is not there to be checked is "%s: %s", under the "# " line of its package`, t.Name, passedWord, t.Name)
+				break
+			}
+		}
+	}
+}
+
+// notAllowed returns the types the report names: the ones that no entry of
+// the allow file accepts.
+func notAllowed(passed []passedType) []passedType {
+	var named []passedType
+	for _, t := range passed {
+		if !t.allowed {
+			named = append(named, t)
+		}
+	}
+	return named
+}
+
 // passedLines is what the report says about the types that were passed
 // over: one line that says how many there are and what to do about one, then
 // one line for each package and reason, with the types and where each is
@@ -343,10 +420,13 @@ func passedLines(passed []passedType, shown func(string) string) []string {
 }
 
 // jsonPassed is a type that was passed over, as the JSON document has it.
+// Allowed says an entry of the allow file accepts that it is: the text report
+// then has no line about the type, and the document still lists it.
 type jsonPassed struct {
 	Package  string       `json:"package"`
 	Type     string       `json:"type"`
 	Reason   string       `json:"reason"`
+	Allowed  bool         `json:"allowed"`
 	Position jsonPosition `json:"position"`
 }
 
@@ -357,6 +437,7 @@ func passedJSON(passed []passedType, shown func(string) string) []jsonPassed {
 			Package:  t.Package,
 			Type:     t.Name,
 			Reason:   t.Reason,
+			Allowed:  t.allowed,
 			Position: jsonPosition{File: shown(t.file), Line: t.line, Column: t.column},
 		})
 	}

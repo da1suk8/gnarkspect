@@ -40,7 +40,8 @@
 //
 // The unused outputs of gnark's own hints are counted and not listed, unless
 // -gnark-hints is given. -allow names a file of findings that are accepted as
-// they are, and of circuits to leave out; see allow.go.
+// they are, of circuits to leave out and of types that are passed over on
+// purpose; see allow.go.
 //
 // Those checks read a compiled system. -mutate runs one as well: for each
 // circuit the package gives a witness for, the system is solved with it, and
@@ -192,6 +193,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"A \"*\" in the name of an input stands for any index, as in the line of a\n"+
 		"report that is about several inputs.\n"+
 		"A line \""+skipWord+": reason\" under a circuit leaves that circuit out.\n"+
+		"A line \""+passedWord+": Type\" under a package says that a type the run\n"+
+		"passed over is not there to be checked, and the run no longer names it.\n"+
 		"An entry that matches nothing is an error.")
 	fs.BoolVar(&o.gnarkHints, "gnark-hints", false, "list the unused outputs of gnark's own hints as well. By default they are\n"+
 		"only counted: nothing in the circuit can be changed about them.\n"+
@@ -405,8 +408,24 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		// A module whose circuits are all in test files, or all generic, has
 		// nothing to check as it is. The types that are there are named under
 		// the error, which says what to do about one.
-		if lines := passedLines(passed, newSources(pkgs).shown); len(lines) > 0 && errors.Is(err, errNoCircuits) {
-			return 0, fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
+		// No function was called, so every one of them is still to be said,
+		// but for those the allow file accepts. For the same reason the run
+		// knows which entries of the file stand for nothing: one about a
+		// type that is not among them, and every one about a circuit of a
+		// package of the run, which has none. It says so here, having no
+		// report to say it after.
+		if errors.Is(err, errNoCircuits) && len(o.circuits) == 0 {
+			assignAllowed(allowed, pkgs, nil, o.mutate)
+			allowPassed(allowed, pkgs, passed, passed, newAccounted())
+			lines := passedLines(notAllowed(passed), newSources(pkgs).shown)
+			for _, e := range allowed {
+				if e.stale != "" {
+					lines = append(lines, fmt.Sprintf("%s:%d: %s; delete the line%s", o.allow, e.line, e.stale, e.advice))
+				}
+			}
+			if len(lines) > 0 {
+				return 0, fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
+			}
 		}
 		return 0, err
 	}
@@ -592,11 +611,19 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	// The types that were passed over come after the packages and before the
 	// line that counts the circuits, which is the last one. They are not
 	// findings and not errors: the exit status is what it is without them.
-	if passed = notGiven(passed, given, unknown); len(passed) > 0 {
+	// One that the allow file accepts has no line, and is in the document
+	// with that said. A run with -circuit has found none, and does not look
+	// at the entries about them.
+	found := passed
+	passed = notGiven(found, given, unknown)
+	if len(o.circuits) == 0 {
+		allowPassed(allowed, pkgs, found, passed, given)
+	}
+	if len(passed) > 0 {
 		if o.json {
 			doc.PassedOver = passedJSON(passed, src.shown)
 		} else {
-			for _, line := range passedLines(passed, src.shown) {
+			for _, line := range passedLines(notAllowed(passed), src.shown) {
 				fmt.Fprintln(stdout, line)
 			}
 		}
@@ -651,7 +678,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	// the file, it would hide the finding the day it comes back.
 	for _, e := range allowed {
 		if e.stale != "" {
-			message := e.stale + "; delete the line"
+			message := e.stale + "; delete the line" + e.advice
 			fmt.Fprintf(stderr, "%s:%d: %s\n", o.allow, e.line, message)
 			doc.Stale = append(doc.Stale, jsonStale{File: o.allow, Line: e.line, Message: message})
 			code = exitError

@@ -89,6 +89,9 @@ circuits of such a type, so the run names the types themselves, in `note:`
 lines after the last package: where each is declared, and what to write to
 have it checked. They are in
 [Types that were passed over](docs/report.md#types-that-were-passed-over).
+A type that is not there to be checked, one that a test wraps a gadget in,
+is said to be so by a `passed over` line in the `-allow` file, and is then
+[no longer named](docs/command.md#a-type-that-is-not-there-to-be-checked).
 
 Nothing in the module is written to: not `go.mod`, not `go.sum`, and no file is
 added. The command writes the test file of [docs/test-file.md](docs/test-file.md)
@@ -118,9 +121,10 @@ The rest of the command is in [docs/command.md](docs/command.md):
   in the package says once how its circuits are made.
 - [Flags](docs/command.md#flags): the builder, the curve, and how much is
   printed.
-- [Accepting a finding](docs/command.md#accepting-a-finding) and
-  [leaving a circuit out](docs/command.md#leaving-a-circuit-out), with a file
-  named by `-allow`.
+- [Accepting a finding](docs/command.md#accepting-a-finding),
+  [leaving a circuit out](docs/command.md#leaving-a-circuit-out) and
+  [saying that a type is not there to be checked](docs/command.md#a-type-that-is-not-there-to-be-checked),
+  with a file named by `-allow`.
 - [JSON output](docs/command.md#json-output), for a program to read.
 
 ### In CI
@@ -147,9 +151,10 @@ and set up Go:
   ```
 
 - `gnarkspect.allow` is a file of the repository: the findings that are
-  [accepted](docs/command.md#accepting-a-finding) and the circuits that are
-  [left out](docs/command.md#leaving-a-circuit-out). Leave `-allow` out as long
-  as there are none.
+  [accepted](docs/command.md#accepting-a-finding), the circuits that are
+  [left out](docs/command.md#leaving-a-circuit-out) and the types that are
+  [not there to be checked](docs/command.md#a-type-that-is-not-there-to-be-checked).
+  Leave `-allow` out as long as there are none.
 - For a module that is not at the root of the repository, give the step a
   `working-directory`. The file names in the report start from there.
 
