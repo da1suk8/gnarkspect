@@ -2625,7 +2625,8 @@ func (g *goTool) listPackages(patterns []string) ([]*listedPackage, error) {
 	if err != nil {
 		// Why a package did not load is on the go command's standard error.
 		// Its standard output is the JSON of the packages it did list,
-		// hundreds of lines for each, and is not shown.
+		// hundreds of lines for each, and is not shown: someLoaded reads the
+		// packages that loaded out of it.
 		return nil, fmt.Errorf("go list %s: %v\n%s%s", named, err, out.stderr, someLoaded(out.stdout, named))
 	}
 	var pkgs []*listedPackage
@@ -2648,18 +2649,20 @@ func (g *goTool) listPackages(patterns []string) ([]*listedPackage, error) {
 	return pkgs, nil
 }
 
-// someLoaded is the last line of the error about a listing that failed: what
-// is left to do when the go command loaded some of the packages. listing is
-// what `go list -json` printed before it failed. The line is empty when no
-// package in it loaded; after some errors the go command lists none at all.
-// A package of another module is not counted: a run that names it stops at
-// the next step.
+// someLoaded is the end of the error about a listing that failed: what is
+// left to do when the go command loaded some of the packages, and which ones
+// those are, since its errors name only the files that are wrong and not the
+// packages that import them. listing is what `go list -json` printed before
+// it failed. The result is empty when no package in it loaded; after some
+// errors the go command lists none at all. A package of another module is
+// left out: a run that names it stops at the next step.
 func someLoaded(listing, named string) string {
-	loaded := 0
+	var loaded []string
 	dec := json.NewDecoder(strings.NewReader(listing))
 	for {
 		// Incomplete says that the package or one it depends on has an error.
 		var p struct {
+			ImportPath string
 			Incomplete bool
 			Module     *struct{ Main bool }
 		}
@@ -2669,14 +2672,15 @@ func someLoaded(listing, named string) string {
 			return ""
 		}
 		if !p.Incomplete && p.Module != nil && p.Module.Main {
-			loaded++
+			loaded = append(loaded, p.ImportPath)
 		}
 	}
-	if loaded == 0 {
+	if len(loaded) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("Nothing was checked: the run stops when the go command cannot load a package it is given. "+
-		"It loaded %d of the packages matching %s; a run that names those and not the rest does not stop here.", loaded, named)
+		"It loaded %d of the packages matching %s; a run that names those and not the rest does not stop here:\n%s",
+		len(loaded), named, strings.Join(loaded, " "))
 }
 
 // namedPackage is what the go command says about an import path: the name of
