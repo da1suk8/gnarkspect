@@ -12,8 +12,10 @@
 <!-- Everything of a test already on `main` that changed: a case, what a
      case runs on (also in `internal/circuits/`, a `testdata/` or `example/`),
      how the result is compared, what is expected. Give each as it was and
-     as it is. Say of each whether an expected text only gained lines or
-     fields, or whether anything else happened. Anything else leaves the
+     as it is. Say of each which it is: something further is checked and
+     nothing that was there changed; an expected text gained lines or fields
+     for output this pull request adds (name the sentence of the docs that
+     says it is printed there); or anything else. Anything else leaves the
      pull request for the owner to merge (`CLAUDE.md`, "From a goal to
      `main`"). "None changed" is an answer. -->
 

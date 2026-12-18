@@ -103,12 +103,22 @@ does not send it to the owner. An existing test is everything of it that is
 on `main`: its cases, what each case runs on (a circuit, a source, the
 arguments, a witness, whether that is in the test file, in
 `internal/circuits/`, in a `testdata/` or in `example/`), how what the code
-returned is compared, and what is expected. A change leaves the test asking
-for no less when one thing only happened to it: a text it expects gained
-lines or fields, and every line and field that was expected is still
-expected as it was, where it was and in the order it was. A line number in
-such a text that moved because the report gained lines above it is still as
-it was.
+returned is compared, and what is expected.
+
+A change leaves an existing test asking for no less when nothing happened to
+it but these:
+
+- it checks something further: a case, an expected text, a text that must
+  not appear or a check was added, or a comparison was made stricter, and
+  nothing that was there changed;
+- a text it expects gained lines or fields for output the pull request adds.
+  Every line and field expected before is still expected, unchanged and in
+  the same order. Each one gained is output that `README.md` or `docs/` now
+  say is printed there, and what they said on `main` does not say otherwise.
+  An exact text also says what is not printed, so a line gained where the
+  docs have none takes a check away. The comma a JSON field gains because
+  another now follows it, and a line number that moved because lines were
+  added above the line it names, are not changes.
 
 Anything else makes the test ask for less. That includes: a test or a case
 deleted or skipped; what a case runs on changed; what the code returned
