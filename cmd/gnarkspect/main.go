@@ -381,8 +381,23 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// The types that have a Define method and that this run does not make a
+	// circuit of. A run with -circuit is of the circuits it names, and
+	// misses none.
+	var passed []passedType
+	if len(o.circuits) == 0 {
+		for _, p := range pkgs {
+			passed = append(passed, passedOver(p)...)
+		}
+	}
 	targets, err := chooseTargets(pkgs, o)
 	if err != nil {
+		// A module whose circuits are all in test files, or all generic, has
+		// nothing to check as it is. The types that are there are named under
+		// the error, which says what to do about one.
+		if lines := passedLines(passed, newSources(pkgs).shown); len(lines) > 0 && errors.Is(err, errNoCircuits) {
+			return 0, fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
+		}
 		return 0, err
 	}
 	if len(o.circuits) > 0 {
@@ -512,6 +527,8 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	var notRun []string
 	// The names given with -output that some circuit with a witness has.
 	moved := map[string]bool{}
+	// The names each package's GnarkspectCircuits accounts for, by import path.
+	given := map[string]map[string]bool{}
 	for _, t := range targets {
 		res, err := readResult(t.resultFile)
 		switch {
@@ -546,6 +563,12 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		for _, name := range res.Outputs {
 			moved[name] = true
 		}
+		for _, name := range res.Given {
+			if given[t.pkg.ImportPath] == nil {
+				given[t.pkg.ImportPath] = map[string]bool{}
+			}
+			given[t.pkg.ImportPath][name] = true
+		}
 		n := res.tally()
 		total.add(n)
 		switch {
@@ -553,6 +576,18 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			code = exitError
 		case (n.inputs > 0 || n.freePublic > 0) && code == exitClean:
 			code = exitFindings
+		}
+	}
+	// The types that were passed over come after the packages and before the
+	// line that counts the circuits, which stays the last one. They are not
+	// findings and not errors: the exit status is what it is without them.
+	if passed = notGiven(passed, given); len(passed) > 0 {
+		if o.json {
+			doc.PassedOver = passedJSON(passed, src.shown)
+		} else {
+			for _, line := range passedLines(passed, src.shown) {
+				fmt.Fprintln(stdout, line)
+			}
 		}
 	}
 	// finish prints the document of a -json run, which is whole or not there:
@@ -624,6 +659,14 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	return code, finish(code)
 }
 
+// errNoCircuits marks the error of a run that found nothing to check. It has
+// no text of its own: the message is the one chooseTargets writes.
+var errNoCircuits = noCircuits{}
+
+type noCircuits struct{}
+
+func (noCircuits) Error() string { return "" }
+
 // chooseTargets decides what to check in which package. With -circuit it is
 // those circuits, in the one package named. Without, it is every circuit type
 // of every package that has one, and the circuits of every package that gives
@@ -680,7 +723,7 @@ func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 		if len(pkgs) > 1 {
 			where = fmt.Sprintf("the %d packages matching %s", len(pkgs), strings.Join(o.patterns, " "))
 		}
-		return nil, fmt.Errorf("no type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by %s or named with -circuit", where, circuitsFunc)
+		return nil, fmt.Errorf("%wno type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by %s or named with -circuit", errNoCircuits, where, circuitsFunc)
 	}
 	return targets, nil
 }
@@ -1445,6 +1488,7 @@ type (
 		Circuits []*gnarkspectCircuitResult
 		Stale    []gnarkspectStale
 		Outputs  []string
+		Given    []string
 	}
 	gnarkspectCircuitResult struct {
 		Label     string
@@ -1636,6 +1680,23 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			labels = append(labels, label)
 			given[gnarkspectTypeOf(c)] = true
 		}
+		// What the function accounts for, for the command to take off the
+		// types it would say were passed over: the names it gives, and the
+		// types of this package it gives a circuit of. An instantiated type
+		// goes by the name of the generic one.
+		here := gnarkspectReflect.TypeOf(gnarkspectHere{}).PkgPath()
+		for typ := range given {
+			if typ == nil || typ.PkgPath() != here {
+				continue
+			}
+			name := typ.Name()
+			if i := gnarkspectStrings.IndexByte(name, '['); i >= 0 {
+				name = name[:i]
+			}
+			result.Given = append(result.Given, name)
+		}
+		result.Given = append(result.Given, labels...)
+		gnarkspectSort.Strings(result.Given)
 		kept := circuits[:0]
 		for _, c := range circuits {
 			if _, named := listed[c.label]; !named && !given[gnarkspectTypeOf(c.circuit())] {
@@ -1926,6 +1987,10 @@ func gnarkspectValidName(name string) bool {
 	return name != ""
 }
 {{if .Listed}}
+// gnarkspectHere is a type of this package, for the path the package's types
+// have in this binary.
+type gnarkspectHere struct{}
+
 // gnarkspectListed calls the function the package gives its circuits with. It
 // is the package's own code, and can panic like any other.
 func gnarkspectListed() (listed map[string]frontend.Circuit, err error) {

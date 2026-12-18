@@ -137,6 +137,11 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
 - It needs nothing from gnarkspect, so the module does not have to require
   gnarkspect, and it is compiled every time the package's tests are: a
   constructor that changes breaks the build there, not the next check.
+- It is also where a type the command makes no circuit of gets one: a type
+  whose `Define` is in a `_test.go` file, and a generic type, which the
+  function returns instantiated, as `&Outer[Params]{}`. A run names such a
+  type as [passed over](report.md#types-that-were-passed-over) until the
+  function returns a circuit of it or uses its name as a key.
 
 [`example/circuits_test.go`](../example/circuits_test.go) is one such function.
 
@@ -357,6 +362,28 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   printed on standard error as well, as without `-json`.
 - With `-mutate`, a circuit that has a witness has `mutations` as well, and
   `summary` has `mutation`; see [hint-mutation.md](hint-mutation.md#json).
+- `passed_over` lists the types that have a `Define` method and that the run
+  made no circuit of; see
+  [Types that were passed over](report.md#types-that-were-passed-over). Each
+  has its `package`, its `type`, the `reason`, which is `test-file`, `generic`
+  or `external-test-package`, and the `position` it is declared at, written
+  like that of an input. The list is not there when no type was passed over,
+  and `summary` does not count it:
+
+  ```json
+  	"passed_over": [
+  		{
+  			"package": "example.org/zkapp/merkle",
+  			"type": "pathCircuit",
+  			"reason": "test-file",
+  			"position": {
+  				"file": "merkle/path_test.go",
+  				"line": 14,
+  				"column": 6
+  			}
+  		}
+  	]
+  ```
 - A run that fails before it has anything to report prints no document. The
   reason is on standard error, and the exit status is 2.
 
@@ -364,7 +391,14 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 
 - It looks for circuit types in a package's non-test files. A circuit defined
   in a `_test.go` file has to be returned by `GnarkspectCircuits` or named with
-  `-circuit`.
+  `-circuit`, and so has a circuit of a generic type. The run says which types
+  those are, under
+  [Types that were passed over](report.md#types-that-were-passed-over), and
+  compiles none of them itself.
+- It has no way to say that a type that was passed over is not meant to be
+  checked. Its line is printed on every run. A `skipped` entry is for a
+  circuit the run would compile, and one that names such a type is an entry
+  that matches nothing.
 - It turns Go workspaces off (`GOWORK=off`), because `-modfile` cannot be used
   inside one. A module that only builds inside its workspace needs the
   [test file](test-file.md).

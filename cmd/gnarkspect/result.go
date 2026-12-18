@@ -30,6 +30,12 @@ type packageResult struct {
 	// Outputs are the names given with -output that a circuit of the package
 	// has, among those -mutate solved.
 	Outputs []string
+
+	// Given are the names the package's GnarkspectCircuits accounts for: the
+	// names it gives its circuits, and the types of the package it returns a
+	// circuit of, an instantiated type under the name of the generic one. A
+	// type with a Define method that is among them was not passed over.
+	Given []string
 }
 
 // circuitResult is one circuit of a package: left out, or not checked for the
@@ -412,6 +418,9 @@ type (
 		// Unmoved are the names given with -output that no circuit with a
 		// witness has.
 		Unmoved []string `json:"outputs_not_found,omitempty"`
+		// PassedOver are the types that have a Define method and that the
+		// run made no circuit of; see passedOver.
+		PassedOver []jsonPassed `json:"passed_over,omitempty"`
 	}
 
 	// jsonSummary counts circuits, as the last line of the text does.

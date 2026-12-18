@@ -104,6 +104,9 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   where to look. It is not part of the finding, of its key or of the exit
   status, and an allow file does not read it. The findings of
   [`-mutate`](hint-mutation.md#from-the-command) have the same line.
+- After the last package, the command names the types it
+  [passed over](#types-that-were-passed-over): the ones that have a `Define`
+  method and that it made no circuit of.
 - A run of the command on more than one circuit ends with a line that counts
   them:
 
@@ -118,6 +121,68 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 
 What an unconstrained input means under each proof system is in
 [checks.md](checks.md#what-an-unconstrained-input-means).
+
+## Types that were passed over
+
+A run without `-circuit` makes a circuit of a type, from its zero value, when
+the type's `Define` is written in a non-test file of its package and the type
+is not generic. A type that has a `Define` method and is not one of those is
+passed over: the report has no `==` line for it, and nothing in the counts
+says it is there. So that a report is not read as one about every circuit of
+the module, the command names those types after the last package:
+
+```
+note: 3 types that have a Define method were passed over, and no line of the report is about them. To have one checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.
+note: example.org/zkapp/merkle: Define is in a _test.go file: pathCircuit (merkle/path_test.go:14)
+note: example.org/zkapp/rec: generic, so a circuit of it needs type arguments: Outer (rec/outer.go:21)
+note: example.org/zkapp/rec: declared in package rec_test, which GnarkspectCircuits and -circuit do not reach: wrapper (rec/outer_test.go:9)
+```
+
+The first line says how many types there are and what to do about one. Under
+it is a line for each package and each reason, with the types and, in
+brackets, the file and the line each is declared at; a type whose declaration
+was not found has the place of its `Define`. The file is named from the
+directory the command is run in.
+
+- `Define is in a _test.go file`: the type, or its `Define`, is in a test file
+  of the package. Return a circuit of it from
+  [`GnarkspectCircuits`](command.md#circuits-that-have-to-be-set-up), or name
+  it with `-circuit`, as `-circuit pathCircuit ./merkle`.
+- `generic`: the type has type parameters, in a test file or not, and the
+  command has no arguments for them. Return an instantiated circuit from
+  `GnarkspectCircuits`, as `&Outer[Params]{}`, or give `-circuit` that
+  expression.
+- `declared in package rec_test`: the type is in the external test package.
+  `GnarkspectCircuits` is declared in the package itself, and a `-circuit`
+  expression is compiled there, so neither can name the type. A test written
+  in that package can compile it: the [test file](test-file.md), with
+  `package rec_test` at its top.
+
+A type is no longer named once `GnarkspectCircuits` returns a circuit of it,
+or uses the type's name as a key, which is the rule a type stops being
+compiled from its zero value by. A run with `-circuit` is of the circuits it
+names, and has no such lines.
+
+The lines are not findings and not errors. They are not counted in the last
+line, they do not change the exit status, and an allow file does not read
+them: a report that is saved as the allow file still reads as one. With
+`-json` they are the `passed_over` list of the
+[document](command.md#json-output).
+
+A run that finds no circuit at all to check ends with exit status 2 and an
+error on standard error, as before. The types that were passed over are named
+under that error, on standard error as well:
+
+```
+gnarkspect: no type in example.org/zkapp/merkle has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit
+note: 1 type that has a Define method was passed over, and no line of the report is about it. To have it checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.
+note: example.org/zkapp/merkle: Define is in a _test.go file: pathCircuit (merkle/path_test.go:14)
+```
+
+The types are found the way the circuit types are, by reading the source: a
+method named `Define` with one parameter written `pkg.API`, or with a name the
+package has declared for that, and the result `error`. No types are checked,
+and a test file that does not parse is passed over without a word.
 
 A circuit that drops a value it took from a hint prints this (`example/`, on
 gnark v0.10.0):
