@@ -194,9 +194,15 @@ A new or changed script:
 - `GOFLAGS=-trimpath` in the environment;
 - a file added to a directory the script copies by name.
 
-The list holds what was found, not what can be found: the other 26 findings
+The list holds what was found, not what can be found: 21 of those 45 findings
 needed an input or a reading that no list has, and the verifier still tries
 its own. An input that a verifier finds a second time is added here.
+
+A commit that answers a finding is tried the same way before the verifier is
+asked again, on the input of the finding and on the inputs next to it: of the
+36 findings that second and later passes made, 18 were in what the commits
+since the pass before had added or changed, and 6 of those were a case that a
+fix had left of the defect it was for.
 
 ## Evidence
 
