@@ -375,6 +375,24 @@ func (c *helper) Define(api frontend.API) error {
 
 var _ int = "does not compile"
 `
+	// The function of failed panics before it returns the circuit.
+	passedFailedTest = `package failed
+
+import "github.com/consensys/gnark/frontend"
+
+type returned struct{ X, Y frontend.Variable }
+
+func (c *returned) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, c.Y)
+	return nil
+}
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	var sizes map[string]int
+	sizes["returned"] = 3
+	return map[string]frontend.Circuit{"returned": &returned{}}
+}
+`
 	passedGiven = `package given
 
 import "github.com/consensys/gnark/frontend"
@@ -615,6 +633,7 @@ func TestRunPassedOver(t *testing.T) {
 	write(t, filepath.Join(dir, "asked", "asked_test.go"), passedAskedTest)
 	write(t, filepath.Join(dir, "unasked", "unasked.go"), passedUnasked)
 	write(t, filepath.Join(dir, "unasked", "unasked_test.go"), passedUnaskedTest)
+	write(t, filepath.Join(dir, "failed", "failed_test.go"), passedFailedTest)
 	runCasesIn(t, dir, []runCase{
 		{
 			// What the first line of the note says to do elsewhere cannot be
@@ -634,6 +653,15 @@ func TestRunPassedOver(t *testing.T) {
 			args:       []string{"./asked"},
 			code:       exitError,
 			stdout:     []string{"# example.org/target/asked\nerror: the generated test did not run\n"},
+			notStdouts: []string{"passed over", "note:", "returned ("},
+		},
+		{
+			// A function that fails says no more about what it returns
+			// than one that was not called.
+			name:       "a package whose GnarkspectCircuits panics",
+			args:       []string{"./failed"},
+			code:       exitError,
+			stdout:     []string{"# example.org/target/failed\nerror: GnarkspectCircuits: panic: assignment to entry in nil map\n"},
 			notStdouts: []string{"passed over", "note:", "returned ("},
 		},
 		{

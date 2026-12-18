@@ -6,9 +6,11 @@
 //	gnarkspect [flags] [packages]
 //
 // The packages default to ./..., every package below the current directory.
-// In each, every type that has a Define(frontend.API) error method is compiled
-// from its zero value and checked; a package without such a type is passed
-// over. -circuit names the circuits of one package instead, each by its type
+// In each, every type that is not generic and has its Define(frontend.API)
+// error method in a non-test file is compiled from its zero value and
+// checked; a package without such a type is passed over, and the other types
+// with such a method are named at the end of the report (passed.go).
+// -circuit names the circuits of one package instead, each by its type
 // or by a Go expression. The expression may name other packages the way the
 // files of the package do; -import says what a name stands for when they do
 // not. See expressionImports.
@@ -166,8 +168,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"under (\"NewTransfer(config.Default())\").\n"+
 		"May be repeated. Needs exactly one package, whose "+circuitsFunc+" is\n"+
 		"then not called.\n"+
-		"Default: every type with a Define(frontend.API) error method, and what\n"+
-		circuitsFunc+" returns.",
+		"Default: every type that is not generic and has its Define(frontend.API)\n"+
+		"error method in a non-test file, and what "+circuitsFunc+" returns.",
 		func(s string) error {
 			o.circuits = append(o.circuits, s)
 			return nil
@@ -528,8 +530,8 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	// The names given with -output that some circuit with a witness has.
 	moved := map[string]bool{}
 	// The names each package's GnarkspectCircuits accounts for, by import
-	// path, and the packages whose function was not called because the
-	// generated test did not run.
+	// path, and the packages whose function did not say: it failed, or the
+	// generated test that calls it did not run.
 	given, unknown := map[string]map[string]bool{}, map[string]bool{}
 	for _, t := range targets {
 		res, err := readResult(t.resultFile)
@@ -538,9 +540,11 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			// The test never got to its last line: it did not build, or it died.
 			res = &packageResult{Errors: []string{"the generated test did not run"}}
 			notRun = append(notRun, t.pkg.ImportPath)
-			unknown[t.pkg.ImportPath] = t.listed
 		case err != nil:
 			return 0, fmt.Errorf("the generated test of %s left a result that cannot be read: %v", t.pkg.ImportPath, err)
+		}
+		if t.listed && !res.Asked {
+			unknown[t.pkg.ImportPath] = true
 		}
 		res.locate(src)
 		if o.json {
@@ -1492,6 +1496,7 @@ type (
 		Stale    []gnarkspectStale
 		Outputs  []string
 		Given    []string
+		Asked    bool
 	}
 	gnarkspectCircuitResult struct {
 		Label     string
@@ -1677,6 +1682,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		// Nothing was checked, which says nothing about the allow file.
 		circuits, allowed, allowedFree, skipped = nil, nil, nil, nil
 	} else {
+		result.Asked = true
 		given := map[gnarkspectReflect.Type]bool{}
 		labels := make([]string, 0, len(listed))
 		for label, c := range listed {

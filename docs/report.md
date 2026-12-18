@@ -162,11 +162,12 @@ command is run in.
 
 A type is no longer named once `GnarkspectCircuits` returns a circuit of it,
 or uses the type's name as a key, which is the rule a type stops being
-compiled from its zero value by. When the generated test of a package did not
-run (`error: the generated test did not run`), its `GnarkspectCircuits` was
-not called and the run does not know what it returns: no type of that package
-is named but those of its external test package. A package without the
-function has its types named all the same. A run with `-circuit` is of the
+compiled from its zero value by. When the `GnarkspectCircuits` of a package
+did not return, because it failed (`error: GnarkspectCircuits: ...`) or
+because the generated test did not run
+(`error: the generated test did not run`), the run does not know what it
+returns: no type of that package is named but those of its external test
+package. A package without the function has its types named all the same. A run with `-circuit` is of the
 circuits it names, and has no such lines.
 
 The lines are not findings and not errors. They are not counted in the last
@@ -192,6 +193,12 @@ and a test file that does not parse is passed over without a word. So is a
 file that a build constraint leaves out of the build: a type in a file that
 starts with `//go:build integration` is named only by a run that has the tag,
 as with `GOFLAGS=-tags=integration`.
+
+Two kinds of type are still in no line, neither compiled nor named: one whose
+`Define` is in a file that imports `"C"`, which neither search reads, and one
+in a non-test file whose receiver is written with brackets around the type,
+as `func (c *(Transfer)) Define`, which the search for the types to compile
+does not look through.
 
 A circuit that drops a value it took from a hint prints this (`example/`, on
 gnark v0.10.0):

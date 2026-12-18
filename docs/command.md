@@ -395,6 +395,10 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   those are, under
   [Types that were passed over](report.md#types-that-were-passed-over), and
   compiles none of them itself.
+- It reads no file that imports `"C"`, and in a non-test file it does not
+  find a `Define` whose receiver is written with brackets around the type
+  (`func (c *(Transfer)) Define`). A circuit type of either kind is not
+  compiled and is not among the types the run says it passed over.
 - It has no way to say that a type that was passed over is not meant to be
   checked. Its line is printed on every run. A `skipped` entry is for a
   circuit that has a `==` line in the report, and one that names a type that

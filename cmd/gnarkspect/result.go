@@ -35,7 +35,11 @@ type packageResult struct {
 	// names it gives its circuits, and the types of the package it returns a
 	// circuit of, an instantiated type under the name of the generic one. A
 	// type with a Define method that is among them was not passed over.
+	// Asked says that the function returned, so that Given is all of them.
+	// Where it did not, by failing or because the test did not get that far,
+	// what it accounts for is not known.
 	Given []string
+	Asked bool
 }
 
 // circuitResult is one circuit of a package: left out, or not checked for the
