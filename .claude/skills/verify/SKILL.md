@@ -34,10 +34,16 @@ anything is run: the checks judge the tree, not the diff.
 |---|---|---|---|
 | format | `test -z "$(gofmt -l . \| grep -v '^\.claude/')"` | under 1 s | always |
 | vet | `go vet ./... && (cd example && go vet ./...)` | 3 s | always |
-| tests | `go test ./...` | 75 s | always |
+| tests | `go test ./...` | 80 to 100 s | always |
 | one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 30 s once the module cache has that release | the library, the command or `example/` changed |
 | every supported gnark | `scripts/test-gnark-versions.sh` | long; CI runs it as one job for each release | before a release, or when the change touches how a constraint system is read |
 | against the last release | `scripts/compare-with-release.sh` | 2 to 3 min once the module cache has the two gnark releases it uses | the library, the command, `example/` or `internal/circuits/` changed: before asking for the verifier, and before a release |
+
+The times are those of a machine that runs nothing else. Checks that run side
+by side slow each other, the checks of other sessions included: `go test ./...`
+has taken 200 to 370 s next to one other session's checks, and 611 s, ending
+in the go command's 10-minute limit, next to several comparisons with the
+last release.
 
 The format check leaves out `.claude/`, where other sessions keep their
 worktrees: `gofmt -l .` reads them and `go vet` and `go test` do not. CI runs
@@ -92,6 +98,46 @@ A change to what the command prints is checked against `docs/command.md` and
 `docs/report.md` by reading both: the docs quote the output.
 
 If `CLAUDE.local.md` is present, run the checks it names as well.
+
+## Before asking for the verifier
+
+A verifier pass starts from nothing, and every finding costs another pass.
+The inputs below are the ones passes have broken changes with most often: 19
+of the 45 findings made on changes to the command or to a script, up to
+December 2026, were the change run on one of them. Try the ones that fit the
+change, on throwaway files outside the repository. What an input shows is
+fixed, or said in the docs, before the verifier is asked; the pull request
+names the inputs that were tried under "Evidence".
+
+A change to which packages and types the command reads, names or leaves out:
+
+- a package whose test file does not compile, and one whose test file does
+  not parse;
+- a package with nothing to check: its only types with a `Define` method are
+  in test files, or it has only an external test package;
+- a test file behind a build constraint;
+- a generic type, and a generic type that another package's
+  `GnarkspectCircuits` returns, also when that other package fails;
+- a type declared inside a function under the name of a type of the package;
+- a `Define` declared on a type alias, reached through an embedded type, or
+  with its receiver in parentheses or brackets; a file that imports "C"; a
+  file that dot-imports the package of `API`;
+- a `GnarkspectCircuits` that panics;
+- two packages that fail in one run: is the order of what is printed fixed?
+- a name in the checked package that the generated test also uses (`result`,
+  `err`, `circuits`), and two calls on one source line.
+
+A new or changed script:
+
+- stopped in the middle by `SIGINT`, `SIGTERM` and `SIGQUIT`: what is left
+  running, and what is left on disk;
+- `TMPDIR` with a space in it, and `TMPDIR` inside the repository;
+- `GOFLAGS=-trimpath` in the environment;
+- a file added to a directory the script copies by name.
+
+The list holds what was found, not what can be found: the other 26 findings
+needed an input or a reading that no list has, and the verifier still tries
+its own. An input that a verifier finds a second time is added here.
 
 ## Evidence
 
