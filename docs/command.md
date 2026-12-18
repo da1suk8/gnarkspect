@@ -292,6 +292,11 @@ gnarkspect -allow gnarkspect.allow
   any of them in a run with `-circuit`, which names no type as passed over;
   and one about a type that may be accounted for by a `GnarkspectCircuits`
   that did not return, which the run does not name either.
+- A run that finds no circuit to check has no report, and says which of
+  these entries match nothing under its error, on standard error. A run in
+  which a generated test did not run (`error: the generated test did not
+  run`) ends with the go command's errors and says nothing about any entry
+  of the file, of this kind or another.
 - `skipped` is not the line for such a type. It leaves out a circuit that
   has a `==` line in the report, and one that names a type that was passed
   over is an entry that matches nothing. Its error says what to write:
@@ -430,8 +435,8 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   printed on standard error as well, as without `-json`.
 - With `-mutate`, a circuit that has a witness has `mutations` as well, and
   `summary` has `mutation`; see [hint-mutation.md](hint-mutation.md#json).
-- `passed_over` lists the types the text report names as passed over, which
-  have a `Define` method and no circuit in the run; see
+- `passed_over` lists the types that were passed over, which have a
+  `Define` method and no circuit in the run; see
   [Types that were passed over](report.md#types-that-were-passed-over). Each
   has its `package`, its `type`, the `reason`, which is `test-file`, `generic`
   or `external-test-package`, whether it is `allowed`, and the `position` it

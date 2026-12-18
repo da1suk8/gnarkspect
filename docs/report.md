@@ -180,8 +180,9 @@ circuits it names, and has no such lines.
 The lines are not findings and not errors. They are not counted in the last
 line, they do not change the exit status, and an allow file does not read
 them: a report that is saved as the allow file still reads as one. With
-`-json` they are the `passed_over` list of the
-[document](command.md#json-output).
+`-json` the types are in the `passed_over` list of the
+[document](command.md#json-output), which also has the ones the allow file
+accepts.
 
 A type that is not there to be checked, such as one that a test wraps a
 gadget in, is taken out of these lines by a line of the allow file, under
@@ -199,7 +200,8 @@ type of that name; see
 
 A run that finds no circuit at all to check ends with exit status 2 and an
 error on standard error. The types that were passed over are named
-under that error, on standard error as well:
+under that error, on standard error as well, and after them the
+`passed over` entries of the allow file that match nothing:
 
 ```
 gnarkspect: no type in example.org/zkapp/merkle has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit

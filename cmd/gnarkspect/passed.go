@@ -292,25 +292,15 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 // the run does not know whether the type is still passed over.
 //
 // A "skipped" entry that is stale and whose circuit has the name of a type
-// of left is told what the line for such a type is.
+// of left is told what the line for such a type is, unless the file has
+// that line already.
 func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []passedType, given accounted) {
 	inRun := map[string]bool{}
 	for _, p := range listed {
 		inRun[p.ImportPath] = true
 	}
 	for _, e := range entries {
-		if !inRun[e.pkg] {
-			continue
-		}
-		if !e.passed {
-			if e.skip && e.stale != "" {
-				for _, t := range left {
-					if t.Package == e.pkg && t.Name == e.circuit {
-						e.advice = fmt.Sprintf(`. %s is a type the run passes over, and not a circuit of the report: the line that says it is not there to be checked is "%s: %s", under the "# " line of its package`, t.Name, passedWord, t.Name)
-						break
-					}
-				}
-			}
+		if !inRun[e.pkg] || !e.passed {
 			continue
 		}
 		found, unknown := false, false
@@ -329,6 +319,19 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 		}
 		if !unknown {
 			e.stale = fmt.Sprintf("%s has no type %s that the run passes over", e.pkg, e.name)
+		}
+	}
+	// After the entries about the types, which say whether the file has the
+	// line already.
+	for _, e := range entries {
+		if !inRun[e.pkg] || !e.skip || e.stale == "" {
+			continue
+		}
+		for _, t := range left {
+			if t.Package == e.pkg && t.Name == e.circuit && !t.allowed {
+				e.advice = fmt.Sprintf(`. %s is a type the run passes over, and not a circuit of the report: the line that says it is not there to be checked is "%s: %s", under the "# " line of its package`, t.Name, passedWord, t.Name)
+				break
+			}
 		}
 	}
 }

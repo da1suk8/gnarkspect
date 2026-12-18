@@ -409,10 +409,18 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		// nothing to check as it is. The types that are there are named under
 		// the error, which says what to do about one.
 		// No function was called, so every one of them is still to be said,
-		// but for those the allow file accepts.
-		if errors.Is(err, errNoCircuits) {
+		// but for those the allow file accepts. For the same reason the run
+		// knows which entries about such a type stand for nothing, and says
+		// so here: it has no report to say it after.
+		if errors.Is(err, errNoCircuits) && len(o.circuits) == 0 {
 			allowPassed(allowed, pkgs, passed, passed, newAccounted())
-			if lines := passedLines(notAllowed(passed), newSources(pkgs).shown); len(lines) > 0 {
+			lines := passedLines(notAllowed(passed), newSources(pkgs).shown)
+			for _, e := range allowed {
+				if e.passed && e.stale != "" {
+					lines = append(lines, fmt.Sprintf("%s:%d: %s; delete the line", o.allow, e.line, e.stale))
+				}
+			}
+			if len(lines) > 0 {
 				return 0, fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
 			}
 		}

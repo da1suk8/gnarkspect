@@ -108,6 +108,8 @@ func TestAllowPassed(t *testing.T) {
 		{pkg: "a", circuit: "Other", skip: true, stale: "a has no circuit Other"},
 		{pkg: "b", circuit: "Outer", skip: true, stale: "b has no circuit Outer"},
 		{pkg: "a", circuit: "Outer", check: checkInput, name: "X", stale: "Outer in a has no finding"},
+		// The file has the line for helper, and is not told to write it.
+		{pkg: "a", circuit: "helper", skip: true, stale: "a has no circuit helper"},
 	}
 	allowPassed(entries, listed, found, left, given)
 
@@ -151,6 +153,7 @@ func TestAllowPassed(t *testing.T) {
 		{stale: "a has no circuit Other"},
 		{stale: "b has no circuit Outer"},
 		{stale: "Outer in a has no finding"},
+		{stale: "a has no circuit helper"},
 	} {
 		if e := entries[i]; e.stale != want.stale || e.advice != want.advice {
 			t.Errorf("entry %d: stale %q, advice %q; want %q, %q", i, e.stale, e.advice, want.stale, want.advice)
@@ -341,6 +344,24 @@ skipped
 		// with that entry alone.
 		if want := "note: 3 types that have a Define method were passed over, and no line of the report is about them." + todo + outerLine + extLine + onlyLine + count; !strings.HasSuffix(stdout, want) {
 			t.Errorf("stdout =\n%s\nwant it to end with\n%s", stdout, want)
+		}
+	})
+	t.Run("an entry that matches nothing in a run with nothing to check", func(t *testing.T) {
+		// The run has no report to say it after, and says it under its
+		// error. The type that is accepted is not named there, and the
+		// entries about packages that are not in the run are not judged.
+		gone := allow("gone.txt", "# example.org/target/only\npassed over: gone\npassed over: Helper\n# example.org/target/mix\npassed over: gone\n")
+		stdout, stderr := lines(t, []string{"-allow", gone, "./only"}, exitError)
+		want := "gnarkspect: no type in example.org/target/only has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit\n" +
+			gone + ":2: example.org/target/only has no type gone that the run passes over; delete the line\n"
+		if stdout != "" || stderr != want {
+			t.Errorf("stdout =\n%s\nstderr =\n%s\nwant no stdout and stderr\n%s", stdout, stderr, want)
+		}
+		// With a type that is still named, the entry comes after the notes.
+		gone = allow("gone2.txt", "# example.org/target/only\npassed over: gone\n")
+		_, stderr = lines(t, []string{"-allow", gone, "./only"}, exitError)
+		if want := onlyLine + gone + ":2: example.org/target/only has no type gone that the run passes over; delete the line\n"; !strings.HasSuffix(stderr, want) {
+			t.Errorf("stderr =\n%s\nwant it to end with\n%s", stderr, want)
 		}
 	})
 	t.Run("a skipped entry for a type that was passed over", func(t *testing.T) {
