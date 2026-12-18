@@ -147,10 +147,20 @@ func passedOver(p *listedPackage) []passedType {
 
 // receiverName returns the name of the type a method is declared on, and
 // whether the receiver is written with type parameters, as in (c *Outer[T]).
-// The name is empty for a receiver of another shape.
+// Brackets around the type or around what a star points at, which gofmt
+// leaves alone, are looked through. The name is empty for a receiver of
+// another shape.
 func receiverName(expr ast.Expr) (name string, generic bool) {
-	if star, ok := expr.(*ast.StarExpr); ok {
-		expr = star.X
+unwrap:
+	for {
+		switch x := expr.(type) {
+		case *ast.ParenExpr:
+			expr = x.X
+		case *ast.StarExpr:
+			expr = x.X
+		default:
+			break unwrap
+		}
 	}
 	switch x := expr.(type) {
 	case *ast.Ident:
@@ -171,12 +181,15 @@ func receiverName(expr ast.Expr) (name string, generic bool) {
 // others the package's GnarkspectCircuits accounted for, by returning a
 // circuit of the type or by giving a circuit the type's name, which is the
 // rule a type compiled from its zero value is dropped by. given has those
-// names by import path. A type of an external test package is out of that
-// function's reach and stays.
-func notGiven(passed []passedType, given map[string]map[string]bool) []passedType {
+// names by import path. unknown has the packages whose function could not be
+// asked, because the generated test that calls it did not run: what it
+// returns is not known, so none of the types it could return is said to be
+// missing. A type of an external test package is out of that function's
+// reach and stays.
+func notGiven(passed []passedType, given map[string]map[string]bool, unknown map[string]bool) []passedType {
 	var left []passedType
 	for _, t := range passed {
-		if t.Reason != passedExternalTest && given[t.Package][t.Name] {
+		if t.Reason != passedExternalTest && (given[t.Package][t.Name] || unknown[t.Package]) {
 			continue
 		}
 		left = append(left, t)
@@ -189,18 +202,27 @@ func notGiven(passed []passedType, given map[string]map[string]bool) []passedTyp
 // one line for each package and reason, with the types and where each is
 // declared. shown names a file the way the rest of the report does.
 //
+// What the first line says to do works for a type of the package itself. A
+// type of the external test package has its own way on its own line, and
+// when there is no other type the first line says how many and no more.
+//
 // Every line starts with "note: ", so a report that is saved as an allow
 // file still reads as one.
 func passedLines(passed []passedType, shown func(string) string) []string {
 	if len(passed) == 0 {
 		return nil
 	}
-	head := fmt.Sprintf("note: %d types that have a Define method were passed over, and no line of the report is about them. "+
-		"To have one checked, return a circuit of it from %s, in a _test.go file of its package, or give -circuit an expression for it.",
-		len(passed), circuitsFunc)
+	head := fmt.Sprintf("note: %d types that have a Define method were passed over, and no line of the report is about them.", len(passed))
+	todo := " To have one checked, return a circuit of it from " + circuitsFunc + ", in a _test.go file of its package, or give -circuit an expression for it."
 	if len(passed) == 1 {
-		head = "note: 1 type that has a Define method was passed over, and no line of the report is about it. " +
-			"To have it checked, return a circuit of it from " + circuitsFunc + ", in a _test.go file of its package, or give -circuit an expression for it."
+		head = "note: 1 type that has a Define method was passed over, and no line of the report is about it."
+		todo = " To have it checked, return a circuit of it from " + circuitsFunc + ", in a _test.go file of its package, or give -circuit an expression for it."
+	}
+	for _, t := range passed {
+		if t.Reason != passedExternalTest {
+			head += todo
+			break
+		}
 	}
 	lines := []string{head}
 
@@ -239,7 +261,7 @@ func passedLines(passed []passedType, shown func(string) string) []string {
 		case passedGeneric:
 			why = "generic, so a circuit of it needs type arguments"
 		case passedExternalTest:
-			why = fmt.Sprintf("declared in package %s_test, which %s and -circuit do not reach", names[g.pkg], circuitsFunc)
+			why = fmt.Sprintf("declared in package %s_test, which %s and -circuit do not reach; a test written in that package does", names[g.pkg], circuitsFunc)
 		}
 		lines = append(lines, fmt.Sprintf("note: %s: %s: %s", g.pkg, why, strings.Join(types[g], ", ")))
 	}

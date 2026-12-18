@@ -73,7 +73,7 @@ of `go.mod`.
 
 | Flag | |
 |---|---|
-| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type with a `Define` method, and what `GnarkspectCircuits` returns. |
+| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type that is not generic and has its `Define` method in a non-test file, and what `GnarkspectCircuits` returns. |
 | `-import` | `[name=]path`: the package a name stands for in a `-circuit` expression, for a name the files of the package do not settle. Without `name=` it is the name the package has. May be repeated. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |

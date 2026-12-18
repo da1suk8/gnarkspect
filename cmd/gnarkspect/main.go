@@ -527,8 +527,10 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	var notRun []string
 	// The names given with -output that some circuit with a witness has.
 	moved := map[string]bool{}
-	// The names each package's GnarkspectCircuits accounts for, by import path.
-	given := map[string]map[string]bool{}
+	// The names each package's GnarkspectCircuits accounts for, by import
+	// path, and the packages whose function was not called because the
+	// generated test did not run.
+	given, unknown := map[string]map[string]bool{}, map[string]bool{}
 	for _, t := range targets {
 		res, err := readResult(t.resultFile)
 		switch {
@@ -536,6 +538,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			// The test never got to its last line: it did not build, or it died.
 			res = &packageResult{Errors: []string{"the generated test did not run"}}
 			notRun = append(notRun, t.pkg.ImportPath)
+			unknown[t.pkg.ImportPath] = t.listed
 		case err != nil:
 			return 0, fmt.Errorf("the generated test of %s left a result that cannot be read: %v", t.pkg.ImportPath, err)
 		}
@@ -581,7 +584,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 	// The types that were passed over come after the packages and before the
 	// line that counts the circuits, which stays the last one. They are not
 	// findings and not errors: the exit status is what it is without them.
-	if passed = notGiven(passed, given); len(passed) > 0 {
+	if passed = notGiven(passed, given, unknown); len(passed) > 0 {
 		if o.json {
 			doc.PassedOver = passedJSON(passed, src.shown)
 		} else {
