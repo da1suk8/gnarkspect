@@ -519,10 +519,15 @@ gnarkspect: 2 circuits in 3 packages: 1 with unconstrained inputs, 0 with unused
   text. When there are others, the line ends with how many, as in
   `(and 2 more)`. The text is the go command's, and can have the absolute
   path of a directory in it.
-- An argument that names no package, a directory that is not there or a
-  pattern that matches none, is taken the same way. The go command has no import path for it, so it is
-  named as it was given (`# ./nothere`, and `"package": "./nothere"` with
-  `-json`), and it counts as a package that did not load.
+- An argument that names no package is taken the same way when the go
+  command has an error about it, such as a directory that is not there or
+  one that has no Go file. The go command has no import path for it, so it
+  is named as it was given (`# ./nothere`, and `"package": "./nothere"`
+  with `-json`), once for each time it was given, and it counts as a
+  package that did not load. A pattern that matches no package and that the
+  go command only warns about, such as `./empty/...` for a directory that
+  is there (`go: warning: "./empty/..." matched no packages`), is not named
+  and not counted, as in a run in which every package loads.
 - How many circuits such a package has is not known. It is one of the
   packages the last line counts, and one of those that could not be checked.
   The last line is there in such a run when the report has one circuit as
