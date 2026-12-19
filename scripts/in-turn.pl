@@ -34,9 +34,13 @@
 # Every run has a file of its own, with one line about it, in a directory
 # that every checkout of this user shares: $GNARKSPECT_TURN_DIR, or
 # gnarkspect-turns under $XDG_CACHE_HOME when that is an absolute path, or
-# under ~/.cache. The run holds a lock (flock) on its file from when it asks
-# until it has ended. The command and what it starts inherit the lock, and
-# the system gives it up when the last of them is gone, however they ended.
+# under ~/.cache; a relative $GNARKSPECT_TURN_DIR is taken from the
+# directory the run is started in. The run holds a lock (flock) on its file
+# from when it asks until it has ended. The command and what it starts
+# inherit the lock, on a descriptor numbered 197 or more, which a script does
+# not pick for a file of its own: a command that closes that descriptor gives
+# up its turn. The system gives the lock up when the last of them is gone,
+# however they ended.
 # A run that was killed therefore blocks nobody, waiting or running, and a
 # process it left behind still counts as running. A file nobody holds is
 # removed by the next run.
@@ -59,7 +63,7 @@
 use strict;
 use warnings;
 use Cwd qw(getcwd);
-use Fcntl qw(:flock F_SETFD);
+use Fcntl qw(:flock F_SETFD F_DUPFD);
 use POSIX qw(strftime ENOENT);
 use Time::HiRes ();
 
@@ -298,7 +302,14 @@ while ( my @way = in_the_way(0) ) {
 }
 say_err( 'running after ' . ( time - $start ) . ' s' ) if $said;
 
-# The handle stays open in the command, and the lock with it.
-fcntl( $mine_fh, F_SETFD, 0 ) or without_turn("cannot keep the lock: $!");
+# The lock goes on into the command on a descriptor of 197 or more, out of
+# the way of the few low numbers that shell scripts open files on (a command
+# that opens a file on the descriptor it is on closes it, and the lock is
+# gone with it). F_DUPFD takes a free one and leaves it open across exec; the
+# handle of this program is closed by exec. Where no such descriptor can be
+# had, as under a limit of open files below 198, the handle itself stays open.
+if ( !defined fcntl( $mine_fh, F_DUPFD, 197 ) ) {
+    fcntl( $mine_fh, F_SETFD, 0 ) or without_turn("cannot keep the lock: $!");
+}
 $ENV{GNARKSPECT_TURN} = $mine;
 run();

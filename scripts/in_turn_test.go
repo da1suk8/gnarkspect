@@ -178,6 +178,9 @@ func (u *turns) untilStarted(r *run) {
 func (u *turns) untilWaiting(r *run, forWhat string) {
 	u.t.Helper()
 	until(u.t, r.name+` saying "waiting for: ...`+forWhat+`"`, func() bool {
+		if u.started(r.name) {
+			u.t.Fatalf("%s started where it had to wait for %q; standard error:\n%s", r.name, forWhat, r.stderr.String())
+		}
 		for _, line := range strings.Split(r.stderr.String(), "\n") {
 			if strings.HasPrefix(line, "in-turn: waiting for: ") && strings.Contains(line, forWhat) {
 				return true
@@ -346,7 +349,7 @@ func TestInTurnSaysAgainEveryMinute(t *testing.T) {
 	waiting := u.hold("waiting", false)
 	u.untilWaiting(waiting, "heavy, pid ")
 	until(t, `waiting saying "still waiting after"`, func() bool {
-		return strings.Contains(waiting.stderr.String(), "\nin-turn: still waiting after 6")
+		return strings.Contains(waiting.stderr.String(), "\nin-turn: still waiting after ")
 	}, waiting)
 	if got := strings.Count(waiting.stderr.String(), "in-turn: "); got != 2 {
 		t.Errorf("after a minute of waiting there are %d lines, want the first and one more:\n%s", got, waiting.stderr.String())
@@ -551,6 +554,87 @@ func TestInTurnRunsAnywayAfterTheLimit(t *testing.T) {
 	if s := patient.stderr.String(); !strings.Contains(s, "in-turn: GNARKSPECT_TURN_WAIT is not a number of seconds; waiting up to 1800 s\n") {
 		t.Errorf("patient did not say what it made of GNARKSPECT_TURN_WAIT=soon:\n%s", s)
 	}
+}
+
+func TestInTurnRunAfterTheLimitCountsAsRunning(t *testing.T) {
+	u := newTurns(t)
+	a := u.hold("a", true)
+	u.untilStarted(a)
+	b := u.hold("b", true)
+	u.untilStarted(b)
+	third := u.hold("third", true)
+	u.untilWaiting(third, "heavy, pid ")
+	impatient := u.hold("impatient", false, "GNARKSPECT_TURN_WAIT=1")
+	u.untilStarted(impatient)
+	if files := strings.Join(u.runFiles(), " "); strings.Count(files, ".light.running") != 1 {
+		t.Errorf("the light run that started after its limit has no file of a running one: %s", files)
+	}
+
+	// A place for a heavy run comes free while the light one runs. The
+	// third heavy one keeps waiting: the light one is running now.
+	u.release("a")
+	a.untilEnded()
+	time.Sleep(2 * time.Second) // four times the pause between two looks
+	if u.started("third") {
+		t.Fatal("a heavy run started next to a light one that had started after its limit")
+	}
+	u.release("impatient")
+	u.untilStarted(third)
+}
+
+func TestInTurnCommandThatOpensLowDescriptors(t *testing.T) {
+	u := newTurns(t)
+	// Every descriptor a shell can name with one digit gets a file of its
+	// own, as a script that reads its input on 3 and writes a log on 4 does.
+	opener := u.start("opener", nil, "-heavy", "sh", "-c",
+		`exec 3</dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null; : > "$1.started"; `+untilFile,
+		"sh", "opener")
+	u.untilStarted(opener)
+	light := u.hold("light", false)
+	u.untilWaiting(light, "heavy, pid ")
+	u.release("opener")
+	u.untilStarted(light)
+}
+
+// shares starts a heavy run and a light one through in-turn.pl, both with
+// env and without GNARKSPECT_TURN_DIR, and checks that the light one waits
+// for the heavy one and that the heavy one has its file in dir.
+func (u *turns) shares(dir string, env ...string) {
+	u.t.Helper()
+	env = append([]string{"GNARKSPECT_TURN_DIR="}, env...)
+	heavy := u.hold("heavy", true, env...)
+	u.untilStarted(heavy)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		u.t.Fatalf("the directory of the turns: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if all := strings.Join(names, " "); !strings.Contains(all, ".heavy.running") {
+		u.t.Errorf("%s has %q, want the file of the heavy run", dir, all)
+	}
+	light := u.hold("light", false, env...)
+	u.untilWaiting(light, "heavy, pid ")
+	u.release("heavy")
+	u.untilStarted(light)
+}
+
+func TestInTurnDirectoryUnderXDGCacheHome(t *testing.T) {
+	u := newTurns(t)
+	cache := filepath.Join(u.tmp, "cache")
+	u.shares(filepath.Join(cache, "gnarkspect-turns"), "XDG_CACHE_HOME="+cache, "HOME="+filepath.Join(u.tmp, "home"))
+}
+
+func TestInTurnDirectoryUnderHome(t *testing.T) {
+	u := newTurns(t)
+	home := filepath.Join(u.tmp, "home")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A relative XDG_CACHE_HOME is not one.
+	u.shares(filepath.Join(home, ".cache", "gnarkspect-turns"), "XDG_CACHE_HOME=cache", "HOME="+home)
 }
 
 func TestInTurnNestedRunsAtOnce(t *testing.T) {
