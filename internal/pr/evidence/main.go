@@ -48,10 +48,17 @@ const (
 // machine leave room for it, and inTurn the checks it starts. The script
 // becomes the check once it may run; while it waits it writes lines that
 // begin with "in-turn: " to standard error, the last one with how long it
-// waited.
+// waited. The script that runs is the base's, never the commit's.
 const turns = "scripts/in-turn.pl"
 
 var inTurn = map[string]bool{"go test ./...": true, otherGnark: true}
+
+// queueing are the variables of scripts/in-turn.pl, the only ones named
+// GNARKSPECT_ that the checks are given. The tests and scripts of the
+// repository read the others, and a check given one would run other than
+// the block says: GNARKSPECT_WANT_GNARK skips the tests that do not hold for
+// another gnark.
+var queueing = map[string]bool{"GNARKSPECT_TURN": true, "GNARKSPECT_TURN_DIR": true, "GNARKSPECT_TURN_WAIT": true}
 
 // The checks the verify skill runs always, in its order.
 var checks = []string{
@@ -126,6 +133,13 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 	if err != nil {
 		return "", false, err
 	}
+	script, err := queue(root, base)
+	if err != nil {
+		return "", false, err
+	}
+	if script != "" {
+		defer os.RemoveAll(filepath.Dir(script))
+	}
 	dir, err := export(root, head)
 	if err != nil {
 		return "", false, err
@@ -142,14 +156,14 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 	} else {
 		run = append(run, otherGnark)
 	}
-	queue := false
-	if info, e := os.Stat(filepath.Join(dir, filepath.FromSlash(turns))); e == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-		queue = true
+	places := []string{dir, root}
+	if script != "" {
+		places = append(places, filepath.Dir(script))
 	}
 	for _, command := range run {
 		line := command
-		if queue && inTurn[command] {
-			line = turns + " " + command
+		if script != "" && inTurn[command] {
+			line = "'" + strings.ReplaceAll(script, "'", `'\''`) + "' " + command
 		}
 		out, code, took := sh(dir, line, false)
 		ok = ok && code == 0
@@ -161,9 +175,9 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 			if waited > took {
 				waited = took
 			}
-			fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s, after %.0f s waiting its turn in `%s`\n", command, code, (took - waited).Seconds(), waited.Seconds(), turns)
+			fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s, after %.0f s waiting its turn in `%s` of the base\n", command, code, (took - waited).Seconds(), waited.Seconds(), turns)
 		}
-		if last := tail(clean(out, dir, root), closing); last != "" {
+		if last := tail(clean(out, places...), closing); last != "" {
 			b.WriteString("\n" + fenced("text", last) + "\n")
 		}
 	}
@@ -182,6 +196,36 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 		return "", false, fmt.Errorf("the files in %s stopped being those of the commit while the checks ran: a check changed one, or another run of this program checked another commit out there. Run it again", dir)
 	}
 	return b.String(), ok, nil
+}
+
+// queue writes scripts/in-turn.pl as the base has it to a directory of its
+// own and returns its path, or nothing when the base has no such executable
+// file. The commit's copy is never run: a branch that changed it would
+// decide how its own checks run, and a script that exits with 0 would pass
+// them all.
+func queue(root, base string) (string, error) {
+	entry, err := pr.Git(root, "ls-tree", "-z", base, "--", turns)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(strings.SplitN(entry, "\t", 2)[0])
+	if len(fields) != 3 || fields[0] != "100755" || fields[1] != "blob" {
+		return "", nil
+	}
+	content, err := pr.Git(root, "cat-file", "blob", fields[2])
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp("", "gnarkspect-turn")
+	if err != nil {
+		return "", err
+	}
+	script := filepath.Join(dir, filepath.Base(turns))
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return script, nil
 }
 
 // exports is the directory that holds the checkouts the checks run in.
@@ -263,12 +307,20 @@ func docsOnly(files []pr.File) bool {
 
 // sh runs a command line in dir and returns what it printed, its exit
 // status and how long it took. With quiet, what it writes to standard error
-// is dropped and never read.
+// is dropped and never read; without, it is a check of the skill and is not
+// given the variables named GNARKSPECT_ but those in queueing.
 func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 	fmt.Fprintln(os.Stderr, "evidence: running", map[bool]string{false: command, true: "the private check"}[quiet])
 	start := time.Now()
 	cmd := exec.Command("sh", "-c", command)
 	cmd.Dir = dir
+	if !quiet {
+		for _, variable := range os.Environ() {
+			if name := strings.SplitN(variable, "=", 2)[0]; !strings.HasPrefix(name, "GNARKSPECT_") || queueing[name] {
+				cmd.Env = append(cmd.Env, variable)
+			}
+		}
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if !quiet {
@@ -446,7 +498,7 @@ func tail(out string, n int) string {
 
 var (
 	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s+(?:\d+(?:\.\d+)?s|\(cached\))$`)
-	commandTime = regexp.MustCompile("(: exit status -?\\d+), \\d+ s(?:(, after )\\d+( s waiting its turn in `" + regexp.QuoteMeta(turns) + "`))?$")
+	commandTime = regexp.MustCompile("(: exit status -?\\d+), \\d+ s(?:(, after )\\d+( s waiting its turn in `" + regexp.QuoteMeta(turns) + "` of the base))?$")
 	// The line of the private check, as privateLine and evidence write it.
 	// A line that is not written so is compared as it is.
 	privateRun = regexp.MustCompile(`^(Private check: exit status -?\d+, (?:and its result could not be read|\d+ of \d+ lines passed(?:, \d+ slow lines not run)?))` +

@@ -103,10 +103,10 @@ Opened and left for the owner, never merged by an agent:
 - a change that makes an existing test ask for less, as defined below this
   list;
 - a change to what judges a change: `.github/workflows/`,
-  `scripts/test-gnark-versions.sh`, `internal/pr/`, the section "What must
-  not change" above, this section, "Releasing" below, and anything that
-  makes the `verify` skill, the `verifier` or the pull request template ask
-  for less;
+  `scripts/test-gnark-versions.sh`, `scripts/in-turn.pl`, `internal/pr/`,
+  the section "What must not change" above, this section, "Releasing" below,
+  and anything that makes the `verify` skill, the `verifier` or the pull
+  request template ask for less;
 - a change the verifier and the author still disagree on.
 
 A change to behaviour changes what existing tests expect, and that alone
