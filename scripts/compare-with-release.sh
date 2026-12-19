@@ -645,9 +645,10 @@ GO
 	# A package the go command cannot load, where broken/ is one it loads
 	# and cannot compile. Its directory starts with "_", so ./... and what
 	# this script compiles before the runs pass it by, and it is checked
-	# only when it is named: alone, and next to a package that loads, which
-	# is when the go command lists some packages before it fails. The import
-	# is of this module, so nothing is looked up on the network.
+	# only when it is named: alone, and next to a package that loads, where
+	# the command checks the one that loads and names the other as not
+	# checked. The import is of this module, so nothing is looked up on the
+	# network.
 	cat >"$dir/_noload/noload.go" <<'GO'
 package noload
 
