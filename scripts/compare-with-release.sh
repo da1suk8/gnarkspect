@@ -69,9 +69,11 @@
 # written for, as when a circuit it names was renamed and both builds fail on
 # it alike. Then the script exits with 2, whatever the other entries say, and
 # the packages or the list have to be brought back in step with the working
-# tree. For the same reason every package the script runs the command on, but
-# the one that is there not to compile, is compiled with its tests before the
-# first run, and the script exits with 2 if one does not.
+# tree. For the same reason the packages the script runs the command on are
+# compiled with their tests before the first run, and the script exits with 2
+# if one does not. Two are not compiled then, and only the exit status the
+# list has for them tells that they still fit: the one that is there not to
+# compile, and the one that is there not to load.
 #
 # What counts as the same line
 #
@@ -269,13 +271,21 @@ if [ ${#gnarks[@]} -eq 0 ]; then
 fi
 named=""
 for v in "${gnarks[@]}"; do
+	case $v in
+	*[!A-Za-z0-9.+-]*) fail "\"$v\" is not a gnark release; one is named as v0.9.0" ;;
+	v[0-9]*) ;;
+	*) fail "\"$v\" is not a gnark release; one is named as v0.9.0" ;;
+	esac
 	case " $named " in
 	*" $v "*) fail "gnark $v is named twice" ;;
 	esac
 	named="$named $v"
 done
 
-below=$(find "$root/example" "$root/internal/circuits" -mindepth 2 -name '*.go' | head -n 1)
+# All of them are read and the first is named: a head that leaves early ends
+# find with a closed pipe when there are many, and the script with it.
+below=$(find "$root/example" "$root/internal/circuits" -mindepth 2 -name '*.go')
+below=${below%%$'\n'*}
 [ -z "$below" ] ||
 	fail "${below#"$root"/} is in a directory this script does not copy; it copies the Go files of example/ and of internal/circuits/ and nothing below them"
 
@@ -930,7 +940,8 @@ for v in "${gnarks[@]}"; do
 		cat "$tmp/get.txt" >&2
 		fail "no module on gnark $v could be made"
 	}
-	# Compiled with their tests, and no test is run. broken/ is left out.
+	# Compiled with their tests, and no test is run. broken/ is left out, and
+	# ./... passes _noload/ by.
 	(
 		cd "$module" &&
 			go test -count=1 -run '^$' $(go list ./... | grep -v '/broken$') >"$tmp/compile.txt" 2>&1
