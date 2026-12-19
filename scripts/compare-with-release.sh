@@ -123,6 +123,15 @@
 
 set -euo pipefail
 
+# Three things of the surroundings that would change what this script does.
+# With CDPATH, cd prints where it went, into what the script reads. With
+# GOTMPDIR, the go command makes its temporary directories there, outside the
+# directory this script removes. And in a locale with an encoding, sed stops
+# at bytes that are not text in it: what the two builds print is compared
+# byte for byte, whatever it is.
+unset CDPATH GOTMPDIR
+export LC_ALL=C
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 gnark=github.com/consensys/gnark
 
@@ -258,6 +267,13 @@ if [ ${#gnarks[@]} -eq 0 ]; then
 	esac
 	gnarks=("$pinned" "$newest")
 fi
+named=""
+for v in "${gnarks[@]}"; do
+	case " $named " in
+	*" $v "*) fail "gnark $v is named twice" ;;
+	esac
+	named="$named $v"
+done
 
 below=$(find "$root/example" "$root/internal/circuits" -mindepth 2 -name '*.go' | head -n 1)
 [ -z "$below" ] ||
@@ -345,7 +361,7 @@ GO
 # package for something the copies do not have.
 write_packages() {
 	local dir=$1
-	mkdir "$dir/example" "$dir/circuits" "$dir/nohint" "$dir/twohints" "$dir/passedover" "$dir/slices" "$dir/empty" "$dir/broken"
+	mkdir "$dir/example" "$dir/circuits" "$dir/nohint" "$dir/twohints" "$dir/passedover" "$dir/slices" "$dir/empty" "$dir/broken" "$dir/_noload"
 
 	# gnarkspect_test.go of example/ is left out: it imports gnarkspect, and
 	# the module the command is tried on does not require it.
@@ -582,6 +598,32 @@ func (c *Broken) Define(api frontend.API) error {
 	return nil
 }
 GO
+
+	# A package the go command cannot load, where broken/ is one it loads
+	# and cannot compile. Its directory starts with "_", so ./... and what
+	# this script compiles before the runs pass it by, and it is checked
+	# only when it is named: alone, and next to a package that loads, which
+	# is when the go command lists some packages before it fails. The import
+	# is of this module, so nothing is looked up on the network.
+	cat >"$dir/_noload/noload.go" <<'GO'
+package noload
+
+import (
+	"github.com/consensys/gnark/frontend"
+
+	_ "gnarkspect.invalid/compare/nowhere"
+)
+
+type NoLoad struct {
+	Square   frontend.Variable `gnark:",public"`
+	Preimage frontend.Variable `gnark:",secret"`
+}
+
+func (c *NoLoad) Define(api frontend.API) error {
+	api.AssertIsEqual(api.Mul(c.Preimage, c.Preimage), c.Square)
+	return nil
+}
+GO
 }
 
 # The allow files that are not a report. Their paths are the same for both
@@ -671,6 +713,8 @@ invocations() {
 2 . ./slices
 2 . ./empty
 2 . ./broken
+2 . ./_noload
+2 . ./nohint ./_noload
 2 . ./...
 2 . ./notthere
 2 . -notaflag
@@ -777,7 +821,7 @@ compare_entry() {
 	local v=$1 n=$2 want=$3 cwd=$4
 	shift 4
 	local module="$tmp/module-$v" run="$tmp/runs-$v/$n" arguments="$*"
-	local arg previous="" build kind old new old_json new_json verdict exits keys count lines gone fresh label
+	local arg previous="" build kind old new old_json new_json verdict exits keys count lines gone fresh label differ
 	local command="gnarkspect${arguments:+ $arguments}"
 	[ "$cwd" = . ] || command="$command (run in $cwd/)"
 	mkdir "$run"
@@ -829,10 +873,13 @@ compare_entry() {
 	lines=""
 	for kind in text json; do
 		# diff exits with 1 when the two differ, and with 2 when it could not
-		# read them.
-		diff -d "$run/release/$kind.lines" "$run/tree/$kind.lines" >"$run/$kind.diff" || [ $? -eq 1 ]
-		sed -n 's/^< //p' "$run/$kind.diff" >"$run/$kind.gone"
-		sed -n 's/^> //p' "$run/$kind.diff" >"$run/$kind.new"
+		# read them. -a: as text whatever is in them. Without it a NUL byte
+		# makes diff say that binary files differ, and list no line.
+		differ=0
+		diff -a -d "$run/release/$kind.lines" "$run/tree/$kind.lines" >"$run/$kind.diff" || differ=$?
+		[ "$differ" -le 1 ] || exit "$differ"
+		LC_ALL=C sed -n 's/^< //p' "$run/$kind.diff" >"$run/$kind.gone"
+		LC_ALL=C sed -n 's/^> //p' "$run/$kind.diff" >"$run/$kind.new"
 		gone=$(wc -l <"$run/$kind.gone" | tr -d ' ')
 		fresh=$(wc -l <"$run/$kind.new" | tr -d ' ')
 		label="lines: $gone gone, $fresh new"
@@ -841,6 +888,10 @@ compare_entry() {
 			verdict=DIFFERS
 		elif [ "$fresh" -ne 0 ] && [ "$verdict" = same ]; then
 			verdict=added
+		elif [ "$differ" -ne 0 ] && [ "$fresh" -eq 0 ]; then
+			# They differ and no line says how: never "same".
+			verdict=DIFFERS
+			label="$label, and they differ in what is not a line"
 		fi
 		lines="$lines | $label"
 	done

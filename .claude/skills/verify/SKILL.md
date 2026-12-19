@@ -37,7 +37,7 @@ anything is run: the checks judge the tree, not the diff.
 | tests | `go test ./...` | 75 s | always |
 | one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 30 s once the module cache has that release | the library, the command or `example/` changed |
 | every supported gnark | `scripts/test-gnark-versions.sh` | long; CI runs it as one job for each release | before a release, or when the change touches how a constraint system is read |
-| against the last release | `scripts/compare-with-release.sh` | 2 to 3 min once the module cache has the two gnark releases it uses | the library, the command, `example/` or `internal/circuits/` changed: before asking for the verifier, and before a release |
+| against the last release | `scripts/compare-with-release.sh` | about 3 min once the module cache has the two gnark releases it uses | the library, the command, `example/` or `internal/circuits/` changed: before asking for the verifier, and before a release |
 
 The format check leaves out `.claude/`, where other sessions keep their
 worktrees: `gofmt -l .` reads them and `go vet` and `go test` do not. CI runs
