@@ -126,6 +126,16 @@
 # A release may need a newer Go than the one installed; the go command fetches
 # it (GOTOOLCHAIN=auto). The first run downloads the gnark releases it uses.
 
+# The script is written for bash outside its POSIX mode, the mode bash is in
+# when it is started as sh or with POSIXLY_CORRECT in its surroundings: there
+# kill -l prints the signals without their numbers, and a trap that fails
+# ends the shell. Another shell stops here, before a line it cannot read.
+if [ -z "${BASH_VERSION:-}" ]; then
+	echo "compare-with-release: this script runs in bash, as bash $0; the comparison was not made" >&2
+	exit 2
+fi
+unset POSIXLY_CORRECT
+set +o posix
 set -euo pipefail
 
 # Four things of the surroundings that would change what this script does.
@@ -148,6 +158,7 @@ gnark=github.com/consensys/gnark
 tmp=
 compared=0
 said=0
+caught=
 # stop_runs ends what this script started and is still running: on a signal
 # the entries in the background would go on, and write into the directory
 # that is being removed. A process that is killed while it starts another
@@ -218,7 +229,7 @@ stop_runs() {
 finish() {
 	local status=$?
 	set +e
-	trap '' $caught
+	[ -z "$caught" ] || trap '' $caught
 	# Nothing more goes to standard output. A line that could not be written
 	# to it is still held by the shell, and would come out in the next
 	# command substitution: this lets go of it.
@@ -244,8 +255,10 @@ trap finish EXIT
 passed="KILL STOP TSTP TTIN TTOU CONT CHLD URG WINCH INFO ILL TRAP FPE BUS SEGV SYS EMT"
 # SIGIO is passed by on macOS and ends a process on Linux.
 [ "$(uname)" != Darwin ] || passed="$passed IO"
-caught=""
 while read -r number name; do
+	case "$number" in
+	"" | *[!0-9]*) continue ;;
+	esac
 	case " $passed " in
 	*" $name "*) continue ;;
 	esac
@@ -755,6 +768,7 @@ invocations() {
 2 . -allow NOTPASSED ./passedover
 1 . ./passedover ./nohint
 2 . ./slices
+2 . ./slices ./twohints
 2 . ./empty
 2 . ./broken
 2 . ./_noload
