@@ -178,9 +178,11 @@ stop_runs() {
 		fi
 	done
 	[ -n "$stopped" ] || return 0
+	# No longer jobs of this shell, which would print a line about each one
+	# that was killed.
+	disown -a 2>/dev/null
 	# shellcheck disable=SC2086
 	kill -KILL $stopped 2>/dev/null
-	wait 2>/dev/null
 	# Until they are gone, for a little while.
 	for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 		found=""
