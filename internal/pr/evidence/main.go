@@ -135,8 +135,9 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 		notRun = append(notRun, "the private check: no command is in `GNARKSPECT_PRIVATE_CHECK`.")
 	} else {
 		out, code, took := sh(root, private, true)
-		ok = ok && code == 0
-		fmt.Fprintf(&b, "\n%s It took %.0f s.\n", privateLine([]byte(out), code), took.Seconds())
+		line, passed := privateLine([]byte(out), code)
+		ok = ok && passed
+		fmt.Fprintf(&b, "\n%s It took %.0f s.\n", line, took.Seconds())
 	}
 	b.WriteString("\nNot run:\n\n- " + strings.Join(notRun, "\n- ") + "\n\n" + tests + end + "\n")
 	if now := state(); err != nil || now != status {
@@ -183,8 +184,9 @@ func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 // privateLine says what the private check found, from the JSON document it
 // printed. The check names other people's projects, so nothing of the
 // document is copied: the sentence is made of the numbers in it and of the
-// time a reused run finished, read as a time and written again.
-func privateLine(document []byte, code int) string {
+// time a reused run finished, read as a time and written again. passed says
+// whether the check exited with 0 and the document counts no failed line.
+func privateLine(document []byte, code int) (line string, passed bool) {
 	var result struct {
 		Passed      *int `json:"passed"`
 		Failed      *int `json:"failed"`
@@ -196,8 +198,9 @@ func privateLine(document []byte, code int) string {
 		Reused json.RawMessage `json:"reused"`
 	}
 	if json.Unmarshal(document, &result) != nil || result.Passed == nil || result.Failed == nil {
-		return fmt.Sprintf("Private check: exit status %d, and its result could not be read.", code)
+		return fmt.Sprintf("Private check: exit status %d, and its result could not be read.", code), false
 	}
+	passed = code == 0 && *result.Failed == 0
 	s := fmt.Sprintf("Private check: exit status %d, %d of %d lines passed", code, *result.Passed, *result.Passed+*result.Failed)
 	if result.SkippedSlow != 0 {
 		s += fmt.Sprintf(", %d slow lines not run", result.SkippedSlow)
@@ -209,14 +212,14 @@ func privateLine(document []byte, code int) string {
 		Finished string `json:"finished"`
 	}
 	if string(result.Reused) == "false" {
-		return s + ". The lines ran now."
+		return s + ". The lines ran now.", passed
 	}
 	if json.Unmarshal(result.Reused, &reused) == nil {
 		if t, err := time.Parse("2006-01-02 15:04:05", reused.Finished); err == nil {
-			return s + ". A reused answer: nothing ran now, and these are the lines of the run that finished at " + t.Format("2006-01-02 15:04:05") + "."
+			return s + ". A reused answer: nothing ran now, and these are the lines of the run that finished at " + t.Format("2006-01-02 15:04:05") + ".", passed
 		}
 	}
-	return s + ". Whether the lines ran now or are a reused answer could not be read."
+	return s + ". Whether the lines ran now or are a reused answer could not be read.", passed
 }
 
 // existing makes the "Existing tests" section: every hunk that removes or

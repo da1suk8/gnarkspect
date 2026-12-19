@@ -36,6 +36,8 @@ func TestPrivateLine(t *testing.T) {
 			0, "Private check: exit status 0, 7 of 7 lines passed. A reused answer: nothing ran now, and these are the lines of the run that finished at 2026-12-19 03:10:22."},
 		{`{"ok": false, "passed": 3, "failed": 2, "reused": false, "results": [{"repo": "` + name + `", "ok": false}]}`,
 			1, "Private check: exit status 1, 3 of 5 lines passed. The lines ran now."},
+		{`{"passed": 3, "failed": 2, "reused": false}`, 0, "Private check: exit status 0, 3 of 5 lines passed. The lines ran now."},
+		{`{"passed": 5, "failed": 0, "reused": false}`, 1, "Private check: exit status 1, 5 of 5 lines passed. The lines ran now."},
 		{`{"ok": true, "passed": 5, "failed": 0, "reused": false,
 			"weak": [{"repo": "` + name + `", "module": "` + name + `", "mutations": 30, "usual": 60.5}, {"mutations": 1473, "usual": 1950}]}`,
 			0, "Private check: exit status 0, 5 of 5 lines passed, one line weak with 30 mutations tried where 60.5 is usual, one line weak with 1473 mutations tried where 1950 is usual. The lines ran now."},
@@ -57,9 +59,10 @@ func TestPrivateLine(t *testing.T) {
 		{`{"passed": 5, "failed": 0} ` + name, 0, "Private check: exit status 0, and its result could not be read."},
 		{``, -1, "Private check: exit status -1, and its result could not be read."},
 	} {
-		got := privateLine([]byte(c.document), c.code)
-		if got != c.want {
-			t.Errorf("privateLine(%s, %d):\n got %s\nwant %s", c.document, c.code, got, c.want)
+		got, passed := privateLine([]byte(c.document), c.code)
+		// Passed: the exit status is 0 and the document counts no failed line.
+		if got != c.want || passed != (c.code == 0 && strings.Contains(c.want, " lines passed") && !strings.Contains(c.want, " 3 of 5 ")) {
+			t.Errorf("privateLine(%s, %d):\n got %s, passed %v\nwant %s", c.document, c.code, got, passed, c.want)
 		}
 		if strings.Contains(got, name) || !privateSentence.MatchString(got) {
 			t.Errorf("privateLine(%s, %d) is not one of its sentences: %s", c.document, c.code, got)
