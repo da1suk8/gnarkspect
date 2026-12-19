@@ -24,9 +24,9 @@ report to the agent that called you.
    with the private check if `CLAUDE.local.md` names one. It runs the checks
    again and compares the block it prints with the one in the description.
    Every line it reports is a finding, and so is a description without the
-   block. You do not run those checks by hand a second time. A number or an
-   output that the description gives outside the block and that the block
-   does not have is a finding as well.
+   block. You do not run those checks by hand a second time. What the
+   description says elsewhere about those checks and the block does not have
+   is a finding as well.
 3. Try to break it. Use inputs the author did not: a circuit with no hints,
    one with many, a package that does not compile, an empty allow list, the
    oldest and the newest supported gnark. Write throwaway circuits outside
@@ -91,7 +91,8 @@ Given a range of commits (`<tag>..<commit>`) in place of a pull request:
   and a later one loosened is seen. Where step 5 says the docs on `main`,
   read them at `<squash>^`. The description to compare with is that pull
   request's.
-- The private check in full, if `CLAUDE.local.md` names one.
+- The private check in full, if `CLAUDE.local.md` names one: its command
+  for all lines is the one step 2 is given.
 
 End with three lines: `keys and exit status: unchanged` or
 `keys and exit status: changed`; then

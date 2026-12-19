@@ -72,27 +72,30 @@ go run ./internal/pr/evidence
 ```
 
 On the commit that is checked out, this runs the build of "Doctor" and the
-first four rows of the table, the fourth only when the branch changes more
-than documentation and instructions for agents, and prints the "Evidence"
+first four rows of the table, one after the other, and prints the "Evidence"
 and "Existing tests" sections of the pull request's description: the commit
 and its tree, the base, `git diff --stat`, each command with its exit status,
 how long it took and its closing lines, what was not run, and every hunk
 that removes or changes a line of a test on the base or of what one runs on.
-It takes as long as the rows it runs, one after the other. Its exit status
-is 0 when every command passed, 1 when one did not, and 2 when it printed no
-block: the working tree has to be the commit, before and after.
+The fourth row is left out, and named as not run, when every file the
+branch changes ends in `.md` or is under `docs/`, `.claude/` or `.github/`.
+The exit status is 0 when every command passed, 1 when one did not, and 2
+when no block could be printed. The working tree has to be the commit when
+the program starts and when it ends.
 
 With `GNARKSPECT_PRIVATE_CHECK` set to the command `CLAUDE.local.md` names,
-it runs that as well. Of what that command prints, the block has the counts
-and whether the lines ran now or are a reused answer, and nothing else.
-`-base <branch>` names a base other than `origin/main`.
+it runs that as well. Of what that command prints, the block has numbers,
+whether the lines ran now or are a reused answer, and when the reused run
+finished. `-base <branch>` names a base other than `origin/main`.
 
 The description gets the block as printed. No line of it is typed, edited
-or left out, and it is printed again after every push. A number or an
-output that the description gives outside the block is one the block has.
-`-against <file>` prints the block and compares it with the one in a
-description saved to that file (`gh pr view <number> --json body -q .body`),
-leaving out how long things took and whether the private check ran now.
+or left out, and it is printed again after every push. What the description
+says elsewhere about these commands (an exit status, a count, a line one of
+them printed) is in the block. `-against <file>` prints the block and
+compares it with the one in a description saved to that file
+(`gh pr view <number> --json body -q .body`), leaving out how long things
+took and whether the private check ran now; its exit status is 1 also when
+the two differ.
 
 ## Evidence
 
