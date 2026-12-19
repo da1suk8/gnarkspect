@@ -75,7 +75,8 @@ On the commit that is checked out, this runs the build of "Doctor" and the
 first four rows of the table, one after the other, and prints the "Evidence"
 and "Existing tests" sections of the pull request's description: the commit
 and its tree, the base, `git diff --stat`, each command with its exit status,
-how long it took and its closing lines, what was not run, and every hunk
+how long it took and its closing lines (without the go command's lines
+about what it downloaded), what was not run, and every hunk
 that removes or changes a line of a test on the base or of what one runs on.
 The fourth row is left out, and named as not run, when every file the
 branch changes ends in `.md` or is under `docs/`, `.claude/` or `.github/`.
@@ -93,9 +94,9 @@ or left out, and it is printed again after every push. What the description
 says elsewhere about these commands (an exit status, a count, a line one of
 them printed) is in the block. `-against <file>` prints the block and
 compares it with the one in a description saved to that file
-(`gh pr view <number> --json body -q .body`), leaving out how long things
-took and whether the private check ran now; its exit status is 1 also when
-the two differ.
+(`gh pr view <number> --json body -q .body`), leaving out how long a
+command and a package's tests took and whether the private check ran now;
+its exit status is 1 also when the two differ.
 
 ## Evidence
 

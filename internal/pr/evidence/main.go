@@ -300,11 +300,12 @@ func clean(out, root string) string {
 	return out
 }
 
-// tail returns the last n lines of out that are not empty.
+// tail returns the last n lines of out that are not empty and do not say
+// that the go command downloaded something, which it does once.
 func tail(out string, n int) string {
 	var lines []string
 	for _, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) != "" {
+		if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "go: downloading ") {
 			lines = append(lines, strings.TrimRight(line, " \t\r"))
 		}
 	}
@@ -315,7 +316,7 @@ func tail(out string, n int) string {
 }
 
 var (
-	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s.*$`)
+	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s+(?:\d+(?:\.\d+)?s|\(cached\))$`)
 	commandTime = regexp.MustCompile(`(: exit status -?\d+), \d+ s$`)
 	privateRun  = regexp.MustCompile(`^(Private check: exit status -?\d+(?:, \d+ of \d+ lines passed)?).*$`)
 )
@@ -372,6 +373,9 @@ func differences(pasted, printed string) []string {
 	}
 	if len(was) == 0 {
 		diff = append(diff, "pasted:      no block between the evidence:begin and evidence:end lines")
+	}
+	if len(diff) == 0 && strings.Join(was, "\n") != strings.Join(is, "\n") {
+		diff = append(diff, "pasted:      the lines of the block printed now, in another order")
 	}
 	return diff
 }

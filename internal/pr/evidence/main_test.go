@@ -274,7 +274,8 @@ func TestExisting(t *testing.T) {
 
 func TestDifferences(t *testing.T) {
 	printed := begin + "\n## Evidence\n\nCommit `abc`, tree `def`, go1.25.1 darwin/arm64.\n\n`go test ./...`: exit status 0, 83 s\n\n```text\n" +
-		"ok  \tgithub.com/da1suk8/gnarkspect\t12.345s\nok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t64.2s\n```\n\n" +
+		"ok  \tgithub.com/da1suk8/gnarkspect\t12.345s\nok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t64.2s\n" +
+		"ok  \tcmd/gnarkspect on a module pinning gnark v0.16.0\n```\n\n" +
 		"Private check: exit status 0, 5 of 5 lines passed, 2 slow lines not run. The lines ran now. It took 190 s.\n\n" +
 		"## Existing tests\n\n```diff\n-ok  \twas expected\t1s\n+ok  \tis expected\t2s\n```\n" + end + "\n"
 	// The same block as a description has it after a second run on the same
@@ -293,6 +294,14 @@ func TestDifferences(t *testing.T) {
 		{"ok  \tgithub.com/da1suk8/gnarkspect\t(cached)", "FAIL\tgithub.com/da1suk8/gnarkspect\t12.345s", "pasted:      FAIL\tgithub.com/da1suk8/gnarkspect"},
 		{"+ok  \tis expected\t2s", "+ok  \tis expected\t3s", "pasted:      +ok  \tis expected\t3s"},
 		{"-ok  \twas expected\t1s\r\n", "", "printed now: -ok  \twas expected\t1s"},
+		// On a line of a package only the time is left out.
+		{"ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s", "ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s [no tests to run]",
+			"pasted:      ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s [no tests to run]"},
+		{"ok  \tcmd/gnarkspect on a module pinning gnark v0.16.0", "ok  \tcmd/gnarkspect on a module pinning gnark v0.9.0",
+			"pasted:      ok  \tcmd/gnarkspect on a module pinning gnark v0.9.0"},
+		// The same lines in another order.
+		{"ok  \tcmd/gnarkspect on a module pinning gnark v0.16.0\r\n```\r\n", "```\r\nok  \tcmd/gnarkspect on a module pinning gnark v0.16.0\r\n",
+			"pasted:      the lines of the block printed now, in another order"},
 		{"## Existing tests\r\n", "## Existing tests\r\n\r\nNone changed.\r\n", "pasted:      None changed."},
 	} {
 		edited := strings.Replace(pasted, c.was, c.is, 1)
@@ -322,7 +331,7 @@ func TestFencedAndTail(t *testing.T) {
 	if got, want := fenced("diff", "+a ```` in a line\n ```"), "`````diff\n+a ```` in a line\n ```\n`````"; got != want {
 		t.Errorf("fenced: got %q, want %q", got, want)
 	}
-	if got, want := tail("one\n\ntwo  \r\n\t\nthree\n\n", 2), "two\nthree"; got != want {
+	if got, want := tail("one\n\ntwo  \r\n\t\ngo: downloading example.org/m v1.0.0\nthree\n\n", 2), "two\nthree"; got != want {
 		t.Errorf("tail: got %q, want %q", got, want)
 	}
 	home, err := os.UserHomeDir()
