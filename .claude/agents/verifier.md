@@ -35,8 +35,11 @@ report to the agent that called you.
 
    For the third line, also run the comparison with the commit the branch
    left `main` at, on the last commit of the branch:
-   `scripts/compare-with-release.sh "$(git merge-base main HEAD)"`. Its header
-   says what it compares. A line of it that starts with `DIFFERS` is a
+   `scripts/in-turn.pl -heavy scripts/compare-with-release.sh "$(git merge-base main HEAD)"`.
+   The first of the two scripts only makes the second wait for the checks
+   other sessions run on the machine (the `verify` skill, "Launch"). The
+   header of the second says what it compares. A line it prints that starts
+   with `DIFFERS` is a
    finding, unless the description names that difference and says why it is
    meant; another exit status or another key is a change to the interface
    whatever the description says, and the change is then the owner's to merge.
@@ -87,10 +90,11 @@ Given a range of commits (`<tag>..<commit>`) in place of a pull request:
   not, say so and stop.
 - The third line of step 4, on the whole range (`git diff <tag> <commit>`):
   a finding's key or the exit status that changed. Run
-  `scripts/compare-with-release.sh <tag>` on `<commit>` as well and give its
-  first two lines, its last line and every line that does not start with
-  `same` in the report. Then run the release and `<commit>` yourself, with
-  the same arguments, on inputs its list does not have.
+  `scripts/in-turn.pl -heavy scripts/compare-with-release.sh <tag>` on
+  `<commit>` as well and give the first two lines, the last line and every
+  line that does not start with `same` of the comparison in the report. Then
+  run the release and `<commit>` yourself, with the same arguments, on
+  inputs its list does not have.
 - Step 5, for each pull request merged in the range, one at a time
   (`git log --format='%h %s' <tag>..<commit>` lists the squashes, each with
   its number). Read each against the commit before it
