@@ -536,12 +536,12 @@ gnarkspect: 2 circuits in 3 packages: 1 with unconstrained inputs, 0 with unused
   found no circuit, then the line that names the packages that did not
   load.
 
-The run stops at the listing, as a run with no package to go on with: no
-package is checked, there is no report, standard error has the go command's
-errors and the exit status is 2, in two cases. One is that no package of
-the module loaded. The other is that the go command lists no package even
-when it is asked for the ones with errors: a `go.mod` that it says has to
-be updated (`go: updates to go.mod needed`) is such an error.
+In two cases the run stops at the listing: no package is checked, there is
+no report, standard error has the go command's errors and the exit status
+is 2. One is that no package of the module loaded. The other is that the
+go command lists no package even when it is asked for the ones with
+errors: a `go.mod` that it says has to be updated
+(`go: updates to go.mod needed`) is such an error.
 
 Which errors make the listing fail is the go command's to decide. Go 1.25
 fails the listing above, of three packages, and does not fail the listing

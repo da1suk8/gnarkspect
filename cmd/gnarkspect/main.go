@@ -2694,9 +2694,9 @@ type loadError struct{ Pos, Err string }
 // found no error in it or in a package it imports: a circuit is not checked
 // against half a build. Each of the others gets the line a report has for it
 // (notLoaded), and the run goes on with the ones that loaded. The go
-// command's own errors are printed here and now. A listing in which no
-// package of the module loaded, or in which the go command blames none, is an
-// error as it was: there is nothing to go on with.
+// command's own errors are printed here and now. The listing is an error,
+// with those errors, when there is nothing to go on with: the go command
+// fails again, no package of the module loaded, or it blames no package.
 func (g *goTool) listPackages(patterns []string) ([]*listedPackage, error) {
 	named := strings.Join(patterns, " ")
 	out, err := g.run(nil, append([]string{"list", "-json"}, patterns...)...)

@@ -87,7 +87,7 @@ func TestRunListFails(t *testing.T) {
 	write(t, filepath.Join(dir, "tool", "tool.go"), listFailsTool)
 	write(t, filepath.Join(dir, "other", "other.go"), listFailsOther)
 	write(t, filepath.Join(dir, "uses", "circuit.go"), listFailsUses)
-	// The allow file is not in the module, which is as it was for every case.
+	// The allow file is outside the module.
 	allow := filepath.Join(t.TempDir(), "stale.allow")
 	write(t, allow, listFailsAllow)
 	enter(t, dir)
@@ -195,8 +195,7 @@ func TestRunListFails(t *testing.T) {
 				"not checked: 1 of the 2 packages matching ./zk ./tool did not load: example.org/target/tool\n",
 		},
 		{
-			// The run stops as it did before any package was checked after a
-			// listing that failed: there is nothing to go on with.
+			// The run stops at the listing: there is nothing to go on with.
 			name:   "no package loads",
 			args:   []string{"./tool", "./other"},
 			code:   exitError,
