@@ -6,7 +6,8 @@
 //	go run ./internal/pr/evidence -against FILE    # print it and compare with the block in FILE
 //
 // The checks run on the commit, checked out in a directory of its own, and
-// not on the working files. The private check is the command in
+// not on the working files. The long ones start through scripts/in-turn.pl
+// when the commit has it. The private check is the command in
 // GNARKSPECT_PRIVATE_CHECK. Of what it prints, only numbers and one time
 // reach the block.
 //
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +43,15 @@ const (
 	otherGnark = "scripts/test-gnark-versions.sh v0.16.0"
 	closing    = 12 // lines of a command's output that are quoted
 )
+
+// turns is the script that starts a long check when the other checks on the
+// machine leave room for it, and inTurn the checks it starts. The script
+// becomes the check once it may run; while it waits it writes lines that
+// begin with "in-turn: " to standard error, the last one with how long it
+// waited.
+const turns = "scripts/in-turn.pl"
+
+var inTurn = map[string]bool{"go test ./...": true, otherGnark: true}
 
 // The checks the verify skill runs always, in its order.
 var checks = []string{
@@ -131,10 +142,27 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 	} else {
 		run = append(run, otherGnark)
 	}
+	queue := false
+	if info, e := os.Stat(filepath.Join(dir, filepath.FromSlash(turns))); e == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+		queue = true
+	}
 	for _, command := range run {
-		out, code, took := sh(dir, command, false)
+		line := command
+		if queue && inTurn[command] {
+			line = turns + " " + command
+		}
+		out, code, took := sh(dir, line, false)
 		ok = ok && code == 0
-		fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s\n", command, code, took.Seconds())
+		if line == command {
+			fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s\n", command, code, took.Seconds())
+		} else {
+			var waited time.Duration
+			out, waited = turn(out)
+			if waited > took {
+				waited = took
+			}
+			fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s, after %.0f s waiting its turn in `%s`\n", command, code, (took - waited).Seconds(), waited.Seconds(), turns)
+		}
 		if last := tail(clean(out, dir, root), closing); last != "" {
 			b.WriteString("\n" + fenced("text", last) + "\n")
 		}
@@ -254,6 +282,28 @@ func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 		}
 	}
 	return out.String(), code, time.Since(start)
+}
+
+var waitedFor = regexp.MustCompile(`^in-turn: (?:running after|waited) (\d+) s\b`)
+
+// turn takes the lines of scripts/in-turn.pl out of what a check printed,
+// and returns how long the check waited before it ran: what the last such
+// line says, or nothing when there is none.
+func turn(out string) (string, time.Duration) {
+	var kept []string
+	var waited time.Duration
+	for _, line := range strings.SplitAfter(out, "\n") {
+		if !strings.HasPrefix(line, "in-turn: ") {
+			kept = append(kept, line)
+			continue
+		}
+		fmt.Fprint(os.Stderr, "evidence: ", line)
+		if m := waitedFor.FindStringSubmatch(line); m != nil {
+			seconds, _ := strconv.Atoi(m[1])
+			waited = time.Duration(seconds) * time.Second
+		}
+	}
+	return strings.Join(kept, ""), waited
 }
 
 // privateLine says what the private check found, from the JSON document it
@@ -396,7 +446,7 @@ func tail(out string, n int) string {
 
 var (
 	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s+(?:\d+(?:\.\d+)?s|\(cached\))$`)
-	commandTime = regexp.MustCompile(`(: exit status -?\d+), \d+ s$`)
+	commandTime = regexp.MustCompile("(: exit status -?\\d+), \\d+ s(?:(, after )\\d+( s waiting its turn in `" + regexp.QuoteMeta(turns) + "`))?$")
 	// The line of the private check, as privateLine and evidence write it.
 	// A line that is not written so is compared as it is.
 	privateRun = regexp.MustCompile(`^(Private check: exit status -?\d+, (?:and its result could not be read|\d+ of \d+ lines passed(?:, \d+ slow lines not run)?))` +
@@ -408,7 +458,7 @@ var (
 // stable returns the lines of the block in text, from the first line that
 // begins one to the last line that ends one, without what differs from one
 // run to the next on the same commit: how long a command or a package's
-// tests took, and of the private check whether it ran or was a reused
+// tests took or waited for its turn, and of the private check whether it ran or was a reused
 // answer and whether a line of it was weak.
 func stable(text string) []string {
 	lines := strings.Split(text, "\n")
@@ -428,7 +478,7 @@ func stable(text string) []string {
 	lines = lines[first+1 : last]
 	for i, line := range lines {
 		line = testTime.ReplaceAllString(line, "$1")
-		line = commandTime.ReplaceAllString(line, "$1")
+		line = commandTime.ReplaceAllString(line, "$1$2$3")
 		lines[i] = privateRun.ReplaceAllString(line, "$1")
 	}
 	return lines

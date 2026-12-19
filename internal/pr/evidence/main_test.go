@@ -203,6 +203,22 @@ func TestEvidence(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "untracked.go")); err != nil {
 		t.Fatal(err)
 	}
+	// A commit that has the script that starts long checks in turn: the
+	// other gnark starts through it, the others do not, and what the script
+	// says while it waits is not quoted. It names other people's checks.
+	commit(t, dir, turns, "#!/bin/sh\necho 'in-turn: waiting for: "+name+"' >&2\nsleep 1\necho 'in-turn: running after 1 s' >&2\nexec \"$@\"\n")
+	with(t, "echo built")
+	block, ok, err = evidence(dir, "base", "")
+	if err != nil || !ok || strings.Contains(block, name) || strings.Contains(block, "in-turn:") ||
+		!regexp.MustCompile("\n`scripts/test-gnark-versions.sh v0.16.0`: exit status 0, \\d+ s, after 1 s waiting its turn in `scripts/in-turn.pl`\n\n```text\n=== gnark v0.16.0\n").MatchString(block) ||
+		!regexp.MustCompile("\n`echo built`: exit status 0, \\d+ s\n").MatchString(block) {
+		t.Errorf("evidence with the script that starts long checks in turn: ok %v, err %v\n%s", ok, err, block)
+	}
+	// A script that does not wait says nothing, and the wait is 0 s.
+	commit(t, dir, turns, "#!/bin/sh\nexec \"$@\"\n")
+	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok || !strings.Contains(block, " s, after 0 s waiting its turn in `scripts/in-turn.pl`\n") {
+		t.Errorf("evidence with a script that does not wait: ok %v, err %v\n%s", ok, err, block)
+	}
 	// The checks read the files of the commit, in a directory of their own:
 	// not a file that git ignores, nor one that it was told to skip. What a
 	// check leaves there is gone at the next run.
@@ -349,6 +365,9 @@ func TestDifferences(t *testing.T) {
 		{"ok  \tgithub.com/da1suk8/gnarkspect\t(cached)", "FAIL\tgithub.com/da1suk8/gnarkspect\t12.345s", "pasted:      FAIL\tgithub.com/da1suk8/gnarkspect"},
 		{"+ok  \tis expected\t2s", "+ok  \tis expected\t3s", "pasted:      +ok  \tis expected\t3s"},
 		{"-ok  \twas expected\t1s\r\n", "", "printed now: -ok  \twas expected\t1s"},
+		// Of a line of a command only the times are left out.
+		{"`go test ./...`: exit status 0, 311 s", "`go test ./...`: exit status 0, 300 s, after 11 s waiting its turn in `scripts/in-turn.pl`",
+			"pasted:      `go test ./...`: exit status 0, after  s waiting its turn in `scripts/in-turn.pl`"},
 		// On a line of a package only the time is left out.
 		{"ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s", "ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s [no tests to run]",
 			"pasted:      ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s [no tests to run]"},
@@ -364,6 +383,12 @@ func TestDifferences(t *testing.T) {
 		if edited == pasted || !strings.Contains(diff, c.want) {
 			t.Errorf("differences after %q became %q in the description: %q", c.was, c.is, diff)
 		}
+	}
+	// A check that waited for its turn in one run and not in the other.
+	waitedPrinted := strings.Replace(printed, "exit status 0, 83 s", "exit status 0, 83 s, after 0 s waiting its turn in `scripts/in-turn.pl`", 1)
+	waitedPasted := strings.Replace(pasted, "exit status 0, 311 s", "exit status 0, 200 s, after 111 s waiting its turn in `scripts/in-turn.pl`", 1)
+	if diff := differences(waitedPasted, waitedPrinted); len(diff) != 0 {
+		t.Errorf("differences of a block and a run that waited for its turn: %q", diff)
 	}
 	// A line of the private check that was weak in one run and not in the other.
 	weak := strings.Replace(pasted, "2 slow lines not run.", "2 slow lines not run, one line weak with 38 mutations tried where 56.5 is usual.", 1)

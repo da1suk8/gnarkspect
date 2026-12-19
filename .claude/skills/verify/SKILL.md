@@ -93,6 +93,12 @@ listed by `git worktree list`. No block is printed when something is not
 committed, when `GOFLAGS` is not empty, or when a file of the commit changed
 in that directory while the commands ran.
 
+When the commit has `scripts/in-turn.pl`, the program starts `go test ./...`
+and the version script through it, so that they wait while the checks of
+other sessions on the machine leave no room for them. The block then gives
+for each how long it ran and how long it waited for its turn, and quotes
+none of the lines the script prints while it waits.
+
 With `GNARKSPECT_PRIVATE_CHECK` set to the command `CLAUDE.local.md` names,
 it runs that as well. Of what that command prints, the block has numbers,
 whether the lines ran now or are a reused answer, and when the reused run
@@ -107,7 +113,8 @@ says elsewhere about these commands (an exit status, a count, a line one of
 them printed) is in the block. `-against <file>` prints the block and
 compares it with the one in a description saved to that file
 (`gh pr view <number> --json body -q .body`), leaving out how long a
-command and a package's tests took and, on the line of the private check as
+command and a package's tests took, how long a command waited for its turn
+and, on the line of the private check as
 the program writes it, whether it ran now and whether a line of it was
 weak; its exit status is 1 also when the two differ.
 
