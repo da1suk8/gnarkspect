@@ -12,7 +12,10 @@
 # the tag is not there, a gnark could not be fetched, the packages and the
 # list below no longer fit the working tree, or the script was stopped by a
 # signal or could not print its last line. Stopped, it ends what it started
-# and removes its directory first.
+# and removes its directory first. The signals are those that end a process
+# and that a script can take: not SIGKILL, and not the ones a fault in a
+# program raises (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGSYS, SIGEMT),
+# which end bash with a status above 128 as they do any program.
 #
 # What is compared
 #
@@ -125,13 +128,16 @@
 
 set -euo pipefail
 
-# Three things of the surroundings that would change what this script does.
+# Four things of the surroundings that would change what this script does.
 # With CDPATH, cd prints where it went, into what the script reads. With
 # GOTMPDIR, the go command makes its temporary directories there, outside the
-# directory this script removes. And in a locale with an encoding, sed stops
-# at bytes that are not text in it: what the two builds print is compared
-# byte for byte, whatever it is.
+# directory this script removes. In a workspace, a go.work above the checkout
+# or one GOWORK names, the go command answers for the workspace: the gnark
+# go.mod pins would be the one another module of the workspace asks for. And
+# in a locale with an encoding, sed stops at bytes that are not text in it:
+# what the two builds print is compared byte for byte, whatever it is.
 unset CDPATH GOTMPDIR
+export GOWORK=off
 export LC_ALL=C
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -212,7 +218,7 @@ stop_runs() {
 finish() {
 	local status=$?
 	set +e
-	trap '' HUP INT QUIT PIPE TERM
+	trap '' $caught
 	# Nothing more goes to standard output. A line that could not be written
 	# to it is still held by the shell, and would come out in the next
 	# command substitution: this lets go of it.
@@ -229,11 +235,36 @@ finish() {
 	exit "$status"
 }
 trap finish EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 131' QUIT
-trap 'exit 141' PIPE
-trap 'exit 143' TERM
+# Every signal that ends a process and that a script can take ends this one
+# through finish. Without a trap of its own, bash runs finish and is then
+# ended by the signal, whatever status finish asked for. Left out: what
+# cannot be caught, what stops or is passed by unless asked otherwise, and
+# what a fault in bash itself would raise, where going on is not safe.
+# kill -l prints them as a table, "1) SIGHUP 2) SIGINT" and so on.
+passed="KILL STOP TSTP TTIN TTOU CONT CHLD URG WINCH INFO ILL TRAP FPE BUS SEGV SYS EMT"
+# SIGIO is passed by on macOS and ends a process on Linux.
+[ "$(uname)" != Darwin ] || passed="$passed IO"
+caught=""
+while read -r number name; do
+	case " $passed " in
+	*" $name "*) continue ;;
+	esac
+	# shellcheck disable=SC2064
+	trap "exit $((128 + number))" "$name"
+	caught="$caught $name"
+done <<EOF
+$(kill -l | tr ')' ' ' | awk '{ for (i = 1; i < NF; i += 2) { sub(/^SIG/, "", $(i + 1)); print $i, $(i + 1) } }')
+EOF
+for name in HUP INT QUIT PIPE TERM; do
+	case " $caught " in
+	*" $name "*) ;;
+	*)
+		echo "compare-with-release: cannot read the signals from kill -l; the comparison was not made" >&2 || true
+		said=1
+		exit 2
+		;;
+	esac
+done
 
 fail() {
 	echo "compare-with-release: $*; the comparison was not made" >&2 || true
@@ -248,6 +279,8 @@ case ${1:-} in
 	;;
 esac
 
+[ $# -eq 0 ] || [ -n "$1" ] ||
+	fail "the release is named as the empty string; name a tag or a commit, or give no argument for the newest tag"
 release=${1:-}
 if [ -z "$release" ]; then
 	release=$(git -C "$root" describe --tags --abbrev=0) ||
