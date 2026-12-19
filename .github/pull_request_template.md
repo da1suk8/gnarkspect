@@ -15,16 +15,16 @@
 
 ## Existing tests
 
-<!-- Under the block, of everything of a test already on `main` that
-     changed (a case, what a case runs on, how the result is compared, what
-     is expected; the hunks and the new files the block lists), say which
-     it is: something further is checked and
-     nothing that was there changed; an expected text gained lines or fields
-     for output this pull request adds (name the sentence of the docs that
-     says it is printed there, and every sentence the docs on `main` have
-     about that output); or anything else. Anything else leaves the
-     pull request for the owner to merge (`CLAUDE.md`, "From a goal to
-     `main`"). "None changed" is an answer. -->
+<!-- The block ends with who merges. A line that starts with `owner: `
+     leaves the pull request for the owner, and nothing is said here. Under
+     a line that lets the author merge if the added lines ask for no less,
+     say of the lines added to a test already on `main` or to what one runs
+     on, and of each new test file, which they are: something further is
+     checked; an expected text gained lines or fields for output this pull
+     request adds (name the sentence of the docs that says it is printed
+     there, and every sentence the docs on `main` have about that output);
+     or anything else. Anything else leaves the pull request for the owner
+     to merge (`CLAUDE.md`, "From a goal to `main`"). -->
 
 ## Not checked
 
