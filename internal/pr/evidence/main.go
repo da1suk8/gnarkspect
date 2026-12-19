@@ -1,0 +1,374 @@
+// Command evidence prints the "Evidence" and "Existing tests" sections of a
+// pull request's description for the commit that is checked out: it runs the
+// checks of the verify skill and reads the diff against the base.
+//
+//	go run ./internal/pr/evidence                  # print the block
+//	go run ./internal/pr/evidence -against FILE    # print it and compare with the block in FILE
+//
+// The private check is the command in GNARKSPECT_PRIVATE_CHECK. Of what it
+// prints, only numbers and one time reach the block.
+//
+// Exit status: 0 every check passed (and with -against, the block in FILE
+// says the same), 1 a check failed or the block differs, 2 the block could
+// not be made.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/da1suk8/gnarkspect/internal/pr"
+)
+
+const (
+	begin = "<!-- evidence:begin; printed by `go run ./internal/pr/evidence` and pasted as printed -->"
+	end   = "<!-- evidence:end -->"
+	// The check of the verify skill that a branch which changes only
+	// documentation and instructions does not need.
+	otherGnark = "scripts/test-gnark-versions.sh v0.16.0"
+	closing    = 12 // lines of a command's output that are quoted
+)
+
+// The checks the verify skill runs always, in its order.
+var checks = []string{
+	"go build ./...",
+	`test -z "$(gofmt -l . | grep -v '^\.claude/')"`,
+	"go vet ./... && (cd example && go vet ./...)",
+	"go test ./...",
+}
+
+func main() {
+	base := flag.String("base", "origin/main", "the branch the pull request is opened against")
+	against := flag.String("against", "", "a file with a pull request's description: compare its block with the one printed now")
+	flag.Parse()
+	root, err := pr.Git(".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		fail(err)
+	}
+	block, ok, err := evidence(strings.TrimSpace(root), *base, os.Getenv("GNARKSPECT_PRIVATE_CHECK"))
+	if err != nil {
+		fail(err)
+	}
+	fmt.Print(block)
+	if *against != "" {
+		pasted, err := os.ReadFile(*against)
+		if err != nil {
+			fail(err)
+		}
+		diff := differences(string(pasted), block)
+		for _, line := range diff {
+			fmt.Fprintln(os.Stderr, line)
+		}
+		fmt.Fprintf(os.Stderr, "evidence: %d lines differ between the block in %s and the one printed now\n", len(diff), *against)
+		ok = ok && len(diff) == 0
+	}
+	if !ok {
+		os.Exit(1)
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "evidence:", err)
+	os.Exit(2)
+}
+
+// evidence makes the block for the commit checked out in root. ok is false
+// when a check did not pass.
+func evidence(root, baseRef, private string) (block string, ok bool, err error) {
+	git := func(args ...string) string {
+		out, e := pr.Git(root, args...)
+		if e != nil && err == nil {
+			err = e
+		}
+		return strings.TrimRight(out, "\n")
+	}
+	// What is not committed, then the commit: "\n" and the commit when the tree is the commit.
+	state := func() string {
+		return git("status", "--porcelain", "--untracked-files=normal") + "\n" + git("rev-parse", "HEAD")
+	}
+	status, head, tree := state(), git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+	base := git("merge-base", baseRef, "HEAD")
+	stat := git("diff", "--no-renames", "--no-color", "--stat=100", base, head)
+	if err != nil {
+		return "", false, err
+	}
+	if status != "\n"+head {
+		return "", false, fmt.Errorf("the working tree is not the commit, and the checks judge the tree. Commit or remove:\n%s", status)
+	}
+	files, err := pr.Changed(root, base, head)
+	if err != nil {
+		return "", false, err
+	}
+	tests, err := existing(root, base, head, files)
+	if err != nil {
+		return "", false, err
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n## Evidence\n\nCommit `%s`, tree `%s`, %s %s/%s.\nCompared with `%s` at `%s`:\n\n%s\n", begin, head, tree,
+		runtime.Version(), runtime.GOOS, runtime.GOARCH, baseRef, base, fenced("text", stat))
+	ok = true
+	notRun := []string{"`scripts/test-gnark-versions.sh` for every supported gnark: CI runs it for the commit, one job for each release."}
+	run := append([]string{}, checks...)
+	if docsOnly(files) {
+		notRun = append(notRun, "`"+otherGnark+"`: the branch changes only documentation and instructions.")
+	} else {
+		run = append(run, otherGnark)
+	}
+	for _, command := range run {
+		out, code, took := sh(root, command, false)
+		ok = ok && code == 0
+		fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s\n", command, code, took.Seconds())
+		if last := tail(clean(out, root), closing); last != "" {
+			b.WriteString("\n" + fenced("text", last) + "\n")
+		}
+	}
+	if private == "" {
+		notRun = append(notRun, "the private check: no command is in `GNARKSPECT_PRIVATE_CHECK`.")
+	} else {
+		out, code, took := sh(root, private, true)
+		ok = ok && code == 0
+		fmt.Fprintf(&b, "\n%s It took %.0f s.\n", privateLine([]byte(out), code), took.Seconds())
+	}
+	b.WriteString("\nNot run:\n\n- " + strings.Join(notRun, "\n- ") + "\n\n" + tests + end + "\n")
+	if now := state(); err != nil || now != status {
+		return "", false, fmt.Errorf("the working tree or the commit changed while the checks ran, so they did not judge the commit (%v):\n%s", err, now)
+	}
+	return b.String(), ok, nil
+}
+
+// docsOnly says whether every file the branch changes is documentation or
+// an instruction for agents. A branch that changes nothing is not.
+func docsOnly(files []pr.File) bool {
+	for _, f := range files {
+		p := f.Path
+		if !strings.HasSuffix(p, ".md") && !strings.HasPrefix(p, "docs/") && !strings.HasPrefix(p, ".claude/") && !strings.HasPrefix(p, ".github/") {
+			return false
+		}
+	}
+	return len(files) > 0
+}
+
+// sh runs a command line in dir and returns what it printed, its exit
+// status and how long it took. With quiet, what it writes to standard error
+// is dropped and never read.
+func sh(dir, command string, quiet bool) (string, int, time.Duration) {
+	fmt.Fprintln(os.Stderr, "evidence: running", map[bool]string{false: command, true: "the private check"}[quiet])
+	start := time.Now()
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if !quiet {
+		cmd.Stderr = &out
+	}
+	code := 0
+	if err := cmd.Run(); err != nil {
+		code = -1
+		if exit, isExit := err.(*exec.ExitError); isExit {
+			code = exit.ExitCode()
+		}
+	}
+	return out.String(), code, time.Since(start)
+}
+
+// privateLine says what the private check found, from the JSON document it
+// printed. The check names other people's projects, so nothing of the
+// document is copied: the sentence is made of the numbers in it and of the
+// time a reused run finished, read as a time and written again.
+func privateLine(document []byte, code int) string {
+	var result struct {
+		Passed      *int `json:"passed"`
+		Failed      *int `json:"failed"`
+		SkippedSlow int  `json:"skipped_slow"`
+		Weak        []struct {
+			Mutations float64 `json:"mutations"`
+			Usual     float64 `json:"usual"`
+		} `json:"weak"`
+		Reused json.RawMessage `json:"reused"`
+	}
+	if json.Unmarshal(document, &result) != nil || result.Passed == nil || result.Failed == nil {
+		return fmt.Sprintf("Private check: exit status %d, and its result could not be read.", code)
+	}
+	s := fmt.Sprintf("Private check: exit status %d, %d of %d lines passed", code, *result.Passed, *result.Passed+*result.Failed)
+	if result.SkippedSlow != 0 {
+		s += fmt.Sprintf(", %d slow lines not run", result.SkippedSlow)
+	}
+	for _, w := range result.Weak {
+		s += fmt.Sprintf(", one line weak with %g mutations tried where %g is usual", w.Mutations, w.Usual)
+	}
+	var reused struct {
+		Finished string `json:"finished"`
+	}
+	if string(result.Reused) == "false" {
+		return s + ". The lines ran now."
+	}
+	if json.Unmarshal(result.Reused, &reused) == nil {
+		if t, err := time.Parse("2006-01-02 15:04:05", reused.Finished); err == nil {
+			return s + ". A reused answer: nothing ran now, and these are the lines of the run that finished at " + t.Format("2006-01-02 15:04:05") + "."
+		}
+	}
+	return s + ". Whether the lines ran now or are a reused answer could not be read."
+}
+
+// existing makes the "Existing tests" section: every hunk that removes or
+// changes a line of a test that is on the base or of what tests run on, as
+// it was and as it is, and a count for the hunks that only add lines.
+func existing(root, base, head string, files []pr.File) (string, error) {
+	var b, list strings.Builder
+	var changed, removed, added int
+	var created []string
+	for _, f := range files {
+		switch {
+		case !pr.TestInput(f.Path):
+			continue
+		case f.Status == 'A':
+			created = append(created, fmt.Sprintf("`%s` (%d lines)", f.Path, f.Added))
+			continue
+		}
+		changed++
+		if f.Status == 'D' {
+			removed += f.Removed
+			fmt.Fprintf(&list, "\n`%s`: deleted, %d lines.\n", f.Path, f.Removed)
+			continue
+		}
+		if f.Status != 'M' || f.Removed < 0 {
+			fmt.Fprintf(&list, "\n`%s`: its type changed or it is not text.\n", f.Path)
+			continue
+		}
+		if f.Mode {
+			fmt.Fprintf(&list, "\n`%s`: its mode changed.\n", f.Path)
+		}
+		if f.Removed+f.Added == 0 {
+			continue
+		}
+		removed, added = removed+f.Removed, added+f.Added
+		hunks, err := pr.Hunks(root, base, head, f.Path)
+		if err != nil {
+			return "", err
+		}
+		var lines []string
+		for _, h := range hunks {
+			if h.Removed == 0 {
+				lines = append(lines, h.Lines[0], fmt.Sprintf("(%d lines added, none removed or changed)", h.Added))
+			} else {
+				lines = append(lines, h.Lines...)
+			}
+		}
+		fmt.Fprintf(&list, "\n`%s`: %d lines removed or changed, %d added.\n\n%s\n", f.Path, f.Removed, f.Added, fenced("diff", strings.Join(lines, "\n")))
+	}
+	b.WriteString("## Existing tests\n\nOf the tests on the base and of what they run on (`*_test.go`, `internal/circuits/`, `testdata/`, `example/`, `go.mod`), ")
+	if changed == 0 {
+		b.WriteString("the branch changes no file.\n")
+	} else {
+		fmt.Fprintf(&b, "the branch changes %d files: %d lines removed or changed, %d added.\n", changed, removed, added)
+	}
+	b.WriteString(list.String())
+	if len(created) > 0 {
+		b.WriteString("\nNew files: " + strings.Join(created, ", ") + ".\n")
+	}
+	return b.String(), nil
+}
+
+// fenced puts text in a code block whose fence is longer than any run of
+// backquotes in it.
+func fenced(kind, text string) string {
+	fence := "```"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+	return fence + kind + "\n" + text + "\n" + fence
+}
+
+// clean takes the checkout's and the home directory's paths out of output.
+func clean(out, root string) string {
+	out = strings.ReplaceAll(out, root, ".")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		out = strings.ReplaceAll(out, home, "~")
+	}
+	return out
+}
+
+// tail returns the last n lines of out that are not empty.
+func tail(out string, n int) string {
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, strings.TrimRight(line, " \t\r"))
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+var (
+	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s.*$`)
+	commandTime = regexp.MustCompile(`(: exit status -?\d+), \d+ s$`)
+	privateRun  = regexp.MustCompile(`^(Private check: exit status -?\d+(?:, \d+ of \d+ lines passed)?).*$`)
+)
+
+// stable returns the lines of the block in text, from the first line that
+// begins one to the last line that ends one, without what differs from one
+// run to the next on the same commit: how long a command or a package's
+// tests took, and whether the private check ran or was a reused answer.
+func stable(text string) []string {
+	lines := strings.Split(text, "\n")
+	first, last := -1, -1
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \t\r")
+		if lines[i] == begin && first < 0 {
+			first = i
+		}
+		if lines[i] == end {
+			last = i
+		}
+	}
+	if first < 0 || last < first {
+		return nil
+	}
+	lines = lines[first+1 : last]
+	for i, line := range lines {
+		line = testTime.ReplaceAllString(line, "$1")
+		line = commandTime.ReplaceAllString(line, "$1")
+		lines[i] = privateRun.ReplaceAllString(line, "$1")
+	}
+	return lines
+}
+
+// differences lists the lines that the block pasted in a description and
+// the block printed now do not share, each with the side it is on.
+func differences(pasted, printed string) []string {
+	was, is := stable(pasted), stable(printed)
+	count := map[string]int{}
+	for _, line := range was {
+		count[line]++
+	}
+	var diff []string
+	for _, line := range is {
+		if count[line] > 0 {
+			count[line]--
+		} else {
+			diff = append(diff, "printed now: "+line)
+		}
+	}
+	for _, line := range was {
+		if count[line] > 0 {
+			count[line]--
+			diff = append(diff, "pasted:      "+line)
+		}
+	}
+	if len(was) == 0 {
+		diff = append(diff, "pasted:      no block between the evidence:begin and evidence:end lines")
+	}
+	return diff
+}

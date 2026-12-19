@@ -17,10 +17,16 @@ report to the agent that called you.
 
 1. Read the diff against `main` (`gh pr diff <number>` or
    `git diff main...<branch>`) and the pull request's description.
-2. Run what the `verify` skill (`.claude/skills/verify/SKILL.md`) says to run
-   for the files that changed, on the last commit of the branch. Compare what
-   is printed with the evidence in the description. Evidence that you cannot
-   reproduce is a finding.
+2. On the last commit of the branch, save the description to a file outside
+   the repository (`gh pr view <number> --json body -q .body`) and run
+   `go run ./internal/pr/evidence -against <file>`, as "The block of a pull
+   request" in the `verify` skill (`.claude/skills/verify/SKILL.md`) says,
+   with the private check if `CLAUDE.local.md` names one. It runs the checks
+   again and compares the block it prints with the one in the description.
+   Every line it reports is a finding, and so is a description without the
+   block. You do not run those checks by hand a second time. A number or an
+   output that the description gives outside the block and that the block
+   does not have is a finding as well.
 3. Try to break it. Use inputs the author did not: a circuit with no hints,
    one with many, a package that does not compile, an empty allow list, the
    oldest and the newest supported gnark. Write throwaway circuits outside
@@ -36,6 +42,9 @@ report to the agent that called you.
 5. Read the diff of the tests and of what they run on, whatever the
    description says about them:
    `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
+   The block of step 2 lists the hunks of that diff that remove or change a
+   line, and step 2 showed that it is the one the program prints; the lines
+   that are only added are counted there and read here.
    "Opened and left for the owner" in `CLAUDE.md` says what an existing test
    is and when it asks for less. For every test that was on `main`, decide
    whether anything of it changed (a case, what a case runs on, how the
@@ -63,15 +72,16 @@ description left out and what you could not place. With the last one the
 change is the owner's to merge, findings or none. The second is
 `verdict: nothing left` or `verdict: N findings`.
 
-If `CLAUDE.local.md` names a private check, run it and report its result as
-counts only.
+The private check runs in step 2. Report the line the block has for it,
+which holds counts only.
 
 ## Before a release
 
 Given a range of commits (`<tag>..<commit>`) in place of a pull request:
 
-- Step 2, on `<commit>`. `git rev-parse HEAD` has to print it; if it does
-  not, say so and stop.
+- Step 2, on `<commit>`, with `-base <tag>` and without `-against`: there is
+  no description to compare with, and what the program prints is reported.
+  `git rev-parse HEAD` has to print it; if it does not, say so and stop.
 - The third line of step 4, on the whole range (`git diff <tag> <commit>`):
   a finding's key or the exit status that changed.
 - Step 5, for each pull request merged in the range, one at a time

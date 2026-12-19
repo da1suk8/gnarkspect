@@ -77,7 +77,10 @@ check, and who merges what.
    asks for why the goal was the next one when the agent chose it, the
    commands that ran on the last commit, what they printed, everything of an
    existing test that changed, what was not checked, and who wrote the
-   change and who judged it. A private check appears as counts.
+   change and who judged it. A private check appears as counts. Its
+   "Evidence" and "Existing tests" sections are what
+   `go run ./internal/pr/evidence` printed on the last commit, pasted as
+   printed: no line of them is typed or edited.
 3. **Someone who did not write it tries to break it.** The `verifier` agent
    (`.claude/agents/verifier.md`) gets the pull request and nothing of the
    conversation that produced it. What it can reproduce is fixed before
@@ -100,7 +103,7 @@ Opened and left for the owner, never merged by an agent:
 - a change that makes an existing test ask for less, as defined below this
   list;
 - a change to what judges a change: `.github/workflows/`,
-  `scripts/test-gnark-versions.sh`, the section "What must not change" above,
+  `scripts/test-gnark-versions.sh`, `internal/pr/`, the section "What must not change" above,
   this section, "Releasing" below, and anything that makes the `verify`
   skill, the `verifier` or the pull request template ask for less;
 - a change the verifier and the author still disagree on.
@@ -138,10 +141,13 @@ out, reworded or moved; an exact text replaced by a pattern or by a part of
 it; a text that must not appear narrowed or dropped; a number allowed to be
 more than the one it had to be.
 
-The pull request lists everything of an existing test that it changed, as it
-was and as it is. The verifier reads the diff of the tests and of what they
-run on against that list. What the list leaves out, and what the verifier
-cannot place, count as asking for less.
+The block that `go run ./internal/pr/evidence` prints lists every hunk that
+removes or changes a line of an existing test or of what one runs on, as it
+was and as it is, and counts the lines of the hunks that only add. Under it
+the pull request says of each which of the above it is. The verifier reads
+the diff of the tests and of what they run on against that. What the pull
+request does not place, and what the verifier cannot place, count as asking
+for less.
 
 Only the owner's: repository settings, and anything sent to the maintainers
 of another project.
