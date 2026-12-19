@@ -33,6 +33,20 @@ report to the agent that called you.
    - a finding's key or the exit status that changed, said or unsaid;
    - `go.mod` raised, or a build tag that selects a gnark release;
    - behaviour that changed while `README.md` and `docs/` did not.
+
+   For the third line, also run the comparison with the commit the branch
+   left `main` at, on the last commit of the branch:
+   `scripts/compare-with-release.sh "$(git merge-base main HEAD)"`. Its header
+   says what it compares. A line of it that starts with `DIFFERS` is a
+   finding, unless the description names that difference and says why it is
+   meant; another exit status or another key is a change to the interface
+   whatever the description says, and the change is then the owner's to merge.
+   The lines it lists under `added` are output that changed: read them against
+   the description and the docs as the fifth line asks. The script runs a
+   fixed list of invocations on two gnark releases, so `same` on every line
+   says nothing about an input it does not have. It adds to this step and to
+   step 3 and stands for neither: after it, compare the two builds yourself
+   on inputs that are not in its list, the way step 3 says to find them.
 5. Read the diff of the tests and of what they run on, whatever the
    description says about them:
    `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
@@ -73,7 +87,11 @@ Given a range of commits (`<tag>..<commit>`) in place of a pull request:
 - Step 2, on `<commit>`. `git rev-parse HEAD` has to print it; if it does
   not, say so and stop.
 - The third line of step 4, on the whole range (`git diff <tag> <commit>`):
-  a finding's key or the exit status that changed.
+  a finding's key or the exit status that changed. Run
+  `scripts/compare-with-release.sh <tag>` on `<commit>` as well and give its
+  first two lines, its last line and every line that does not start with
+  `same` in the report. Then run the release and `<commit>` yourself, with
+  the same arguments, on inputs its list does not have.
 - Step 5, for each pull request merged in the range, one at a time
   (`git log --format='%h %s' <tag>..<commit>` lists the squashes, each with
   its number). Read each against the commit before it
