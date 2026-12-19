@@ -171,7 +171,8 @@ func TestEvidence(t *testing.T) {
 		"\nPrivate check: exit status 0, 5 of 5 lines passed, 2 slow lines not run. The lines ran now. It took N s.\n",
 		"\nNot run:\n\n- `scripts/test-gnark-versions.sh` for every supported gnark: CI runs it for the commit, one job for each release.\n\n## Existing tests\n",
 		"`go.mod`), the branch changes 1 files: 1 lines removed or changed, 1 added.\n\n`lib_test.go`: 1 lines removed or changed, 1 added.\n\n" +
-			"```diff\n@@ -1,3 +1,3 @@\n package lib\n \n-var want = 1\n+var want = 2\n```\n\nNew files: `more_test.go` (1 lines).\n" + end + "\n",
+			"```diff\n@@ -1,3 +1,3 @@\n package lib\n \n-var want = 1\n+var want = 2\n```\n\nNew files: `more_test.go` (1 lines).\n" +
+			"\nWho merges, as `go run ./internal/pr/merge` says of this commit: owner: 1 lines of an existing test or of what one runs on removed or changed (lib_test.go)\n" + end + "\n",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the block does not have\n%s\n\nthe block:\n%s", want, block)
@@ -367,7 +368,8 @@ func TestEvidenceDocsOnly(t *testing.T) {
 	block, ok, err := evidence(dir, "base", "")
 	if err != nil || !ok || strings.Contains(block, "`"+otherGnark+"`: exit status") ||
 		!strings.Contains(block, "\n- `"+otherGnark+"`: the branch changes only documentation and instructions.\n") ||
-		!strings.Contains(block, "`go.mod`), the branch changes no file.\n"+end+"\n") {
+		!strings.Contains(block, "`go.mod`), the branch changes no file.\n\nWho merges, as `go run ./internal/pr/merge` says of this commit: "+
+			"owner: touches what judges a change (.claude/skills/verify/SKILL.md, .github/workflows/test.yml)\n"+end+"\n") {
 		t.Errorf("evidence of a branch that changes only documentation: ok %v, err %v\n%s", ok, err, block)
 	}
 	// One file that is neither, and the check runs: here it does not exist.
@@ -421,7 +423,9 @@ func TestExisting(t *testing.T) {
 		"\n`testdata/empty`: deleted, 0 lines.\n" +
 		"\n`testdata/image`: its type changed or it is not text.\n" +
 		"\n`testdata/run.sh`: its mode changed.\n" +
-		"\nNew files: `internal/circuits/new.go` (1 lines).\n"
+		"\nNew files: `internal/circuits/new.go` (1 lines).\n" +
+		"\nWho merges, as `go run ./internal/pr/merge` says of this commit: owner: 3 lines of an existing test or of what one runs on removed or changed (a_test.go, gone_test.go, testdata/empty); " +
+		"an existing test or what one runs on changed its type or its mode, or is not text (testdata/blob, testdata/image, testdata/run.sh); touches what judges a change (go.mod)\n"
 	if err != nil || got != want {
 		t.Errorf("existing: err %v\n got %s\nwant %s", err, got, want)
 	}

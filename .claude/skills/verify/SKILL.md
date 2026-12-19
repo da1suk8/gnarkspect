@@ -109,9 +109,10 @@ first four rows of the table, one after the other, and prints the "Evidence"
 and "Existing tests" sections of the pull request's description: the commit
 and its tree, the base, `git diff --stat`, each command with its exit status,
 how long it took and its closing lines (without the go command's lines
-about what it downloaded), what was not run, and every hunk of the diff of
-a test on the base or of what one runs on, read as text whatever an
-attribute of git says.
+about what it downloaded), what was not run, every hunk of the diff of a
+test on the base or of what one runs on, read as text whatever an attribute
+of git says, and the line `go run ./internal/pr/merge` prints for the commit:
+who merges it (`CLAUDE.md`, "From a goal to `main`").
 The fourth row is left out, and named as not run, when every file the
 branch changes ends in `.md` or is under `docs/`, `.claude/` or `.github/`.
 The program's exit status is 0 when every command passed, 1 when one did

@@ -1,0 +1,57 @@
+name: merge
+
+# Says who merges a pull request: its author, or the owner of the repository.
+# The answer is the status "who merges" of the pull request's last commit,
+# with the reasons in its one line. CLAUDE.md, "From a goal to main", says
+# what follows from it.
+on:
+  pull_request:
+    # "edited" as well: the base of a pull request can change.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The job passes whatever the answer is. Only the status says "owner".
+  verdict:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+      # The program that answers is the one on main, so that a pull request
+      # does not answer for itself. Until main has one, it is the pull
+      # request's.
+      - name: build the program of main
+        run: |
+          if git cat-file -e origin/main:internal/pr/merge/main.go 2>/dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/main" origin/main
+            cd "$RUNNER_TEMP/main"
+          fi
+          go build -o "$RUNNER_TEMP/merge" ./internal/pr/merge
+      - name: who merges
+        id: verdict
+        run: |
+          "$RUNNER_TEMP/merge" -base "origin/$GITHUB_BASE_REF" -github
+      # A pull request from a fork has no token that may write a status.
+      - name: publish
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.verdict.outputs.state }}
+          DESCRIPTION: ${{ steps.verdict.outputs.description }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$STATE" -f context="who merges" -f description="$DESCRIPTION"
