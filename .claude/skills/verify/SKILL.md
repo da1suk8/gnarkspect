@@ -71,23 +71,35 @@ If `CLAUDE.local.md` is present, run the checks it names as well.
 go run ./internal/pr/evidence
 ```
 
-On the commit that is checked out, this runs the build of "Doctor" and the
+For the commit that is checked out, this runs the build of "Doctor" and the
 first four rows of the table, one after the other, and prints the "Evidence"
 and "Existing tests" sections of the pull request's description: the commit
 and its tree, the base, `git diff --stat`, each command with its exit status,
 how long it took and its closing lines (without the go command's lines
-about what it downloaded), what was not run, and every hunk
-that removes or changes a line of a test on the base or of what one runs on.
+about what it downloaded), what was not run, and every hunk of the diff of
+a test on the base or of what one runs on.
 The fourth row is left out, and named as not run, when every file the
 branch changes ends in `.md` or is under `docs/`, `.claude/` or `.github/`.
-The exit status is 0 when every command passed, 1 when one did not, and 2
-when no block could be printed. The working tree has to be the commit when
-the program starts and when it ends.
+The program's exit status is 0 when every command passed, 1 when one did
+not, and 2 when no block could be printed; `go run` prints `exit status 2`
+for the last and itself exits with 1.
+
+The commands do not run on the working files. The program checks the commit
+out in a directory of its own and runs them there, so that they read the
+files of the commit and nothing else: not a file git ignores, nor one it was
+told to skip. That directory is a worktree of the repository under the
+user's cache directory, one for each checkout, kept from run to run and
+listed by `git worktree list`. No block is printed when something is not
+committed, when `GOFLAGS` is not empty, or when a file of the commit changed
+in that directory while the commands ran.
 
 With `GNARKSPECT_PRIVATE_CHECK` set to the command `CLAUDE.local.md` names,
 it runs that as well. Of what that command prints, the block has numbers,
 whether the lines ran now or are a reused answer, and when the reused run
-finished. `-base <branch>` names a base other than `origin/main`.
+finished. For a pull request the command is the one `CLAUDE.local.md` gives
+for judging a change, whatever files the branch changes: the author's block
+and the verifier's then hold the same counts.
+`-base <branch>` names a base other than `origin/main`.
 
 The description gets the block as printed. No line of it is typed, edited
 or left out, and it is printed again after every push. What the description
@@ -95,8 +107,9 @@ says elsewhere about these commands (an exit status, a count, a line one of
 them printed) is in the block. `-against <file>` prints the block and
 compares it with the one in a description saved to that file
 (`gh pr view <number> --json body -q .body`), leaving out how long a
-command and a package's tests took and whether the private check ran now;
-its exit status is 1 also when the two differ.
+command and a package's tests took and, on the line of the private check as
+the program writes it, whether it ran now and whether a line of it was
+weak; its exit status is 1 also when the two differ.
 
 ## Evidence
 

@@ -5,8 +5,10 @@
 //	go run ./internal/pr/evidence                  # print the block
 //	go run ./internal/pr/evidence -against FILE    # print it and compare with the block in FILE
 //
-// The private check is the command in GNARKSPECT_PRIVATE_CHECK. Of what it
-// prints, only numbers and one time reach the block.
+// The checks run on the commit, checked out in a directory of its own, and
+// not on the working files. The private check is the command in
+// GNARKSPECT_PRIVATE_CHECK. Of what it prints, only numbers and one time
+// reach the block.
 //
 // Exit status: 0 every check passed (and with -against, the block in FILE
 // says the same), 1 a check failed or the block differs, 2 the block could
@@ -15,11 +17,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -90,24 +95,27 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 		}
 		return strings.TrimRight(out, "\n")
 	}
-	// What is not committed, then the commit: "\n" and the commit when the tree is the commit.
-	state := func() string {
-		return git("status", "--porcelain", "--untracked-files=normal") + "\n" + git("rev-parse", "HEAD")
-	}
-	status, head, tree := state(), git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+	status, head, tree := git("status", "--porcelain", "--untracked-files=normal"), git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
 	base := git("merge-base", baseRef, "HEAD")
 	stat := git("diff", "--no-renames", "--no-color", "--stat=100", base, head)
 	if err != nil {
 		return "", false, err
 	}
-	if status != "\n"+head {
-		return "", false, fmt.Errorf("the working tree is not the commit, and the checks judge the tree. Commit or remove:\n%s", status)
+	if status != "" {
+		return "", false, fmt.Errorf("the working tree is not the commit, and the block is of the commit. Commit or remove:\n%s", status)
+	}
+	if flags, e := exec.Command("go", "env", "GOFLAGS").Output(); e != nil || strings.TrimSpace(string(flags)) != "" {
+		return "", false, fmt.Errorf("GOFLAGS has to be empty, so that the go command runs what the block says it ran: it is %q (%v)", strings.TrimSpace(string(flags)), e)
 	}
 	files, err := pr.Changed(root, base, head)
 	if err != nil {
 		return "", false, err
 	}
 	tests, err := existing(root, base, head, files)
+	if err != nil {
+		return "", false, err
+	}
+	dir, err := export(root, head)
 	if err != nil {
 		return "", false, err
 	}
@@ -124,26 +132,93 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 		run = append(run, otherGnark)
 	}
 	for _, command := range run {
-		out, code, took := sh(root, command, false)
+		out, code, took := sh(dir, command, false)
 		ok = ok && code == 0
 		fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s\n", command, code, took.Seconds())
-		if last := tail(clean(out, root), closing); last != "" {
+		if last := tail(clean(out, dir, root), closing); last != "" {
 			b.WriteString("\n" + fenced("text", last) + "\n")
 		}
 	}
 	if private == "" {
 		notRun = append(notRun, "the private check: no command is in `GNARKSPECT_PRIVATE_CHECK`.")
 	} else {
-		out, code, took := sh(root, private, true)
+		out, code, took := sh(dir, private, true)
 		line, passed := privateLine([]byte(out), code)
 		ok = ok && passed
 		fmt.Fprintf(&b, "\n%s It took %.0f s.\n", line, took.Seconds())
 	}
 	b.WriteString("\nNot run:\n\n- " + strings.Join(notRun, "\n- ") + "\n\n" + tests + end + "\n")
-	if now := state(); err != nil || now != status {
-		return "", false, fmt.Errorf("the working tree or the commit changed while the checks ran, so they did not judge the commit (%v):\n%s", err, now)
+	now, e1 := pr.Git(dir, "rev-parse", "HEAD")
+	changed, e2 := pr.Git(dir, "status", "--porcelain", "--untracked-files=no")
+	if e1 != nil || e2 != nil || strings.TrimSpace(now) != head || changed != "" {
+		return "", false, fmt.Errorf("the files in %s stopped being those of the commit while the checks ran: a check changed one, or another run of this program checked another commit out there. Run it again", dir)
 	}
 	return b.String(), ok, nil
+}
+
+// exports is the directory that holds the checkouts the checks run in.
+var exports = func() string {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		cache = os.TempDir()
+	}
+	return filepath.Join(cache, "gnarkspect-evidence")
+}
+
+// export checks the commit out in a directory of its own, a worktree of the
+// repository in root, and returns the directory. The checks run there, so
+// that they read the files of the commit and nothing else: not a file git
+// ignores, not one it was told not to look at. A checkout has one such
+// directory and it is kept from run to run, because the go command keeps the
+// result of a test only while the files the test read have the same times.
+func export(root, commit string) (string, error) {
+	sum := sha256.Sum256([]byte(root))
+	dir := filepath.Join(exports(), hex.EncodeToString(sum[:8]))
+	if top(dir) {
+		pr.Git(dir, "checkout", "-q", "-f", "--detach", commit)
+		pr.Git(dir, "clean", "-q", "-fdx")
+	}
+	if !exact(dir, commit) {
+		pr.Git(root, "worktree", "remove", "--force", dir)
+		if err := os.RemoveAll(dir); err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(filepath.Dir(dir), 0o777); err != nil {
+			return "", err
+		}
+		if _, err := pr.Git(root, "worktree", "add", "-q", "-f", "--detach", dir, commit); err != nil {
+			return "", err
+		}
+		if !exact(dir, commit) {
+			return "", fmt.Errorf("%s does not hold the files of %s and nothing else after git checked it out there", dir, commit)
+		}
+	}
+	return dir, nil
+}
+
+// top says whether dir is the top directory of a git checkout.
+func top(dir string) bool {
+	out, err := pr.Git(dir, "rev-parse", "--show-toplevel")
+	is, err1 := os.Stat(strings.TrimSpace(out))
+	want, err2 := os.Stat(dir)
+	return err == nil && err1 == nil && err2 == nil && os.SameFile(is, want)
+}
+
+// exact says whether dir is a checkout of commit that has every file of it
+// as git stores it and no other file, and no file that git was told to skip.
+func exact(dir, commit string) bool {
+	if !top(dir) {
+		return false
+	}
+	head, err1 := pr.Git(dir, "rev-parse", "HEAD")
+	status, err2 := pr.Git(dir, "status", "--porcelain", "--ignored", "--untracked-files=all")
+	flags, err3 := pr.Git(dir, "ls-files", "-v")
+	for _, line := range strings.Split(strings.TrimRight(flags, "\n"), "\n") {
+		if line != "" && !strings.HasPrefix(line, "H ") {
+			return false
+		}
+	}
+	return err1 == nil && err2 == nil && err3 == nil && strings.TrimSpace(head) == commit && status == ""
 }
 
 // docsOnly says whether every file the branch changes is documentation or
@@ -185,9 +260,12 @@ func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 // printed. The check names other people's projects, so nothing of the
 // document is copied: the sentence is made of the numbers in it and of the
 // time a reused run finished, read as a time and written again. passed says
-// whether the check exited with 0 and the document counts no failed line.
+// whether the check exited with 0 and the document says that it passed, with
+// a line that passed and none that failed. A document that says the opposite
+// of the exit status counts as one that could not be read.
 func privateLine(document []byte, code int) (line string, passed bool) {
 	var result struct {
+		OK          bool `json:"ok"`
 		Passed      *int `json:"passed"`
 		Failed      *int `json:"failed"`
 		SkippedSlow int  `json:"skipped_slow"`
@@ -197,10 +275,11 @@ func privateLine(document []byte, code int) (line string, passed bool) {
 		} `json:"weak"`
 		Reused json.RawMessage `json:"reused"`
 	}
-	if json.Unmarshal(document, &result) != nil || result.Passed == nil || result.Failed == nil {
+	if json.Unmarshal(document, &result) != nil || result.Passed == nil || result.Failed == nil ||
+		*result.Passed < 0 || *result.Failed < 0 || result.SkippedSlow < 0 || result.OK != (code == 0) {
 		return fmt.Sprintf("Private check: exit status %d, and its result could not be read.", code), false
 	}
-	passed = code == 0 && *result.Failed == 0
+	passed = code == 0 && *result.Failed == 0 && *result.Passed > 0
 	s := fmt.Sprintf("Private check: exit status %d, %d of %d lines passed", code, *result.Passed, *result.Passed+*result.Failed)
 	if result.SkippedSlow != 0 {
 		s += fmt.Sprintf(", %d slow lines not run", result.SkippedSlow)
@@ -222,9 +301,8 @@ func privateLine(document []byte, code int) (line string, passed bool) {
 	return s + ". Whether the lines ran now or are a reused answer could not be read.", passed
 }
 
-// existing makes the "Existing tests" section: every hunk that removes or
-// changes a line of a test that is on the base or of what tests run on, as
-// it was and as it is, and a count for the hunks that only add lines.
+// existing makes the "Existing tests" section: every hunk of the diff of a
+// test that is on the base or of what tests run on, and the new files.
 func existing(root, base, head string, files []pr.File) (string, error) {
 	var b, list strings.Builder
 	var changed, removed, added int
@@ -238,20 +316,15 @@ func existing(root, base, head string, files []pr.File) (string, error) {
 			continue
 		}
 		changed++
-		if f.Status == 'D' {
-			removed += f.Removed
-			fmt.Fprintf(&list, "\n`%s`: deleted, %d lines.\n", f.Path, f.Removed)
+		what := fmt.Sprintf("%d lines removed or changed, %d added", f.Removed, f.Added)
+		switch {
+		case f.Status == 'T' || f.Removed < 0:
+			fmt.Fprintf(&list, "\n`%s`: %s.\n", f.Path, map[bool]string{true: "deleted, and it was not text", false: "its type changed or it is not text"}[f.Status == 'D'])
 			continue
-		}
-		if f.Status != 'M' || f.Removed < 0 {
-			fmt.Fprintf(&list, "\n`%s`: its type changed or it is not text.\n", f.Path)
-			continue
-		}
-		if f.Mode {
+		case f.Status == 'D':
+			what = fmt.Sprintf("deleted, %d lines", f.Removed)
+		case f.Mode:
 			fmt.Fprintf(&list, "\n`%s`: its mode changed.\n", f.Path)
-		}
-		if f.Removed+f.Added == 0 {
-			continue
 		}
 		removed, added = removed+f.Removed, added+f.Added
 		hunks, err := pr.Hunks(root, base, head, f.Path)
@@ -260,13 +333,16 @@ func existing(root, base, head string, files []pr.File) (string, error) {
 		}
 		var lines []string
 		for _, h := range hunks {
-			if h.Removed == 0 {
-				lines = append(lines, h.Lines[0], fmt.Sprintf("(%d lines added, none removed or changed)", h.Added))
-			} else {
-				lines = append(lines, h.Lines...)
-			}
+			lines = append(lines, h.Lines...)
 		}
-		fmt.Fprintf(&list, "\n`%s`: %d lines removed or changed, %d added.\n\n%s\n", f.Path, f.Removed, f.Added, fenced("diff", strings.Join(lines, "\n")))
+		if len(lines) > 0 {
+			what += ".\n\n" + fenced("diff", strings.Join(lines, "\n"))
+		} else if f.Status != 'D' {
+			continue // only the mode changed
+		} else {
+			what += "."
+		}
+		fmt.Fprintf(&list, "\n`%s`: %s\n", f.Path, what)
 	}
 	b.WriteString("## Existing tests\n\nOf the tests on the base and of what they run on (`*_test.go`, `internal/circuits/`, `testdata/`, `example/`, `go.mod`), ")
 	if changed == 0 {
@@ -291,9 +367,12 @@ func fenced(kind, text string) string {
 	return fence + kind + "\n" + text + "\n" + fence
 }
 
-// clean takes the checkout's and the home directory's paths out of output.
-func clean(out, root string) string {
-	out = strings.ReplaceAll(out, root, ".")
+// clean takes the paths of the directories, each a checkout, and of the home
+// directory out of output.
+func clean(out string, dirs ...string) string {
+	for _, dir := range dirs {
+		out = strings.ReplaceAll(out, dir, ".")
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		out = strings.ReplaceAll(out, home, "~")
 	}
@@ -318,13 +397,19 @@ func tail(out string, n int) string {
 var (
 	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s+(?:\d+(?:\.\d+)?s|\(cached\))$`)
 	commandTime = regexp.MustCompile(`(: exit status -?\d+), \d+ s$`)
-	privateRun  = regexp.MustCompile(`^(Private check: exit status -?\d+(?:, \d+ of \d+ lines passed)?).*$`)
+	// The line of the private check, as privateLine and evidence write it.
+	// A line that is not written so is compared as it is.
+	privateRun = regexp.MustCompile(`^(Private check: exit status -?\d+, (?:and its result could not be read|\d+ of \d+ lines passed(?:, \d+ slow lines not run)?))` +
+		`(?:, one line weak with [0-9.e+-]+ mutations tried where [0-9.e+-]+ is usual)*\.` +
+		`(?: The lines ran now\.| Whether the lines ran now or are a reused answer could not be read\.|` +
+		` A reused answer: nothing ran now, and these are the lines of the run that finished at [0-9-]+ [0-9:]+\.)? It took \d+ s\.$`)
 )
 
 // stable returns the lines of the block in text, from the first line that
 // begins one to the last line that ends one, without what differs from one
 // run to the next on the same commit: how long a command or a package's
-// tests took, and whether the private check ran or was a reused answer.
+// tests took, and of the private check whether it ran or was a reused
+// answer and whether a line of it was weak.
 func stable(text string) []string {
 	lines := strings.Split(text, "\n")
 	first, last := -1, -1

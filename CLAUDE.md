@@ -142,10 +142,10 @@ out, reworded or moved; an exact text replaced by a pattern or by a part of
 it; a text that must not appear narrowed or dropped; a number allowed to be
 more than the one it had to be.
 
-The block that `go run ./internal/pr/evidence` prints lists every hunk that
-removes or changes a line of an existing test or of what one runs on, as it
-was and as it is, and counts the lines of the hunks that only add. Under it
-the pull request says of each which of the above it is. The verifier reads
+The block that `go run ./internal/pr/evidence` prints lists every hunk of
+the diff of an existing test or of what one runs on, as it was and as it is,
+and the files that are new there. Under it the pull request says of each
+which of the above it is. The verifier reads
 the diff of the tests and of what they run on against that. What the pull
 request does not place, and what the verifier cannot place, count as asking
 for less.

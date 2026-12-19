@@ -36,32 +36,42 @@ func TestPrivateLine(t *testing.T) {
 			0, "Private check: exit status 0, 7 of 7 lines passed. A reused answer: nothing ran now, and these are the lines of the run that finished at 2026-12-19 03:10:22."},
 		{`{"ok": false, "passed": 3, "failed": 2, "reused": false, "results": [{"repo": "` + name + `", "ok": false}]}`,
 			1, "Private check: exit status 1, 3 of 5 lines passed. The lines ran now."},
-		{`{"passed": 3, "failed": 2, "reused": false}`, 0, "Private check: exit status 0, 3 of 5 lines passed. The lines ran now."},
+		// A document that passed with a line that failed, or with no line at all.
+		{`{"ok": true, "passed": 3, "failed": 2, "reused": false}`, 0, "Private check: exit status 0, 3 of 5 lines passed. The lines ran now."},
+		{`{"ok": true, "passed": 0, "failed": 0, "reused": false}`, 0, "Private check: exit status 0, 0 of 0 lines passed. The lines ran now."},
+		// A document that says the opposite of the exit status, or counts below nothing.
+		{`{"passed": 5, "failed": 0, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": false, "passed": 5, "failed": 0, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": 0, "reused": false}`, 1, "Private check: exit status 1, and its result could not be read."},
+		{`{"ok": "` + name + `", "passed": 5, "failed": 0, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": -1, "failed": 0, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": -5, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": 0, "skipped_slow": -2, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
 		{`{"passed": 5, "failed": 0, "reused": false}`, 1, "Private check: exit status 1, 5 of 5 lines passed. The lines ran now."},
 		{`{"ok": true, "passed": 5, "failed": 0, "reused": false,
 			"weak": [{"repo": "` + name + `", "module": "` + name + `", "mutations": 30, "usual": 60.5}, {"mutations": 1473, "usual": 1950}]}`,
 			0, "Private check: exit status 0, 5 of 5 lines passed, one line weak with 30 mutations tried where 60.5 is usual, one line weak with 1473 mutations tried where 1950 is usual. The lines ran now."},
 		// A name where a time or a number belongs, and a document that is
 		// not the one expected.
-		{`{"passed": 5, "failed": 0, "reused": {"finished": "` + name + `"}}`,
+		{`{"ok": true, "passed": 5, "failed": 0, "reused": {"finished": "` + name + `"}}`,
 			0, "Private check: exit status 0, 5 of 5 lines passed. Whether the lines ran now or are a reused answer could not be read."},
-		{`{"passed": 5, "failed": 0, "reused": "` + name + `"}`,
+		{`{"ok": true, "passed": 5, "failed": 0, "reused": "` + name + `"}`,
 			0, "Private check: exit status 0, 5 of 5 lines passed. Whether the lines ran now or are a reused answer could not be read."},
-		{`{"passed": 5, "failed": 0}`,
+		{`{"ok": true, "passed": 5, "failed": 0}`,
 			0, "Private check: exit status 0, 5 of 5 lines passed. Whether the lines ran now or are a reused answer could not be read."},
-		{`{"passed": "` + name + `", "failed": 0, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
-		{`{"passed": 5, "failed": 0, "skipped_slow": "` + name + `"}`, 0, "Private check: exit status 0, and its result could not be read."},
-		{`{"passed": 5, "failed": 0, "weak": [{"mutations": "` + name + `"}]}`, 0, "Private check: exit status 0, and its result could not be read."},
-		{`{"passed": 5, "failed": 0, "weak": ["` + name + `"]}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": "` + name + `", "failed": 0, "reused": false}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": 0, "skipped_slow": "` + name + `"}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": 0, "weak": [{"mutations": "` + name + `"}]}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": 0, "weak": ["` + name + `"]}`, 0, "Private check: exit status 0, and its result could not be read."},
 		{`{"ok": false, "error": "` + name + `"}`, 2, "Private check: exit status 2, and its result could not be read."},
-		{`{"` + name + `": 5, "passed": 5}`, 0, "Private check: exit status 0, and its result could not be read."},
-		{name + ` {"passed": 5, "failed": 0}`, 0, "Private check: exit status 0, and its result could not be read."},
-		{`{"passed": 5, "failed": 0} ` + name, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"` + name + `": 5, "ok": true, "passed": 5}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{name + ` {"ok": true, "passed": 5, "failed": 0}`, 0, "Private check: exit status 0, and its result could not be read."},
+		{`{"ok": true, "passed": 5, "failed": 0} ` + name, 0, "Private check: exit status 0, and its result could not be read."},
 		{``, -1, "Private check: exit status -1, and its result could not be read."},
 	} {
 		got, passed := privateLine([]byte(c.document), c.code)
-		// Passed: the exit status is 0 and the document counts no failed line.
-		if got != c.want || passed != (c.code == 0 && strings.Contains(c.want, " lines passed") && !strings.Contains(c.want, " 3 of 5 ")) {
+		// Passed: the exit status is 0 and the document counts a line that passed and none that failed.
+		if got != c.want || passed != (c.code == 0 && strings.Contains(c.want, " lines passed") && !strings.Contains(c.want, " 3 of 5 ") && !strings.Contains(c.want, " 0 of 0 ")) {
 			t.Errorf("privateLine(%s, %d):\n got %s, passed %v\nwant %s", c.document, c.code, got, passed, c.want)
 		}
 		if strings.Contains(got, name) || !privateSentence.MatchString(got) {
@@ -80,6 +90,9 @@ func repo(t *testing.T, files ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	was, checkouts := exports, t.TempDir()
+	exports = func() string { return checkouts }
+	t.Cleanup(func() { exports = was })
 	git(t, dir, "init", "-q")
 	commit(t, dir, files...)
 	git(t, dir, "branch", "base")
@@ -180,7 +193,7 @@ func TestEvidence(t *testing.T) {
 		}
 	}
 
-	// The checks judge the tree, so a tree that is not the commit gets no block.
+	// The block is of the commit, so a tree that is not the commit gets none.
 	if err := os.WriteFile(filepath.Join(dir, "untracked.go"), nil, 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -190,21 +203,52 @@ func TestEvidence(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "untracked.go")); err != nil {
 		t.Fatal(err)
 	}
-	// Nor does a tree that a check, or anyone else, changed while the checks ran.
-	with(t, "echo package lib > made.go")
-	if block, _, err = evidence(dir, "base", ""); err == nil || block != "" || !strings.Contains(err.Error(), "while the checks ran") || !strings.Contains(err.Error(), "?? made.go") {
-		t.Errorf("evidence with a check that writes a file: err %v\n%s", err, block)
+	// The checks read the files of the commit, in a directory of their own:
+	// not a file that git ignores, nor one that it was told to skip. What a
+	// check leaves there is gone at the next run.
+	commit(t, dir, ".gitignore", "ignored.go\n")
+	git(t, dir, "update-index", "--skip-worktree", "lib.go")
+	for file, content := range map[string]string{"ignored.go": "package lib\n", "lib.go": "package other\n"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o666); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Remove(filepath.Join(dir, "made.go")); err != nil {
+	with(t, "test ! -e ignored.go && grep -q 'var x = 1' lib.go && test ! -e left.go && echo package lib > left.go")
+	for run := 1; run <= 2; run++ {
+		if block, ok, err = evidence(dir, "base", ""); err != nil || !ok {
+			t.Errorf("evidence on a checkout with an ignored and a skipped file, run %d: ok %v, err %v\n%s", run, ok, err, block)
+		}
+	}
+	// Nor a file that git was told to skip in that directory.
+	head = git(t, dir, "rev-parse", "HEAD")
+	checkout, err := export(dir, head)
+	if err != nil {
 		t.Fatal(err)
 	}
-	with(t, "git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m another")
-	if block, _, err = evidence(dir, "base", ""); err == nil || block != "" || !strings.Contains(err.Error(), "while the checks ran") {
-		t.Errorf("evidence with a check that commits: err %v\n%s", err, block)
+	git(t, checkout, "update-index", "--skip-worktree", "lib.go")
+	if err := os.WriteFile(filepath.Join(checkout, "lib.go"), []byte("package other\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	with(t, "grep -q 'var x = 1' lib.go")
+	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok {
+		t.Errorf("evidence after a file was changed and skipped where the checks run: ok %v, err %v\n%s", ok, err, block)
+	}
+	// A file of the commit changed there, or another commit checked out
+	// there, while the checks ran: no block.
+	for _, command := range []string{"echo left > lib_test.go", "rm lib.go", "git checkout -q --detach HEAD^"} {
+		with(t, command)
+		if block, _, err = evidence(dir, "base", ""); err == nil || block != "" || !strings.Contains(err.Error(), "while the checks ran") {
+			t.Errorf("evidence with the check %q: err %v\n%s", command, err, block)
+		}
 	}
 	with(t, "true")
 	if block, _, err = evidence(dir, "no-such-branch", ""); err == nil || block != "" {
 		t.Errorf("evidence against a base that does not exist: err %v\n%s", err, block)
+	}
+	// Flags for the go command that the block would not show: no block.
+	t.Setenv("GOFLAGS", "-skip=TestThree")
+	if block, _, err = evidence(dir, "base", ""); err == nil || block != "" || !strings.Contains(err.Error(), "GOFLAGS") {
+		t.Errorf("evidence with GOFLAGS set: err %v\n%s", err, block)
 	}
 }
 
@@ -242,9 +286,12 @@ func TestExisting(t *testing.T) {
 	long := strings.Join(lines, "")
 	lines[1] = "```\n"
 	dir := repo(t, "a_test.go", long, "gone_test.go", "one\ntwo\n", "testdata/image", "\x00\x01", "testdata/run.sh", "echo\n",
+		"testdata/blob", "\x00\x03", "testdata/empty", "",
 		"example/circuit.go", "package example\n", "internal/circuits/c.go", "package circuits\n", "go.mod", "module m\n", "lib.go", "package lib\n")
-	if err := os.Remove(filepath.Join(dir, "gone_test.go")); err != nil {
-		t.Fatal(err)
+	for _, gone := range []string{"gone_test.go", "testdata/blob", "testdata/empty"} {
+		if err := os.Remove(filepath.Join(dir, gone)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Chmod(filepath.Join(dir, "testdata", "run.sh"), 0o644); err != nil {
 		t.Fatal(err)
@@ -258,12 +305,14 @@ func TestExisting(t *testing.T) {
 	}
 	got, err := existing(dir, "base", "HEAD", files)
 	want := "## Existing tests\n\nOf the tests on the base and of what they run on (`*_test.go`, `internal/circuits/`, `testdata/`, `example/`, `go.mod`), " +
-		"the branch changes 6 files: 4 lines removed or changed, 6 added.\n" +
+		"the branch changes 8 files: 4 lines removed or changed, 6 added.\n" +
 		"\n`a_test.go`: 1 lines removed or changed, 3 added.\n\n````diff\n@@ -1,5 +1,5 @@\n line 0\n-line 1\n+```\n line 2\n line 3\n line 4\n" +
-		"@@ -28,3 +28,5 @@ line 26\n(2 lines added, none removed or changed)\n````\n" +
-		"\n`example/circuit.go`: 0 lines removed or changed, 2 added.\n\n```diff\n@@ -1 +1,3 @@\n(2 lines added, none removed or changed)\n```\n" +
+		"@@ -28,3 +28,5 @@ line 26\n line 27\n line 28\n line 29\n+added\n+added\n````\n" +
+		"\n`example/circuit.go`: 0 lines removed or changed, 2 added.\n\n```diff\n@@ -1 +1,3 @@\n package example\n+\n+var x = 1\n```\n" +
 		"\n`go.mod`: 1 lines removed or changed, 1 added.\n\n```diff\n@@ -1 +1 @@\n-module m\n+module n\n```\n" +
-		"\n`gone_test.go`: deleted, 2 lines.\n" +
+		"\n`gone_test.go`: deleted, 2 lines.\n\n```diff\n@@ -1,2 +0,0 @@\n-one\n-two\n```\n" +
+		"\n`testdata/blob`: deleted, and it was not text.\n" +
+		"\n`testdata/empty`: deleted, 0 lines.\n" +
 		"\n`testdata/image`: its type changed or it is not text.\n" +
 		"\n`testdata/run.sh`: its mode changed.\n" +
 		"\nNew files: `internal/circuits/new.go` (1 lines).\n"
@@ -290,6 +339,12 @@ func TestDifferences(t *testing.T) {
 	for _, c := range []struct{ was, is, want string }{
 		{"exit status 0, 311 s", "exit status 1, 311 s", "pasted:      `go test ./...`: exit status 1"},
 		{"5 of 5 lines passed", "4 of 5 lines passed", "pasted:      Private check: exit status 0, 4 of 5 lines passed"},
+		// Of the line of the private check, only what the program writes is left out.
+		{", 2 slow lines not run", "", "printed now: Private check: exit status 0, 5 of 5 lines passed, 2 slow lines not run"},
+		{"A reused answer: nothing ran now, and these are the lines of the run that finished at 2026-12-19 03:10:22. It took 1 s.", "All seven lines ran on a quiet machine.",
+			"pasted:      Private check: exit status 0, 5 of 5 lines passed, 2 slow lines not run. All seven lines ran on a quiet machine."},
+		{"finished at 2026-12-19 03:10:22.", "finished at 2026-12-19 03:10:22, on " + name + ".", "pasted:      Private check: exit status 0, 5 of 5 lines passed, 2 slow lines not run. A reused answer"},
+		{"It took 1 s.", "It took 1 s. Every mutation was rejected.", "Every mutation was rejected."},
 		{"Commit `abc`", "Commit `abd`", "pasted:      Commit `abd`, tree `def`, go1.25.1 darwin/arm64."},
 		{"ok  \tgithub.com/da1suk8/gnarkspect\t(cached)", "FAIL\tgithub.com/da1suk8/gnarkspect\t12.345s", "pasted:      FAIL\tgithub.com/da1suk8/gnarkspect"},
 		{"+ok  \tis expected\t2s", "+ok  \tis expected\t3s", "pasted:      +ok  \tis expected\t3s"},
@@ -309,6 +364,11 @@ func TestDifferences(t *testing.T) {
 		if edited == pasted || !strings.Contains(diff, c.want) {
 			t.Errorf("differences after %q became %q in the description: %q", c.was, c.is, diff)
 		}
+	}
+	// A line of the private check that was weak in one run and not in the other.
+	weak := strings.Replace(pasted, "2 slow lines not run.", "2 slow lines not run, one line weak with 38 mutations tried where 56.5 is usual.", 1)
+	if diff := differences(weak, printed); weak == pasted || len(diff) != 0 {
+		t.Errorf("differences of a block and a run that was weak: %q", diff)
 	}
 	// A command that printed the line a block ends with does not end the
 	// block: what comes after it is compared too.
@@ -343,17 +403,27 @@ func TestFencedAndTail(t *testing.T) {
 	}
 }
 
-// The commands are the ones the verify skill names, so that the skill and
-// the block cannot come to say different things.
+// The commands are the build of the verify skill's "Doctor" and the first
+// four rows of its table, in that order and nothing else, so that the skill
+// and the block cannot come to say different things.
 func TestChecksAreTheSkills(t *testing.T) {
 	skill, err := os.ReadFile(filepath.Join("..", "..", "..", ".claude", "skills", "verify", "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.ReplaceAll(string(skill), `\|`, "|")
-	for _, command := range append([]string{otherGnark}, checks...) {
-		if !strings.Contains(text, "`"+command+"`") && !strings.Contains(text, " "+command+"\n") {
-			t.Errorf("the verify skill does not name %q", command)
+	var named []string
+	if doctor := regexp.MustCompile("(?s)\n## Doctor\n\n```bash\n(.*?)\n```\n").FindSubmatch(skill); doctor != nil {
+		parts := strings.Split(string(doctor[1]), " && ")
+		named = append(named, parts[len(parts)-1])
+	}
+	// "| check | `command` | time | when |", with "\|" for a bar in the command.
+	for _, row := range strings.Split(string(skill), "\n") {
+		cells := strings.Split(strings.ReplaceAll(row, `\|`, "\x00"), "|")
+		if len(cells) == 6 && strings.HasPrefix(strings.TrimSpace(cells[2]), "`") && len(named) < 5 {
+			named = append(named, strings.ReplaceAll(strings.Trim(strings.TrimSpace(cells[2]), "`"), "\x00", "|"))
 		}
+	}
+	if got, want := strings.Join(named, "\n"), strings.Join(append(append([]string{}, checks...), otherGnark), "\n"); got != want {
+		t.Errorf("the verify skill names\n%s\nand the program runs\n%s", got, want)
 	}
 }

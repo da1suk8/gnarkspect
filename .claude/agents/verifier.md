@@ -26,7 +26,8 @@ report to the agent that called you.
    Every line it reports is a finding, and so is a description without the
    block. You do not run those checks by hand a second time. What the
    description says elsewhere about those checks and the block does not have
-   is a finding as well.
+   is a finding as well, and so is any other evidence in the description
+   that you cannot reproduce.
 3. Try to break it. Use inputs the author did not: a circuit with no hints,
    one with many, a package that does not compile, an empty allow list, the
    oldest and the newest supported gnark. Write throwaway circuits outside
@@ -42,9 +43,9 @@ report to the agent that called you.
 5. Read the diff of the tests and of what they run on, whatever the
    description says about them:
    `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
-   The block of step 2 lists the hunks of that diff that remove or change a
-   line, and step 2 showed that it is the one the program prints; the lines
-   that are only added are counted there and read here.
+   The block of step 2 lists the hunks of that diff for the files that were
+   on the base, and step 2 showed that it is the one the program prints; the
+   files that are new are named there and read here.
    "Opened and left for the owner" in `CLAUDE.md` says what an existing test
    is and when it asks for less. For every test that was on `main`, decide
    whether anything of it changed (a case, what a case runs on, how the

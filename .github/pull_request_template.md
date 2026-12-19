@@ -8,8 +8,8 @@
      no line of it is typed or edited, and it is printed again after every
      push. It holds the commit, the commands that ran with their exit status
      and closing lines, the private check as counts and never as names, and
-     every hunk that removes or changes a line of a test already on the base
-     or of what one runs on, as it was and as it is. -->
+     every hunk of the diff of a test already on the base or of what one runs
+     on, as it was and as it is. -->
 
 ## Evidence
 
@@ -17,8 +17,8 @@
 
 <!-- Under the block, of everything of a test already on `main` that
      changed (a case, what a case runs on, how the result is compared, what
-     is expected; the hunks the block lists and the lines it counts as
-     added), say which it is: something further is checked and
+     is expected; the hunks and the new files the block lists), say which
+     it is: something further is checked and
      nothing that was there changed; an expected text gained lines or fields
      for output this pull request adds (name the sentence of the docs that
      says it is printed there, and every sentence the docs on `main` have
