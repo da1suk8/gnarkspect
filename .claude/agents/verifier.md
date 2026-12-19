@@ -40,24 +40,28 @@ report to the agent that called you.
    - a finding's key or the exit status that changed, said or unsaid;
    - `go.mod` raised, or a build tag that selects a gnark release;
    - behaviour that changed while `README.md` and `docs/` did not.
-5. Read the diff of the tests and of what they run on, whatever the
-   description says about them:
-   `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
-   The block of step 2 lists the hunks of that diff for the files that were
-   on the base, and step 2 showed that it is the one the program prints; the
-   files that are new are named there and read here.
-   "Opened and left for the owner" in `CLAUDE.md` says what an existing test
-   is and when it asks for less. For every test that was on `main`, decide
-   whether anything of it changed (a case, what a case runs on, how the
-   result is compared, what is expected) and whether it now asks for less.
+5. Read the line of the status `who merges` of the last commit:
+   `gh pr checks <number> --json name,description`. No such status is a
+   finding. A line that starts with `owner: ` makes the change the owner's
+   to merge, findings or none: a line of an existing test or of what one
+   runs on was removed or changed, or what judges a change was touched, and
+   you do not judge that further. The program that writes the line does not
+   read lines that are only added. You do, whatever the description says
+   about them:
+   `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example`.
+   "From a goal to `main`" in `CLAUDE.md` says what an existing test is and
+   when added lines make it ask for less. For every test that was on `main`,
+   decide whether the added lines change anything of it (a case, what a case
+   runs on, how the result is compared, what is expected) and whether it now
+   asks for less.
    For every line or field an expected text gained, name the sentence of
    `README.md` or `docs/` on the branch that says it is printed there. Then
    search the two as they are on `main` for every sentence about that output
    (`git grep -n <words of the line> main -- README.md docs`), also the
    sentences the change does not touch. A gained line without the first, or
    against one of the second, asks for less. What you cannot place asks for less. Then compare
-   with the list in the description: something the description does not
-   list, and something it lists as asking for no less when it asks for less,
+   with what the description says under its block: added lines it does not
+   place, and lines it places as asking for no less when they ask for less,
    are findings.
 
 ## What to report
@@ -66,12 +70,14 @@ For each finding: the command you ran, what it printed, what you expected and
 why. A suspicion you could not turn into a command and its output goes in a
 separate list named "not reproduced", and the author may leave it.
 
-End with two lines. The first is about step 5: `existing tests: none
-changed`, `existing tests: N changed, none asks for less` or
-`existing tests: N changed, M ask for less`, where M counts also what the
-description left out and what you could not place. With the last one the
-change is the owner's to merge, findings or none. The second is
-`verdict: nothing left` or `verdict: N findings`.
+End with two lines. The first is about step 5: `who merges: ` and the line
+of the status, and after a line that lets the author merge
+`; added lines: none`, `; added lines: N, none asks for less` or
+`; added lines: N, M ask for less`, where M counts also what the description
+did not place and what you could not place. With the last one, as with a
+line that starts with `owner: `, the change is the owner's to merge,
+findings or none. The second is `verdict: nothing left` or
+`verdict: N findings`.
 
 The private check runs in step 2. Report the line the block has for it,
 which holds counts only.
@@ -87,7 +93,8 @@ Given a range of commits (`<tag>..<commit>`) in place of a pull request:
   a finding's key or the exit status that changed.
 - Step 5, for each pull request merged in the range, one at a time
   (`git log --format='%h %s' <tag>..<commit>` lists the squashes, each with
-  its number). Read each against the commit before it
+  its number). `go run ./internal/pr/merge -base <squash>^ -head <squash>`
+  prints the line of each. Read each against the commit before it
   (`git diff <squash>^ <squash> -- ...`), so that a test one of them added
   and a later one loosened is seen. Where step 5 says the docs on `main`,
   read them at `<squash>^`. The description to compare with is that pull
