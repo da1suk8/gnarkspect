@@ -406,11 +406,11 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		}
 	}
 	if said := notLoadedLine(listed, strings.Join(o.patterns, " ")); said != "" {
-		// The last line of standard error, however the run ends, and the
-		// exit status that goes with it.
+		// The last line of standard error, however the run ends and in one
+		// form, and the exit status that goes with it.
 		defer func() {
 			if err != nil {
-				err = fmt.Errorf("%w\n%s", err, said)
+				err = fmt.Errorf("%w\ngnarkspect: %s", err, said)
 				return
 			}
 			fmt.Fprintf(stderr, "gnarkspect: %s\n", said)

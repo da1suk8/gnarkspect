@@ -182,7 +182,7 @@ func TestRunListFails(t *testing.T) {
 			code:   exitError,
 			first:  "gnarkspect: go list ./plain ./tool: exit status 1\n",
 			stderr: []string{"tool/tool.go:3:8: "},
-			last:   noTypes + "not checked: 1 of the 2 packages matching ./plain ./tool did not load: example.org/target/tool\n",
+			last:   noTypes + "gnarkspect: not checked: 1 of the 2 packages matching ./plain ./tool did not load: example.org/target/tool\n",
 		},
 		{
 			// The package that did not load is one of those the run was given.
@@ -192,7 +192,7 @@ func TestRunListFails(t *testing.T) {
 			first:  "gnarkspect: go list ./zk ./tool: exit status 1\n",
 			stderr: []string{"tool/tool.go:3:8: "},
 			last: "gnarkspect: -circuit names circuits of one package, and ./zk ./tool matches 2\n" +
-				"not checked: 1 of the 2 packages matching ./zk ./tool did not load: example.org/target/tool\n",
+				"gnarkspect: not checked: 1 of the 2 packages matching ./zk ./tool did not load: example.org/target/tool\n",
 		},
 		{
 			// The run stops at the listing: there is nothing to go on with.

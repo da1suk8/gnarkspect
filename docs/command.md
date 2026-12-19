@@ -489,7 +489,8 @@ A module has the two packages of the report under
 [Circuits that have to be set up](#circuits-that-have-to-be-set-up) and a
 third, `tool`, which imports a package that no module provides. Standard
 error starts with the go command's own errors and ends with the packages
-that did not load:
+that did not load. That line is the last one in every run that gets past
+the listing, also when the run then ends with an error of its own:
 
 ```
 gnarkspect: go list ./...: exit status 1
@@ -536,12 +537,17 @@ gnarkspect: 2 circuits in 3 packages: 1 with unconstrained inputs, 0 with unused
   found no circuit, then the line that names the packages that did not
   load.
 
-In two cases the run stops at the listing: no package is checked, there is
-no report, standard error has the go command's errors and the exit status
-is 2. One is that no package of the module loaded. The other is that the
-go command lists no package even when it is asked for the ones with
+In three cases the run stops at the listing: no package is checked, there
+is no report, standard error has the go command's errors and the exit
+status is 2. One is that no package of the module loaded. Another is that
+the go command lists no package even when it is asked for the ones with
 errors: a `go.mod` that it says has to be updated
-(`go: updates to go.mod needed`) is such an error.
+(`go: updates to go.mod needed`) is such an error. The third is that a
+package that loaded is of another module, which no run can be given: the
+error that says so follows the go command's
+(`gnarkspect: github.com/consensys/gnark/frontend is not in the module of
+the current directory`), and the line about the packages that did not load
+is not there.
 
 Which errors make the listing fail is the go command's to decide. Go 1.25
 fails the listing above, of three packages, and does not fail the listing
