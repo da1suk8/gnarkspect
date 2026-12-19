@@ -517,7 +517,12 @@ gnarkspect: 2 circuits in 3 packages: 1 with unconstrained inputs, 0 with unused
   joined into one: the error of the package itself when it has one, else
   the first of those of the packages it imports, in the order of their
   text. When there are others, the line ends with how many, as in
-  `(and 2 more)`.
+  `(and 2 more)`. The text is the go command's, and can have the absolute
+  path of a directory in it.
+- An argument that names no package, a directory that is not there or a
+  pattern that matches none, is taken the same way. The go command has no import path for it, so it is
+  named as it was given (`# ./nothere`, and `"package": "./nothere"` with
+  `-json`), and it counts as a package that did not load.
 - How many circuits such a package has is not known. It is one of the
   packages the last line counts, and one of those that could not be checked.
   The last line is there in such a run when the report has one circuit as
