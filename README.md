@@ -100,8 +100,9 @@ with a copy of `go.mod` that has gnarkspect in it (`go test -overlay -modfile`).
 It stops if adding gnarkspect would move the module's gnark.
 
 The exit status is 0 when no input is unconstrained, 1 when one is, and 2 when
-a circuit could not be checked or the `-allow` file has an entry that matches
-nothing. `go run` turns every failure into 1; install the command to get the
+a circuit could not be checked, a package
+[did not load](docs/command.md#a-package-that-does-not-load) or the `-allow`
+file has an entry that matches nothing. `go run` turns every failure into 1; install the command to get the
 status itself, and a shorter line to type:
 
 ```bash
@@ -140,8 +141,9 @@ and set up Go:
 - Name a release, not `@latest`. A release that reports more would otherwise
   fail the job on a day the circuits did not change.
 - The step fails when an input is unconstrained, when a circuit could not be
-  checked, and when the allow file has an entry that matches nothing. `go run`
-  exits with 1 for all three, and the report in the log says which it was. For
+  checked or a package did not load, and when the allow file has an entry
+  that matches nothing. `go run`
+  exits with 1 for all of them, and the report in the log says which it was. For
   the exit status itself, 1 or 2, install the command in the step and run it:
 
   ```yaml
