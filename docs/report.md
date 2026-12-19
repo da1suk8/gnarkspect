@@ -107,14 +107,16 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - After the last package, the command names the types it
   [passed over](#types-that-were-passed-over): the ones that have a `Define`
   method and that it made no circuit of.
-- A run of the command on more than one circuit ends with a line that counts
-  them:
+- A run of the command on more than one circuit, or in which
+  [a package did not load](command.md#a-package-that-does-not-load), ends
+  with a line that counts them:
 
   ```
   gnarkspect: 6 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 1 could not be checked, 1 skipped
   ```
 
-  A circuit that could not be checked is one with an `error:` line. The
+  A circuit that could not be checked is one with an `error:` line, and a
+  package that did not load counts as one. The
   outputs of gnark's own hints and accepted findings are not counted here, and
   `, 1 skipped` is there only when a circuit was
   [left out](command.md#leaving-a-circuit-out).
@@ -174,7 +176,10 @@ because the generated test did not run
 returns: no type of that package is named but those of its external test
 package, and no generic type that a package of the run declares in a
 non-test file, since that function may be the one that returns a circuit of
-it. A package without the function has its types named all the same. A run with `-circuit` is of the
+it. A package that the go command
+[could not load](command.md#a-package-that-does-not-load) may have the
+function, and the run does not know what it returns either: no such generic
+type is named. A package without the function has its types named all the same. A run with `-circuit` is of the
 circuits it names, and has no such lines.
 
 The lines are not findings and not errors. They are not counted in the last

@@ -72,9 +72,13 @@
 // "note: " and says what that finding means under PLONK. -json prints one
 // JSON document in place of the report; see result.go.
 //
+// When the go command cannot load some of the packages, the run checks the
+// others and names each that did not load in the report, as a package with an
+// error; see listPackages.
+//
 // The exit status is 0 when no input is unconstrained, 1 when one is, and 2
-// when a circuit could not be checked or the allow file has an entry that
-// matches nothing. With -mutate it is 1 as well when a public input named
+// when a circuit could not be checked, a package did not load or the allow
+// file has an entry that matches nothing. With -mutate it is 1 as well when a public input named
 // with -output took another value, and 2 when a witness does not solve its
 // circuit or an -output names nothing. A value of a hint that is free on its
 // own is reported and does not change the status, like an output that nothing
@@ -364,7 +368,7 @@ const generatedName = "gnarkspect_generated_test.go"
 // check does the work of one invocation. An error means the run did not get
 // as far as a report for every package; otherwise the returned exit status
 // says what the reports contain.
-func check(o *options, stdout, stderr io.Writer) (int, error) {
+func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	curve, err := curveID(o.curve)
 	if err != nil {
 		return 0, err
@@ -382,9 +386,36 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		}
 	}
 
-	pkgs, err := g.listPackages(o.patterns)
+	listed, err := g.listPackages(o.patterns)
 	if err != nil {
 		return 0, err
+	}
+	// The packages the go command loaded, which are the ones the run is of
+	// from here on. What it knows of the others is that they are there: it
+	// names each in the report, and it does not judge what it would need
+	// them for, an entry of the allow file about one of them among that.
+	var pkgs []*listedPackage
+	// The packages whose GnarkspectCircuits did not say what it accounts
+	// for: one that did not load may have one, and more are found below.
+	unknown := map[string]bool{}
+	for _, p := range listed {
+		if p.notLoaded == "" {
+			pkgs = append(pkgs, p)
+		} else {
+			unknown[p.ImportPath] = true
+		}
+	}
+	if said := notLoadedLine(listed, strings.Join(o.patterns, " ")); said != "" {
+		// The last line of standard error, however the run ends and in one
+		// form, and the exit status that goes with it.
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("%w\ngnarkspect: %s", err, said)
+				return
+			}
+			fmt.Fprintf(stderr, "gnarkspect: %s\n", said)
+			code = exitError
+		}()
 	}
 	// The types that have a Define method and that this run does not make a
 	// circuit of. A run with -circuit is of the circuits it names, and
@@ -403,7 +434,7 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 			inTests[t.Package] = append(inTests[t.Package], t.Name)
 		}
 	}
-	targets, err := chooseTargets(pkgs, o)
+	targets, err := chooseTargets(pkgs, len(listed)-len(pkgs), o)
 	if err != nil {
 		// A module whose circuits are all in test files, or all generic, has
 		// nothing to check as it is. The types that are there are named under
@@ -416,8 +447,9 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		// which has none. It says so here, having no report to say it after.
 		if errors.Is(err, errNoCircuits) && len(o.circuits) == 0 {
 			assignAllowed(allowed, pkgs, nil, o.mutate)
-			allowPassed(allowed, pkgs, passed, passed, newAccounted())
-			lines := passedLines(notAllowed(passed), newSources(pkgs).shown)
+			left := notGiven(passed, newAccounted(), unknown)
+			allowPassed(allowed, pkgs, passed, left, newAccounted())
+			lines := passedLines(notAllowed(left), newSources(pkgs).shown)
 			for _, e := range allowed {
 				if e.stale != "" {
 					lines = append(lines, fmt.Sprintf("%s:%d: %s; delete the line%s", o.allow, e.line, e.stale, e.advice))
@@ -551,19 +583,34 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + testName + "$"}, importPaths)...)
 
 	src := newSources(pkgs)
-	code := exitClean
-	total := tally{packages: len(targets), mutate: o.mutate}
+	// The packages of the report, in the order the go command listed them
+	// in: those with circuits, and among them those that did not load.
+	var reported []*target
+	notLoaded := 0
+	for _, p := range listed {
+		switch {
+		case p.notLoaded != "":
+			reported, notLoaded = append(reported, &target{pkg: p}), notLoaded+1
+		case len(reported)-notLoaded < len(targets) && targets[len(reported)-notLoaded].pkg == p:
+			reported = append(reported, targets[len(reported)-notLoaded])
+		}
+	}
+	code = exitClean
+	total := tally{packages: len(reported), mutate: o.mutate}
 	doc := &jsonReport{Packages: []jsonPackage{}}
 	var notRun []string
 	// The names given with -output that some circuit with a witness has.
 	moved := map[string]bool{}
-	// What each package's GnarkspectCircuits accounts for, and the packages
-	// whose function did not say: it failed, or the generated test that
-	// calls it did not run.
-	given, unknown := newAccounted(), map[string]bool{}
-	for _, t := range targets {
+	// What each package's GnarkspectCircuits accounts for. A package whose
+	// function did not say is one more of unknown: it failed, or the
+	// generated test that calls it did not run.
+	given := newAccounted()
+	for _, t := range reported {
 		res, err := readResult(t.resultFile)
 		switch {
+		case t.pkg.notLoaded != "":
+			// No test was made for it. Its line is an error of the package.
+			res = &packageResult{Errors: []string{t.pkg.notLoaded}}
 		case errors.Is(err, os.ErrNotExist):
 			// The test never got to its last line: it did not build, or it died.
 			res = &packageResult{Errors: []string{"the generated test did not run"}}
@@ -669,9 +716,11 @@ func check(o *options, stdout, stderr io.Writer) (int, error) {
 		}
 		return 0, fmt.Errorf("go test: %v, in %s%s", testErr, strings.Join(notRun, ", "), hint)
 	}
-	// One circuit needs no counting. The line starts like the summary of a
-	// circuit, so a report that is saved as an allow file still reads as one.
-	if total.circuits > 1 && !o.json {
+	// One circuit needs no counting, unless a package did not load: the line
+	// then says that not all was checked. The line starts like the summary
+	// of a circuit, so a report that is saved as an allow file still reads
+	// as one.
+	if (total.circuits > 1 || notLoaded > 0) && !o.json {
 		fmt.Fprintln(stdout, total)
 	}
 	// An entry that stands for nothing is an error and not a note: left in
@@ -709,11 +758,12 @@ func (noCircuits) Error() string { return "" }
 // those circuits, in the one package named. Without, it is every circuit type
 // of every package that has one, and the circuits of every package that gives
 // its own; the others are passed over, so that ./... can be pointed at a whole
-// module.
-func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
+// module. notLoaded is how many packages the run was given besides pkgs,
+// which the go command could not load.
+func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target, error) {
 	if len(o.circuits) > 0 {
-		if len(pkgs) != 1 {
-			return nil, fmt.Errorf("-circuit names circuits of one package, and %s matches %d", strings.Join(o.patterns, " "), len(pkgs))
+		if len(pkgs)+notLoaded != 1 {
+			return nil, fmt.Errorf("-circuit names circuits of one package, and %s matches %d", strings.Join(o.patterns, " "), len(pkgs)+notLoaded)
 		}
 		t := &target{pkg: pkgs[0]}
 		if o.mutate {
@@ -758,7 +808,10 @@ func chooseTargets(pkgs []*listedPackage, o *options) ([]*target, error) {
 	}
 	if len(targets) == 0 {
 		where := pkgs[0].ImportPath
-		if len(pkgs) > 1 {
+		switch {
+		case len(pkgs) > 1 && notLoaded > 0:
+			where = fmt.Sprintf("the %d packages matching %s that loaded", len(pkgs), strings.Join(o.patterns, " "))
+		case len(pkgs) > 1:
 			where = fmt.Sprintf("the %d packages matching %s", len(pkgs), strings.Join(o.patterns, " "))
 		}
 		return nil, fmt.Errorf("%wno type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by %s or named with -circuit", errNoCircuits, where, circuitsFunc)
@@ -2611,76 +2664,164 @@ type listedPackage struct {
 		GoMod string
 	}
 
+	// What the go command says of a package it could not load: Incomplete
+	// that the package or one it imports has an error, and the other two
+	// which errors.
+	Incomplete bool
+	Error      *loadError
+	DepsErrors []*loadError
+
 	// unparsed says that passedOver could not parse a file of the package
 	// itself, and unparsedExternal one of its external test package, so the
 	// types it found there are not all that one may have.
 	unparsed, unparsedExternal bool
+
+	// notLoaded is the line the report has for a package that the run does
+	// not check, because the go command could not load it. It is empty for
+	// every package of a listing that did not fail; see listPackages.
+	notLoaded string
 }
+
+// loadError is an error of the go command about a package: where, when it
+// has a place, and what.
+type loadError struct{ Pos, Err string }
 
 // listPackages resolves the patterns to packages, which all have to be in the
 // module the command is run in: its go.mod is the one that gets copied.
+//
+// When the go command fails the listing, it is asked again for every package
+// with the errors it has (-e). A package counts as loaded when the go command
+// found no error in it or in a package it imports: a circuit is not checked
+// against half a build. Each of the others gets the line a report has for it
+// (notLoaded), and the run goes on with the ones that loaded. The go
+// command's own errors are printed here and now. The listing is an error,
+// with those errors, when there is nothing to go on with: the go command
+// fails again, no package of the module loaded, or it blames no package.
 func (g *goTool) listPackages(patterns []string) ([]*listedPackage, error) {
 	named := strings.Join(patterns, " ")
 	out, err := g.run(nil, append([]string{"list", "-json"}, patterns...)...)
 	if err != nil {
 		// Why a package did not load is on the go command's standard error.
 		// Its standard output is the JSON of the packages it did list,
-		// hundreds of lines for each, and is not shown: someLoaded reads the
-		// packages that loaded out of it.
-		return nil, fmt.Errorf("go list %s: %v\n%s%s", named, err, out.stderr, someLoaded(out.stdout, named))
+		// hundreds of lines for each, and is not shown.
+		stopped := fmt.Errorf("go list %s: %v\n%s", named, err, out.stderr)
+		again, err := g.run(nil, append([]string{"list", "-e", "-json"}, patterns...)...)
+		if err != nil {
+			return nil, stopped
+		}
+		listed, err := decodeListing(again.stdout)
+		if err != nil {
+			return nil, stopped
+		}
+		loaded, broken := 0, 0
+		for _, p := range listed {
+			switch {
+			case p.Incomplete:
+				p.notLoaded = "not checked: the go command could not load the package or one it imports: " + p.loadErrors()
+				broken++
+			case p.Module != nil && p.Module.Main:
+				loaded++
+			}
+		}
+		if loaded == 0 || broken == 0 {
+			return nil, stopped
+		}
+		fmt.Fprintf(g.stderr, "gnarkspect: %s\n", strings.TrimSuffix(stopped.Error(), "\n"))
+		return inModule(listed)
 	}
-	var pkgs []*listedPackage
-	dec := json.NewDecoder(strings.NewReader(out.stdout))
+	listed, err := decodeListing(out.stdout)
+	if err != nil {
+		return nil, fmt.Errorf("go list %s: %v", named, err)
+	}
+	if listed, err = inModule(listed); err != nil {
+		return nil, err
+	}
+	if len(listed) == 0 {
+		return nil, fmt.Errorf("%s matches no packages\n%s", named, out.stderr)
+	}
+	return listed, nil
+}
+
+// decodeListing reads what `go list -json` printed.
+func decodeListing(listing string) ([]*listedPackage, error) {
+	var listed []*listedPackage
+	dec := json.NewDecoder(strings.NewReader(listing))
 	for {
 		p := &listedPackage{}
 		if err := dec.Decode(p); err == io.EOF {
-			break
+			return listed, nil
 		} else if err != nil {
-			return nil, fmt.Errorf("go list %s: %v", named, err)
+			return nil, err
 		}
-		if p.Module == nil || !p.Module.Main || p.Module.GoMod == "" {
-			return nil, fmt.Errorf("%s is not in the module of the current directory", p.ImportPath)
-		}
-		pkgs = append(pkgs, p)
+		listed = append(listed, p)
 	}
-	if len(pkgs) == 0 {
-		return nil, fmt.Errorf("%s matches no packages\n%s", named, out.stderr)
-	}
-	return pkgs, nil
 }
 
-// someLoaded is the end of the error about a listing that failed: what is
-// left to do when the go command loaded some of the packages, and which ones
-// those are, since its errors name only the files that are wrong and not the
-// packages that import them. listing is what `go list -json` printed before
-// it failed. The result is empty when no package in it loaded; after some
-// errors the go command lists none at all. A package of another module is
-// left out: a run that names it stops at the next step.
-func someLoaded(listing, named string) string {
-	var loaded []string
-	dec := json.NewDecoder(strings.NewReader(listing))
-	for {
-		// Incomplete says that the package or one it depends on has an error.
-		var p struct {
-			ImportPath string
-			Incomplete bool
-			Module     *struct{ Main bool }
-		}
-		if err := dec.Decode(&p); err == io.EOF {
-			break
-		} else if err != nil {
-			return ""
-		}
-		if !p.Incomplete && p.Module != nil && p.Module.Main {
-			loaded = append(loaded, p.ImportPath)
+// inModule returns the packages as they are, or the error that one of those
+// to check is not of the module the command is run in.
+func inModule(listed []*listedPackage) ([]*listedPackage, error) {
+	for _, p := range listed {
+		if p.notLoaded == "" && (p.Module == nil || !p.Module.Main || p.Module.GoMod == "") {
+			return nil, fmt.Errorf("%s is not in the module of the current directory", p.ImportPath)
 		}
 	}
-	if len(loaded) == 0 {
+	return listed, nil
+}
+
+// loadErrors is the go command's reason for not loading the package, on one
+// line: the first of its errors and how many others there are. The error of
+// the package itself comes before those of what it imports, which are taken
+// in the order of their text: the go command gives them in an order that
+// changes from run to run.
+func (p *listedPackage) loadErrors() string {
+	text := func(e *loadError) string {
+		reason := e.Err
+		if e.Pos != "" {
+			reason = e.Pos + ": " + reason
+		}
+		// An error of the go command can be of several lines, and a line of
+		// a report that is none of its kinds is not one an allow file reads.
+		return strings.Join(strings.Fields(reason), " ")
+	}
+	var reasons []string
+	for _, e := range p.DepsErrors {
+		reasons = append(reasons, text(e))
+	}
+	sort.Strings(reasons)
+	if p.Error != nil {
+		reasons = append([]string{text(p.Error)}, reasons...)
+	}
+	var distinct []string
+	seen := map[string]bool{}
+	for _, reason := range reasons {
+		if !seen[reason] {
+			seen[reason] = true
+			distinct = append(distinct, reason)
+		}
+	}
+	switch len(distinct) {
+	case 0:
+		return "it gave no reason"
+	case 1:
+		return distinct[0]
+	}
+	return fmt.Sprintf("%s (and %d more)", distinct[0], len(distinct)-1)
+}
+
+// notLoadedLine is the last line of standard error in a run that did not
+// check every package it was given: how many the go command could not load,
+// and which. named is the patterns of the run.
+func notLoadedLine(listed []*listedPackage, named string) string {
+	var paths []string
+	for _, p := range listed {
+		if p.notLoaded != "" {
+			paths = append(paths, p.ImportPath)
+		}
+	}
+	if len(paths) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Nothing was checked: the run stops when the go command cannot load a package it is given. "+
-		"It loaded %d of the packages matching %s; a run that names those and not the rest does not stop here:\n%s",
-		len(loaded), named, strings.Join(loaded, " "))
+	return fmt.Sprintf("not checked: %d of the %d packages matching %s did not load: %s", len(paths), len(listed), named, strings.Join(paths, " "))
 }
 
 // namedPackage is what the go command says about an import path: the name of
