@@ -423,7 +423,8 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 - A circuit that could not be checked has `errors` in their place: the text of
   its `error:` lines. A circuit that was [left out](#leaving-a-circuit-out)
   has `"skipped": true`, and the `reason` if the file gives one. A package has
-  `errors` of its own when its `GnarkspectCircuits` could not be used.
+  `errors` of its own when its `GnarkspectCircuits` could not be used, and
+  when the go command [could not load it](#a-package-that-does-not-load).
 - A finding has its `check`; the `kind` of its wire, which is `public`,
   `secret` or `hint output`; the `name` of the input or of the hint function;
   the `wire`; and its `key`, which is what `Report.Allow` takes. A hint output
@@ -479,51 +480,78 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 ## A package that does not load
 
 The command first has the go command list the packages it is given
-(`go list`). When the go command exits with an error there, the run stops:
-no package is checked, there is no report, and the exit status is 2.
-Standard error has the go command's own errors, which say what is wrong
-and often what to run.
+(`go list`). When the go command exits with an error there, the run checks
+the packages that loaded and names each of the others in the report as not
+checked, with the go command's reason. The exit status is 2, whatever the
+report says of the packages that were checked.
 
-When the go command listed packages of the module that loaded, two more
-lines follow its errors and name them. A module with three packages, one
-of which imports a package that no module provides, prints this:
+A module has the two packages of the report under
+[Circuits that have to be set up](#circuits-that-have-to-be-set-up) and a
+third, `tool`, which imports a package that no module provides. Standard
+error starts with the go command's own errors and ends with the packages
+that did not load:
 
 ```
 gnarkspect: go list ./...: exit status 1
 tool/gen.go:3:8: no required module provides package example.org/zkapp/gone; to add it:
 	go get example.org/zkapp/gone
-Nothing was checked: the run stops when the go command cannot load a package it is given. It loaded 2 of the packages matching ./...; a run that names those and not the rest does not stop here:
-example.org/zkapp/circuit example.org/zkapp/merkle
+gnarkspect: not checked: 1 of the 3 packages matching ./... did not load: example.org/zkapp/tool
 ```
 
-The last line has the import paths of all of them, with a space between
-two, as arguments of the next run take them. A package is among them when
-it is one of the module and the go command found no error in it or in a
-package it imports: a package that imports `tool` is not, though the go
-command's errors do not name it. So when the package that does not load is
-not one to check, a tool or an example, a run of the packages of that line
-gets past the listing:
+The report is the one of the two packages, then the third with its line,
+and the last line counts it:
 
-```bash
-go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@latest example.org/zkapp/circuit example.org/zkapp/merkle
+```
+# example.org/zkapp/tool
+error: not checked: the go command could not load the package or one it imports: tool/gen.go:3:8: no required module provides package example.org/zkapp/gone; to add it: go get example.org/zkapp/gone
+gnarkspect: 2 circuits in 3 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 1 could not be checked
 ```
 
-The two lines are not there when the go command listed no package of the
-module that loaded. After some errors it lists none at all: a `go.mod`
-that it says has to be updated (`go: updates to go.mod needed`) is one,
-and a file that does not start with a `package` line is another. That says
-nothing about whether a run of fewer packages would get further.
+- A package loaded when the go command found no error in it or in a package
+  it imports. A package that imports `tool` is not checked either, and its
+  line has the error of `tool`.
+- A package that did not load has one `error:` line, under its `#` line, in
+  the place the go command listed it at among the others. The line has one
+  error the go command has about the package, with the lines of that error
+  joined into one: the error of the package itself when it has one, else
+  the first of those of the packages it imports, in the order of their
+  text. When there are others, the line ends with how many, as in
+  `(and 2 more)`.
+- How many circuits such a package has is not known. It is one of the
+  packages the last line counts, and one of those that could not be checked.
+  The last line is there in such a run when the report has one circuit as
+  well. As in any run, it is not there when a generated test did not run.
+- With `-json`, the package is in `packages` with the line in its `errors`
+  and with no circuits, and `summary` counts it as the last line does.
+- An entry of the [allow file](#accepting-a-finding) about a package that
+  did not load is not judged, like one about a package the run was not
+  given. An entry about a package that loaded is judged as in any run.
+- A package that did not load may have a `GnarkspectCircuits`, and the run
+  does not know what that returns. So the generic types that the other
+  packages declare in non-test files are not named as
+  [passed over](report.md#types-that-were-passed-over), as when a function
+  did not return.
+- When no package that loaded has a circuit to check, the run has no report.
+  Standard error has the go command's errors, then the error of a run that
+  found no circuit, then the line that names the packages that did not
+  load.
+
+The run stops at the listing, as a run with no package to go on with: no
+package is checked, there is no report, standard error has the go command's
+errors and the exit status is 2, in two cases. One is that no package of
+the module loaded. The other is that the go command lists no package even
+when it is asked for the ones with errors: a `go.mod` that it says has to
+be updated (`go: updates to go.mod needed`) is such an error.
 
 Which errors make the listing fail is the go command's to decide. Go 1.25
 fails the listing above, of three packages, and does not fail the listing
 of `./tool` alone. Nor does the listing load what a test file imports. So
-a run of packages that were listed can still stop at a later step, when
-gnarkspect is added and the packages that have a circuit are loaded again,
-with their test files. With that go command, a package with a circuit
-that is given alone and has such an import, or that has one in a test
-file, ends there with the go command's errors of that step
-(`gnarkspect: go list: exit status 1`), without the two lines and with
-nothing checked.
+a run can still stop at a later step, when gnarkspect is added and the
+packages that have a circuit are loaded again, with their test files. With
+that go command, a package with a circuit that is given alone and has such
+an import, or that has one in a test file, ends there with the go command's
+errors of that step (`gnarkspect: go list: exit status 1`) and with nothing
+checked, also when other packages loaded.
 
 ## What the command does not do yet
 
