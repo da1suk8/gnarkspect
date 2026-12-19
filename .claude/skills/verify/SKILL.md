@@ -43,8 +43,9 @@ a time limit that allows for both. The header of the script says where the
 runs are written down, and that after 30 minutes of waiting a command runs
 next to whatever is running.
 
-Why two kinds, measured on the 16 processors these sessions share: three
-`go test ./...` at once took 174 s each, no longer than one. Next to
+Why two kinds, measured on the 16 processors these sessions share, while
+other sessions were working: three `go test ./...` at once took 174 s each,
+where one took 209 s minutes before. Next to
 comparisons with the last release a `go test ./...` hardly moves: started
 with two of them it ended 150 s after they did, and of 14 runs that had
 comparisons next to them 9 were stopped by the ten minutes the go command

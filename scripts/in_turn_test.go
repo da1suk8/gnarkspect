@@ -124,12 +124,18 @@ func (u *turns) start(name string, env []string, args ...string) *run {
 	return r
 }
 
+// untilFile is a shell loop that ends when the file $1.go is there. It ends
+// by itself as well, after some minutes: a test binary that is stopped
+// before its cleanup leaves its commands behind, and they hold the run of
+// whatever the tests were started through.
+const untilFile = `i=0; while [ ! -e "$1.go" ] && [ "$i" -lt 4800 ]; do sleep 0.05; i=$((i + 1)); done`
+
 // hold starts a command through in-turn.pl that writes <name>.started when
 // it runs, then waits until release(name), then ends. With heavy it is
 // started with -heavy.
 func (u *turns) hold(name string, heavy bool, env ...string) *run {
 	u.t.Helper()
-	args := []string{"sh", "-c", `: > "$1.started"; while [ ! -e "$1.go" ]; do sleep 0.05; done`, "sh", name}
+	args := []string{"sh", "-c", `: > "$1.started"; ` + untilFile, "sh", name}
 	if heavy {
 		args = append([]string{"-heavy"}, args...)
 	}
@@ -308,6 +314,133 @@ func TestInTurnTwoHeavyAtOnce(t *testing.T) {
 	}
 }
 
+func TestInTurnHeavyBehindEarlierHeavy(t *testing.T) {
+	u := newTurns(t)
+	a := u.hold("a", true)
+	u.untilStarted(a)
+	b := u.hold("b", true)
+	u.untilStarted(b)
+	third := u.hold("third", true)
+	u.untilWaiting(third, "heavy, pid ")
+	fourth := u.hold("fourth", true)
+	u.untilWaiting(fourth, "waiting before this one: heavy, pid ")
+
+	// One place comes free. It is the third's, however often the fourth
+	// asks: the fourth is still waiting when the third has it.
+	u.release("a")
+	u.untilStarted(third)
+	if u.started("fourth") {
+		t.Fatal("the fourth heavy run started next to two others")
+	}
+	u.release("b")
+	u.untilStarted(fourth)
+}
+
+func TestInTurnSaysAgainEveryMinute(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for more than a minute")
+	}
+	u := newTurns(t)
+	holder := u.hold("holder", true)
+	u.untilStarted(holder)
+	waiting := u.hold("waiting", false)
+	u.untilWaiting(waiting, "heavy, pid ")
+	until(t, `waiting saying "still waiting after"`, func() bool {
+		return strings.Contains(waiting.stderr.String(), "\nin-turn: still waiting after 6")
+	}, waiting)
+	if got := strings.Count(waiting.stderr.String(), "in-turn: "); got != 2 {
+		t.Errorf("after a minute of waiting there are %d lines, want the first and one more:\n%s", got, waiting.stderr.String())
+	}
+	u.release("holder")
+	u.untilStarted(waiting)
+}
+
+// runFiles are the files of runs in the directory of the test.
+func (u *turns) runFiles() []string {
+	u.t.Helper()
+	entries, err := os.ReadDir(u.dir)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Name() != "list" {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
+func TestInTurnFileOfARunThatIsOverIsRemoved(t *testing.T) {
+	u := newTurns(t)
+	if got := u.start("one", nil, "true").status(); got != 0 {
+		t.Fatalf("one: exit status %d", got)
+	}
+	// Nothing runs after the command to take its file away.
+	one := u.runFiles()
+	if len(one) != 1 || !strings.HasSuffix(one[0], ".light.running") {
+		t.Fatalf("after one run the directory has %q, want the file of that run", one)
+	}
+	// The next run does, also for a run that was killed while it waited.
+	killed := filepath.Join(u.dir, "000000000000001-0000001.heavy.waiting")
+	if err := os.WriteFile(killed, []byte("pid 1, a run that was killed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	two := u.start("two", nil, "-heavy", "true")
+	if got := two.status(); got != 0 {
+		t.Fatalf("two: exit status %d", got)
+	}
+	two.silent()
+	got := u.runFiles()
+	if len(got) != 1 || got[0] == one[0] || !strings.HasSuffix(got[0], ".heavy.running") {
+		t.Errorf("after the second run the directory has %q, want only the file of the second run", got)
+	}
+}
+
+func TestInTurnListHeldByAnotherRun(t *testing.T) {
+	u := newTurns(t)
+	if err := os.MkdirAll(u.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// What a run does for a moment, held for as long as the test wants: the
+	// state of a run that was stopped in that moment.
+	locker := exec.Command("perl", "-e", `
+		use Fcntl ':flock';
+		open(my $list, '+>>', $ARGV[0]) or die "$ARGV[0]: $!";
+		flock($list, LOCK_EX) or die "flock: $!";
+		open(my $started, '>', 'locker.started') or die "locker.started: $!";
+		close $started;
+		for (1 .. 4800) { last if -e 'locker.go'; select(undef, undef, undef, 0.05); }
+	`, filepath.Join(u.dir, "list"))
+	locker.Dir = u.tmp
+	if err := locker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		u.release("locker")
+		locker.Wait()
+	})
+	until(t, "the list locked", func() bool { return u.started("locker") })
+
+	// With the usual limit a run says what it waits for and goes on waiting.
+	patient := u.hold("patient", false)
+	listHeld := "in-turn: waiting for " + filepath.Join(u.dir, "list") + ", which another run holds\n"
+	until(t, "patient saying that the list is held", func() bool {
+		return strings.Contains(patient.stderr.String(), listHeld)
+	}, patient)
+	// With a limit that is over by then, it runs.
+	impatient := u.hold("impatient", false, "GNARKSPECT_TURN_WAIT=1")
+	u.untilStarted(impatient)
+	if s := impatient.stderr.String(); !strings.Contains(s, "/list has been held for ") || !strings.HasSuffix(s, " s by another run; running without waiting\n") {
+		t.Errorf("impatient ran while the list was held without saying so:\n%s", s)
+	}
+	if u.started("patient") {
+		t.Fatal("patient ran while the list was held, long before its limit")
+	}
+	u.release("locker")
+	u.untilStarted(patient)
+}
+
 func TestInTurnHeavyAndLightNotAtOnce(t *testing.T) {
 	u := newTurns(t)
 	light := u.hold("light", false)
@@ -387,7 +520,7 @@ func TestInTurnProcessLeftBehindCounts(t *testing.T) {
 	u := newTurns(t)
 	// The command ends at once and leaves a process that goes on.
 	parent := u.start("parent", nil, "-heavy", "sh", "-c",
-		`(while [ ! -e left.go ]; do sleep 0.05; done) > /dev/null 2>&1 &`)
+		`(`+untilFile+`) > /dev/null 2>&1 &`, "sh", "left")
 	if got := parent.status(); got != 0 {
 		t.Fatalf("parent: exit status %d", got)
 	}
@@ -401,7 +534,7 @@ func TestInTurnRunsAnywayAfterTheLimit(t *testing.T) {
 	u := newTurns(t)
 	holder := u.hold("holder", true)
 	u.untilStarted(holder)
-	impatient := u.hold("impatient", false, "GNARKSPECT_TURN_WAIT=1")
+	impatient := u.hold("impatient", false, "GNARKSPECT_TURN_WAIT=2")
 	u.untilStarted(impatient)
 	s := impatient.stderr.String()
 	if !strings.Contains(s, "in-turn: waiting for: heavy, pid ") || !strings.Contains(s, " s and runs now, next to: heavy, pid ") {
@@ -473,7 +606,7 @@ func TestInTurnWithoutADirectory(t *testing.T) {
 
 func TestInTurnSignalReachesTheCommand(t *testing.T) {
 	u := newTurns(t)
-	r := u.start("r", nil, "sh", "-c", `trap 'exit 9' TERM; : > r.started; while :; do sleep 0.05; done`)
+	r := u.start("r", nil, "sh", "-c", `trap 'exit 9' TERM; : > r.started; `+untilFile, "sh", "r")
 	u.untilStarted(r)
 	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

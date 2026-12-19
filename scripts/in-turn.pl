@@ -48,7 +48,9 @@
 #
 # This never keeps a check from running. If the directory cannot be made or
 # written to, the command runs at once, and so it does after 30 minutes of
-# waiting, next to whatever is running; both are said on standard error.
+# waiting, next to whatever is running; both are said on standard error. A
+# run that waits because another one was stopped in the moment it read the
+# files says that too, and runs after the same time.
 # GNARKSPECT_TURN_WAIT=<seconds> sets another time than 30 minutes.
 #
 # Exit status: the command's. 2 when no command is given or an option is
@@ -170,11 +172,26 @@ run()
 my $kind  = $heavy ? 'heavy' : 'light';
 my $stamp = sprintf '%015d-%07d', Time::HiRes::time() * 1000, $$;
 
+my $start = time;
+
+# The lock on "list" is asked for again and again and never waited in: a run
+# that was stopped while it held it must not stop this one for good, or
+# without a word.
 sub with_list {
     my ($do) = @_;
     open( my $list, '+>>', "$dir/list" )
       or without_turn("cannot open $dir/list: $!");
-    flock( $list, LOCK_EX ) or without_turn("cannot lock $dir/list: $!");
+    my ( $asked, $told ) = ( time, 0 );
+    until ( flock( $list, LOCK_EX | LOCK_NB ) ) {
+        my $waited = time - $asked;
+        without_turn("$dir/list has been held for $waited s by another run")
+          if $waited >= 5 && time - $start >= $limit;
+        if ( $waited >= 5 && !$told ) {
+            say_err("waiting for $dir/list, which another run holds");
+            $told = 1;
+        }
+        Time::HiRes::sleep(0.05);
+    }
     my @result = $do->();
     close $list;
     return @result;
@@ -260,8 +277,7 @@ sub shown {
     return join( '; ', @way ) . $more;
 }
 
-my $start = time;
-my $said  = 0;
+my $said = 0;
 while ( my @way = in_the_way(0) ) {
     my $waited = time - $start;
     if ( $waited >= $limit ) {
