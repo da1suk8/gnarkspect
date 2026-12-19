@@ -19,6 +19,42 @@ toolchain for the releases that need one; later runs use the module cache. It
 fails with `GOTOOLCHAIN=local`. CI sets `GOTOOLCHAIN=auto`, which is also the
 go command's default.
 
+Other sessions run the same checks on the same machine, each in its own
+checkout. Outside CI, start the checks that take minutes through
+`scripts/in-turn.pl`, and the comparison with the last release with `-heavy`:
+
+```bash
+scripts/in-turn.pl go test ./...
+scripts/in-turn.pl scripts/test-gnark-versions.sh v0.16.0
+scripts/in-turn.pl -heavy scripts/compare-with-release.sh
+```
+
+It decides when the command starts and nothing else: the command, its
+output and its exit status are what they are without it, and it prints
+nothing when there is nothing to wait for. Commands started without `-heavy`
+run next to each other. A command started with `-heavy` runs next to at most
+one other such command and never next to one started without it. They are
+served in the order they asked. While a command waits, the script says so on
+standard error, with the commands it waits for. A check that waits has not
+run: waiting is not a result, and not a reason to skip the check or to start
+it without the script. The wait is not in the times of the table below and
+can be longer than the check, so start the command in the background or with
+a time limit that allows for both. The header of the script says where the
+runs are written down, and that after 30 minutes of waiting a command runs
+next to whatever is running.
+
+Why two kinds, measured on the 16 processors these sessions share: three
+`go test ./...` at once took 174 s each, no longer than one. Next to
+comparisons with the last release a `go test ./...` hardly moves: started
+with two of them it ended 150 s after they did, and of 14 runs that had
+comparisons next to them 9 were stopped by the ten minutes the go command
+gives a package, a failure that says nothing about the change. Two
+comparisons at once took 310 s each where one took 250 s. With four
+comparisons and three `go test ./...` started within 150 s of each other,
+all seven passed through the script, the tests 603 s after they were asked
+for and the last comparison after 1066 s; without it the comparisons were
+done after 608 s and the three `go test ./...` were stopped.
+
 ## Doctor
 
 ```bash
