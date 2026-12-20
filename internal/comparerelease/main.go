@@ -11,7 +11,10 @@
 // directory, with the same arguments and environment, and the working tree's
 // command leaves the files under that directory as they were. Each call for
 // which that does not hold is printed. <tag> is the newest tag reachable from
-// HEAD when none is given.
+// HEAD when none is given. The one thing of the output not compared is the
+// number in the name of the command's own temporary directory,
+// gnarkspect-<number>: the go command prints that path in some messages,
+// depending on where the temporary directory is, and the number is random.
 //
 // How: it unpacks <tag> with git archive, copies the working tree as it is on
 // disk (the files git lists, tracked or not ignored) and builds cmd/gnarkspect
@@ -20,7 +23,8 @@
 // cmd/gnarkspect/main.go to runInRelease and adds calls_test.go.txt as a test
 // file, whose run calls runInRelease and then the working tree's command.
 // Then it runs go test -json ./cmd/gnarkspect in that copy and reads what
-// each call got.
+// each call got. Every command it runs has TMPDIR set to a directory inside
+// its own, and GOTMPDIR unset, so that what they leave there goes with it.
 //
 // What it does not claim:
 //   - calls no test of <tag> makes, such as a flag or a case added since. The
@@ -39,8 +43,9 @@
 // copy or build, the tests of <tag> failed in their own tree (unless the
 // working tree's command changed files, which can be why), no call was made,
 // the working tree's command could not be run on a call, or an interrupt, a
-// terminate, a hang-up or a broken pipe stopped it. It removes its files in
-// every case but a signal a program cannot catch.
+// terminate, a hang-up or a broken pipe stopped it. It removes its files, and
+// what the commands it ran left in their temporary directory, in every case
+// but a signal a program cannot catch.
 package main
 
 import (
@@ -119,7 +124,11 @@ func compareMain(args []string, stdout, stderr io.Writer) int {
 	}
 	defer os.RemoveAll(tmp)
 
-	c := &comparison{r: r, tmp: tmp, stdout: stdout, stderr: stderr}
+	c, err := newComparison(r, tmp, stdout, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "comparerelease: %v\n", err)
+		return 2
+	}
 	code := c.compare(fs.Arg(0))
 	if s := r.stoppedBy(); s != nil {
 		fmt.Fprintf(stderr, "comparerelease: stopped by %v; the comparison was not finished\n", s)
@@ -131,7 +140,18 @@ func compareMain(args []string, stdout, stderr io.Writer) int {
 type comparison struct {
 	r              *runner
 	tmp            string
+	env            []string
 	stdout, stderr io.Writer
+}
+
+// newComparison makes a comparison that keeps its files in tmp, and the
+// temporary files of what it runs in tmp/tmp.
+func newComparison(r *runner, tmp string, stdout, stderr io.Writer) (*comparison, error) {
+	tmpdir := filepath.Join(tmp, "tmp")
+	if err := os.Mkdir(tmpdir, 0o755); err != nil {
+		return nil, err
+	}
+	return &comparison{r: r, tmp: tmp, env: commandEnv(os.Environ(), tmpdir), stdout: stdout, stderr: stderr}, nil
 }
 
 func (c *comparison) compare(base string) int {
@@ -214,7 +234,7 @@ func (c *comparison) fail(format string, args ...interface{}) int {
 func (c *comparison) output(dir, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	cmd.Env = goEnv()
+	cmd.Env = c.env
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	if err := c.r.run(cmd); err != nil {
@@ -231,7 +251,7 @@ func (c *comparison) output(dir, name string, args ...string) (string, error) {
 func (c *comparison) goTest(dir, pkg, bin, records string) (testRun, error) {
 	cmd := exec.Command("go", "test", "-count=1", "-json", "-timeout=60m", pkg)
 	cmd.Dir = dir
-	cmd.Env = append(goEnv(), "GNARKSPECT_COMPARE_BIN="+bin, "GNARKSPECT_COMPARE_OUT="+records)
+	cmd.Env = append(append([]string(nil), c.env...), "GNARKSPECT_COMPARE_BIN="+bin, "GNARKSPECT_COMPARE_OUT="+records)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	err := c.r.run(cmd)
@@ -245,18 +265,19 @@ func (c *comparison) goTest(dir, pkg, bin, records string) (testRun, error) {
 	return tested, nil
 }
 
-// goEnv is the environment of every command the tool runs: its own, without
-// what would change how the go command builds or what the tests run.
-func goEnv() []string {
+// commandEnv is the environment of every command the tool runs: environ
+// without what would change how the go command builds or what the tests run,
+// and with tmpdir as the temporary directory.
+func commandEnv(environ []string, tmpdir string) []string {
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range environ {
 		switch strings.SplitN(kv, "=", 2)[0] {
-		case "GOFLAGS", "GOWORK", "GNARKSPECT_WANT_GNARK", "GNARKSPECT_COMPARE_BIN", "GNARKSPECT_COMPARE_OUT":
+		case "GOFLAGS", "GOWORK", "GOTMPDIR", "TMPDIR", "GNARKSPECT_WANT_GNARK", "GNARKSPECT_COMPARE_BIN", "GNARKSPECT_COMPARE_OUT":
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "GOWORK=off")
+	return append(env, "GOWORK=off", "TMPDIR="+tmpdir)
 }
 
 func isLibModule(dir string) bool {

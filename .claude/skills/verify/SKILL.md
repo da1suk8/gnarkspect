@@ -67,8 +67,9 @@ newest tag reachable from `HEAD`, in a copy of that tag, and has each call
 they make to the command answered twice: by the release, as its tests
 expect, and right after by the command built from the working tree, in the
 same directory with the same arguments and environment. It prints each call
-whose exit status, stdout or stderr differ, or after which the working
-tree's command left files changed, then
+whose exit status, stdout or stderr differ (all but the random number in the
+name of the command's temporary directory, `gnarkspect-<number>`), or after
+which the working tree's command left files changed, then
 `N of M calls the same, made by K tests of <tag>`. It exits with 0 when every
 call is the same, with 1 when one differs and with 2 when it could not
 compare. `go run` turns every failure into 1, so read the line

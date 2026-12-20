@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -117,12 +118,26 @@ func lastLines(s string, n int) string {
 	return out
 }
 
+// tmpName is the name of the command's own temporary directory
+// (os.MkdirTemp("", "gnarkspect-")). The go command prints its path in some
+// messages, depending on where the temporary directory is, and its number is
+// random, so it is not compared.
+var tmpName = regexp.MustCompile(`\bgnarkspect-[0-9]+\b`)
+
+// comparable is r without the number in tmpName.
+func comparable(r result) result {
+	r.Stdout = tmpName.ReplaceAllString(r.Stdout, "gnarkspect-N")
+	r.Stderr = tmpName.ReplaceAllString(r.Stderr, "gnarkspect-N")
+	return r
+}
+
 // report prints each call whose answers differ, then how many were the same,
 // and returns the exit status.
 func report(stdout, stderr io.Writer, base string, recs []record, t testRun) int {
 	same, couldNot, changed := 0, 0, false
 	tests := map[string]bool{}
 	for _, rec := range recs {
+		release, checkout := comparable(rec.Release), comparable(rec.Checkout)
 		name := t.tests[rec.Call]
 		if name == "" {
 			name = fmt.Sprintf("call %d", rec.Call)
@@ -133,15 +148,15 @@ func report(stdout, stderr io.Writer, base string, recs []record, t testRun) int
 		case rec.Error != "":
 			couldNot++
 			fmt.Fprintf(stdout, "NOT RUN %s: %s\n    %s\n", name, showArgs(rec.Args), rec.Error)
-		case rec.Release == rec.Checkout && len(rec.Changed) == 0:
+		case release == checkout && len(rec.Changed) == 0:
 			same++
 		default:
 			fmt.Fprintf(stdout, "DIFFERS %s: %s\n", name, showArgs(rec.Args))
-			if rec.Release.Code != rec.Checkout.Code {
-				fmt.Fprintf(stdout, "    exit status %d, and %d from the working tree\n", rec.Release.Code, rec.Checkout.Code)
+			if release.Code != checkout.Code {
+				fmt.Fprintf(stdout, "    exit status %d, and %d from the working tree\n", release.Code, checkout.Code)
 			}
-			printDiff(stdout, "stdout", rec.Release.Stdout, rec.Checkout.Stdout)
-			printDiff(stdout, "stderr", rec.Release.Stderr, rec.Checkout.Stderr)
+			printDiff(stdout, "stdout", release.Stdout, checkout.Stdout)
+			printDiff(stdout, "stderr", release.Stderr, checkout.Stderr)
 			if len(rec.Changed) > 0 {
 				changed = true
 				fmt.Fprintf(stdout, "    files the working tree's command changed: %s\n", strings.Join(rec.Changed, ", "))

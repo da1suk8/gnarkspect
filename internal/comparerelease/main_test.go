@@ -131,7 +131,10 @@ func TestCallsFile(t *testing.T) {
 	}
 	t.Setenv("GNARKSPECT_COMPARE_FAKE", "1")
 	records := filepath.Join(t.TempDir(), "calls.jsonl")
-	c := &comparison{r: &runner{running: map[*exec.Cmd]bool{}}}
+	c, err := newComparison(&runner{running: map[*exec.Cmd]bool{}}, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tested, err := c.goTest(dir, ".", bin, records)
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +193,13 @@ func TestReport(t *testing.T) {
 		Checkout: result{Code: 1, Stdout: "a\nB\nc\n", Stderr: "e\n"}}
 	notRun := record{Call: 3, Args: []string{"x"}, Error: "fork/exec gnarkspect: no such file"}
 	changed := record{Call: 4, Args: []string{"y"}, Changed: []string{"go.mod"}}
-	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x"}
+	tmpOnly := record{Call: 5, Args: []string{"z"},
+		Release:  result{Code: 2, Stderr: "../../gnarkspect-3363361678/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"},
+		Checkout: result{Code: 2, Stderr: "../../gnarkspect-107120899/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"}}
+	tmpAndMore := record{Call: 6, Args: []string{"w"},
+		Release:  result{Code: 2, Stderr: "/tmp/gnarkspect-1/pkg0/a.go:1:1: x\n"},
+		Checkout: result{Code: 2, Stderr: "/tmp/gnarkspect-22/pkg0/a.go:1:1: y\n"}}
+	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x", 5: "TestD", 6: "TestE"}
 
 	for _, tc := range []struct {
 		name   string
@@ -220,6 +229,13 @@ func TestReport(t *testing.T) {
 				"    files the working tree's command changed: go.mod\n" +
 				"1 of 2 calls the same, made by 2 tests of v1\n",
 			"comparerelease: the tests of v1 failed after the working tree's command changed files\n"},
+		{"only the number of the command's temporary directory differs", []record{tmpOnly}, true, 0,
+			"1 of 1 calls the same, made by 1 test of v1\n", ""},
+		{"the number of the temporary directory and more differ", []record{tmpAndMore}, true, 1,
+			"DIFFERS TestE: gnarkspect w\n" +
+				"    stderr - /tmp/gnarkspect-N/pkg0/a.go:1:1: x\n" +
+				"    stderr + /tmp/gnarkspect-N/pkg0/a.go:1:1: y\n" +
+				"0 of 1 calls the same, made by 1 test of v1\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
@@ -234,6 +250,15 @@ func TestReport(t *testing.T) {
 				t.Errorf("stderr\n%s\nwant\n%s", stderr.String(), tc.stderr)
 			}
 		})
+	}
+}
+
+func TestCommandEnv(t *testing.T) {
+	got := commandEnv([]string{"PATH=/bin", "GOFLAGS=-trimpath", "TMPDIR=/var/tmp", "GOTMPDIR=/x", "GOWORK=/w/go.work",
+		"GNARKSPECT_WANT_GNARK=v0.16.0", "GNARKSPECT_COMPARE_BIN=b", "GNARKSPECT_COMPARE_OUT=o", "HOME=/h"}, "/t/tmp")
+	want := []string{"PATH=/bin", "HOME=/h", "GOWORK=off", "TMPDIR=/t/tmp"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("commandEnv = %q, want %q", got, want)
 	}
 }
 
