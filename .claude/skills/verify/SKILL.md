@@ -70,7 +70,8 @@ same directory with the same arguments and environment. It prints each call
 whose exit status, stdout or stderr differ (all but the random number in a
 path to the command's temporary directory, `gnarkspect-<number>`, inside the
 temporary directory the tool gives it), or after which the working tree's
-command left files changed, then
+command left a file or directory under the call's directory added, removed
+or changed, then
 `N of M calls the same, made by K tests of <tag>`. It exits with 0 when every
 call is the same, with 1 when one differs and with 2 when it could not
 compare. `go run` turns every failure into 1, so read the line

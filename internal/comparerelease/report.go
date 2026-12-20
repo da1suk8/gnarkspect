@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -24,6 +25,7 @@ type result struct {
 type record struct {
 	Call     int      `json:"call"`
 	Args     []string `json:"args"`
+	Dir      string   `json:"dir"`
 	Release  result   `json:"release"`
 	Checkout result   `json:"checkout"`
 	Changed  []string `json:"changed"`
@@ -120,26 +122,32 @@ func lastLines(s string, n int) string {
 }
 
 // tmpNames matches a path to a directory gnarkspect-<number> in tmpdir, the
-// temporary directory the tool gives the commands it runs. A directory there
-// with that name is the command's own (os.MkdirTemp("", "gnarkspect-")), the
-// go command prints its path in some messages, and its number is random. The
-// path is matched as it is written: from tmpdir, or from tmpdir with its
-// links resolved, or relative, as one or more ../ followed by the end of
-// either of the two.
-func tmpNames(tmpdir string) *regexp.Regexp {
-	dirs := []string{filepath.ToSlash(tmpdir)}
-	if resolved, err := filepath.EvalSymlinks(tmpdir); err == nil && resolved != tmpdir {
-		dirs = append(dirs, filepath.ToSlash(resolved))
-	}
-	alternatives := []string{`(?:\.\./)+`}
-	for _, dir := range dirs {
-		alternatives = append(alternatives, regexp.QuoteMeta(dir+"/"))
-		parts := strings.Split(strings.Trim(dir, "/"), "/")
-		for i := range parts {
-			alternatives = append(alternatives, `(?:\.\./)+`+regexp.QuoteMeta(strings.Join(parts[i:], "/")+"/"))
+// temporary directory the tool gives the commands it runs, as a call made in
+// dir prints it. A directory there with that name is the command's own
+// (os.MkdirTemp("", "gnarkspect-")), the go command prints its path in some
+// messages, and its number is random. The path is matched whole, not as the
+// end of a longer one: tmpdir in full, as given or with its links resolved,
+// or the relative path from dir to it, as filepath.Rel gives it.
+func tmpNames(tmpdir, dir string) *regexp.Regexp {
+	prefixes := map[string]bool{}
+	add := func(base, target string) {
+		prefixes[filepath.ToSlash(target)+"/"] = true
+		if rel, err := filepath.Rel(base, target); err == nil && base != "" {
+			prefixes[filepath.ToSlash(rel)+"/"] = true
 		}
 	}
-	return regexp.MustCompile(`(` + strings.Join(alternatives, "|") + `)gnarkspect-[0-9]+\b`)
+	add(dir, tmpdir)
+	resolvedTmp, err1 := filepath.EvalSymlinks(tmpdir)
+	resolvedDir, err2 := filepath.EvalSymlinks(dir)
+	if err1 == nil && err2 == nil {
+		add(resolvedDir, resolvedTmp)
+	}
+	var alternatives []string
+	for p := range prefixes {
+		alternatives = append(alternatives, regexp.QuoteMeta(p))
+	}
+	sort.Strings(alternatives)
+	return regexp.MustCompile(`(?m)(^|[^\w./-])(` + strings.Join(alternatives, "|") + `)gnarkspect-[0-9]+\b`)
 }
 
 // compared is what of a result is compared: its exit status, and its output
@@ -153,18 +161,19 @@ type compared struct {
 func comparable(r result, names *regexp.Regexp) compared {
 	c := compared{Code: r.Code, Stdout: string(r.Stdout), Stderr: string(r.Stderr)}
 	if names != nil {
-		c.Stdout = names.ReplaceAllString(c.Stdout, "${1}gnarkspect-N")
-		c.Stderr = names.ReplaceAllString(c.Stderr, "${1}gnarkspect-N")
+		c.Stdout = names.ReplaceAllString(c.Stdout, "${1}${2}gnarkspect-N")
+		c.Stderr = names.ReplaceAllString(c.Stderr, "${1}${2}gnarkspect-N")
 	}
 	return c
 }
 
 // report prints each call whose answers differ, then how many were the same,
 // and returns the exit status.
-func report(stdout, stderr io.Writer, base string, recs []record, t testRun, names *regexp.Regexp) int {
+func report(stdout, stderr io.Writer, base string, recs []record, t testRun, tmpdir string) int {
 	same, couldNot, changed := 0, 0, false
 	tests := map[string]bool{}
 	for _, rec := range recs {
+		names := tmpNames(tmpdir, rec.Dir)
 		release, checkout := comparable(rec.Release, names), comparable(rec.Checkout, names)
 		name := t.tests[rec.Call]
 		if name == "" {

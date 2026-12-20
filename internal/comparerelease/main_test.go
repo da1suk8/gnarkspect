@@ -34,6 +34,14 @@ func TestMain(m *testing.M) {
 		if err := os.WriteFile("written", nil, 0o644); err != nil {
 			panic(err)
 		}
+	case len(args) == 1 && args[0] == "mkdir":
+		if err := os.Mkdir("made", 0o755); err != nil {
+			panic(err)
+		}
+	case len(args) == 1 && args[0] == "chmod":
+		if err := os.Chmod("go.mod", 0o600); err != nil {
+			panic(err)
+		}
 	}
 	os.Exit(len(args))
 }
@@ -76,6 +84,8 @@ func TestCalls(t *testing.T) {
 	t.Run("differs", func(t *testing.T) { run([]string{"differs", "x y"}, io.Discard, io.Discard) })
 	t.Run("writes", func(t *testing.T) { run([]string{"writes"}, io.Discard, io.Discard) })
 	t.Run("bytes", func(t *testing.T) { run([]string{"bytes"}, io.Discard, io.Discard) })
+	t.Run("mkdir", func(t *testing.T) { run([]string{"mkdir"}, io.Discard, io.Discard) })
+	t.Run("chmod", func(t *testing.T) { run([]string{"chmod"}, io.Discard, io.Discard) })
 }
 
 func TestParallel(t *testing.T) {
@@ -204,14 +214,29 @@ func TestCallsFile(t *testing.T) {
 		{Call: 4, Args: []string{"bytes"},
 			Release:  res(0, "x\xffy\n", ""),
 			Checkout: res(0, "x\xfey\n", "")},
+		{Call: 5, Args: []string{"mkdir"},
+			Release:  res(1, "release [mkdir]\n", ""),
+			Checkout: res(1, "release [mkdir]\n", ""),
+			Changed:  []string{"made"}},
+		{Call: 6, Args: []string{"chmod"},
+			Release:  res(1, "release [chmod]\n", ""),
+			Checkout: res(1, "release [chmod]\n", ""),
+			Changed:  []string{"go.mod"}},
 	}
-	if len(recs) != 8 {
-		t.Fatalf("%d records, want 8:\n%+v", len(recs), textRecords(recs))
+	if len(recs) != 10 {
+		t.Fatalf("%d records, want 10:\n%+v", len(recs), textRecords(recs))
 	}
-	if got := textRecords(recs[:4]); !reflect.DeepEqual(got, textRecords(want)) {
+	if got := textRecords(recs[:6]); !reflect.DeepEqual(got, textRecords(want)) {
 		t.Errorf("records\n%+v\nwant\n%+v", got, textRecords(want))
 	}
-	for i, name := range []string{"TestCalls/same", "TestCalls/differs", "TestCalls/writes", "TestCalls/bytes"} {
+	for _, rec := range recs {
+		if rec.Dir != dir {
+			if resolved, err := filepath.EvalSymlinks(dir); err != nil || rec.Dir != resolved {
+				t.Errorf("call %d was made in %s, want %s", rec.Call, rec.Dir, dir)
+			}
+		}
+	}
+	for i, name := range []string{"TestCalls/same", "TestCalls/differs", "TestCalls/writes", "TestCalls/bytes", "TestCalls/mkdir", "TestCalls/chmod"} {
 		if got := tested.tests[i+1]; got != name {
 			t.Errorf("call %d was made by %q, want %q", i+1, got, name)
 		}
@@ -220,9 +245,9 @@ func TestCallsFile(t *testing.T) {
 	// a call is named after is not checked: go test -json gives a line of
 	// output to the test it saw last.
 	parallel := map[string]bool{}
-	for i, rec := range recs[4:] {
+	for i, rec := range recs[6:] {
 		p := textRecords([]record{rec})[0]
-		if p.Call != i+5 || len(p.Args) != 2 || p.Args[0] != "parallel" || p.Release != p.Checkout || p.Release.Code != 2 {
+		if p.Call != i+7 || len(p.Args) != 2 || p.Args[0] != "parallel" || p.Release != p.Checkout || p.Release.Code != 2 {
 			t.Errorf("a call of TestParallel: %+v", p)
 		}
 		parallel[strings.Join(p.Args, " ")] = true
@@ -235,7 +260,7 @@ func TestCallsFile(t *testing.T) {
 	}
 
 	var stdout, stderr strings.Builder
-	if code := report(&stdout, &stderr, "v1.0.0", recs, tested, tmpNames(c.tmpdir)); code != 1 {
+	if code := report(&stdout, &stderr, "v1.0.0", recs, tested, c.tmpdir); code != 1 {
 		t.Errorf("report: exit status %d, want 1", code)
 	}
 	wantOut := `DIFFERS TestCalls/differs: gnarkspect differs "x y"
@@ -244,7 +269,11 @@ func TestCallsFile(t *testing.T) {
 DIFFERS TestCalls/writes: gnarkspect writes
     files the working tree's command changed: written
 DIFFERS TestCalls/bytes: gnarkspect bytes
-` + "    stdout - x\xffy\n    stdout + x\xfey\n" + `5 of 8 calls the same, made by 2 tests of v1.0.0
+` + "    stdout - x\xffy\n    stdout + x\xfey\n" + `DIFFERS TestCalls/mkdir: gnarkspect mkdir
+    files the working tree's command changed: made
+DIFFERS TestCalls/chmod: gnarkspect chmod
+    files the working tree's command changed: go.mod
+5 of 10 calls the same, made by 2 tests of v1.0.0
 `
 	if stdout.String() != wantOut || stderr.String() != "" {
 		t.Errorf("report printed\n%s\non stderr\n%s\nwant\n%s", stdout.String(), stderr.String(), wantOut)
@@ -260,7 +289,7 @@ func TestReport(t *testing.T) {
 		Checkout: res(1, "a\nB\nc\n", "e\n")}
 	notRun := record{Call: 3, Args: []string{"x"}, Error: "fork/exec gnarkspect: no such file"}
 	changed := record{Call: 4, Args: []string{"y"}, Changed: []string{"go.mod"}}
-	tmpOnly := record{Call: 5, Args: []string{"z"},
+	tmpOnly := record{Call: 5, Args: []string{"z"}, Dir: "/tmp/TestD/001",
 		Release:  res(2, "", "../../gnarkspect-3363361678/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"),
 		Checkout: res(2, "", "../../gnarkspect-107120899/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n")}
 	tmpAndMore := record{Call: 6, Args: []string{"w"},
@@ -314,7 +343,7 @@ func TestReport(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := report(&stdout, &stderr, "v1", tc.recs, testRun{tests: named, passed: tc.passed}, tmpNames("/tmp"))
+			code := report(&stdout, &stderr, "v1", tc.recs, testRun{tests: named, passed: tc.passed}, "/tmp")
 			if code != tc.code {
 				t.Errorf("exit status %d, want %d", code, tc.code)
 			}
@@ -329,30 +358,64 @@ func TestReport(t *testing.T) {
 }
 
 func TestTmpNames(t *testing.T) {
-	names := tmpNames("/t/x/tmp")
-	for _, path := range []string{
-		"/t/x/tmp/gnarkspect-12/pkg0/a.go",
-		"../../gnarkspect-12/pkg0/a.go",
-		"../tmp/gnarkspect-12/pkg0/a.go",
-		"../../../x/tmp/gnarkspect-12/go.mod",
-		"../../../../t/x/tmp/gnarkspect-12/go.mod",
-		"at ../../gnarkspect-4294967295: x",
+	for _, tc := range []struct {
+		dir   string
+		same  []string // each loses its number
+		other []string // each keeps it
+	}{
+		{"/t/x/tmp/TestRun1/001",
+			[]string{
+				"/t/x/tmp/gnarkspect-12/pkg0/a.go",
+				"../../gnarkspect-12/pkg0/a.go",
+				"at ../../gnarkspect-4294967295: x",
+				"(../../gnarkspect-12/a.go)",
+				"a.go\n../../gnarkspect-12/b.go",
+			},
+			[]string{
+				"example.org/gnarkspect-1/zk",
+				"../gnarkspect-1/zk",
+				"../../../gnarkspect-1/zk",
+				"./vendor/../../gnarkspect-1/zk",
+				"https://example.org/a/../../gnarkspect-1",
+				"../y/gnarkspect-1/a.go",
+				"/other/gnarkspect-1/a.go",
+				"/t/x/tmp2/gnarkspect-1/a.go",
+				"/s/t/x/tmp/gnarkspect-1/a.go",
+				"gnarkspect-1/a.go",
+				"../../gnarkspect-1x",
+			}},
+		{"/t/x/release/cmd/gnarkspect",
+			[]string{"../../../tmp/gnarkspect-12/pkg0/a.go", "/t/x/tmp/gnarkspect-12"},
+			[]string{"../gnarkspect-1/zk", "../../gnarkspect-1/zk", "../../tmp/gnarkspect-1"}},
+		{"",
+			[]string{"/t/x/tmp/gnarkspect-12/a.go"},
+			[]string{"../../gnarkspect-1/a.go"}},
 	} {
-		if got := names.ReplaceAllString(path, "${1}gnarkspect-N"); got == path || strings.Contains(got, "gnarkspect-1") || strings.Contains(got, "gnarkspect-4") {
-			t.Errorf("%s became %s", path, got)
+		names := tmpNames("/t/x/tmp", tc.dir)
+		for _, path := range tc.same {
+			if got := names.ReplaceAllString(path, "${1}${2}gnarkspect-N"); strings.Contains(got, "gnarkspect-1") || strings.Contains(got, "gnarkspect-4") || !strings.Contains(got, "gnarkspect-N") {
+				t.Errorf("in %q: %s became %s", tc.dir, path, got)
+			}
+		}
+		for _, path := range tc.other {
+			if names.MatchString(path) {
+				t.Errorf("in %q: %s matched", tc.dir, path)
+			}
 		}
 	}
-	for _, path := range []string{
-		"example.org/gnarkspect-1/zk",
-		"/other/gnarkspect-1/a.go",
-		"/t/x/tmp2/gnarkspect-1/a.go",
-		"../y/gnarkspect-1/a.go",
-		"gnarkspect-1/a.go",
-		"../../gnarkspect-1x",
-	} {
-		if names.MatchString(path) {
-			t.Errorf("%s matched", path)
-		}
+}
+
+func TestErrWriter(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	w := &errWriter{w: f}
+	fmt.Fprintln(w, "a line")
+	fmt.Fprintln(w, "another")
+	if w.err == nil || !strings.Contains(w.err.Error(), "closed") {
+		t.Errorf("err %v, want the first write's error", w.err)
 	}
 }
 

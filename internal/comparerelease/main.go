@@ -9,13 +9,15 @@
 // command gets the same exit status and the same bytes on stdout and stderr
 // from the working tree's command, run right after the release's, in the same
 // directory, with the same arguments and environment, and the working tree's
-// command leaves the files under that directory as they were. Each call for
-// which that does not hold is printed. <tag> is the newest tag reachable from
-// HEAD when none is given. The one thing of the output not compared is the
-// number in a path to a directory gnarkspect-<number> in the temporary
-// directory the tool gives the commands, absolute or relative: that is the
-// command's own temporary directory, the go command prints its path in some
-// messages, and the number is random.
+// command leaves the files and directories under that directory as they
+// were: none added or removed, and each with the same mode, and a file with
+// the same content. Each call for which that does not hold is printed. <tag>
+// is the newest tag reachable from HEAD when none is given. The one thing of
+// the output not compared is the number in a path to a directory
+// gnarkspect-<number> in the temporary directory the tool gives the
+// commands, written in full or relative to the directory of the call: that is
+// the command's own temporary directory, the go command prints its path in
+// some messages, and the number is random.
 //
 // How: it unpacks <tag> with git archive, copies the working tree as it is on
 // disk (the files git lists, tracked or not ignored) and builds cmd/gnarkspect
@@ -37,6 +39,9 @@
 //   - gnark releases other than the one the go.mod of <tag> pins, which
 //     scripts/test-gnark-versions.sh runs;
 //   - the tests of cmd/gnarkspect that call its functions and not run;
+//   - files outside the directory the call is made in, such as a file an
+//     argument names in a temporary directory of the test: the working
+//     tree's command could change them unseen;
 //   - what a call reads on standard input: the working tree's command gets an
 //     empty one, where the release's run reads what the test gave the
 //     process;
@@ -49,8 +54,9 @@
 // did not. It exits with 2 when it could not compare: it could not unpack,
 // copy or build, the tests of <tag> failed in their own tree (unless the
 // working tree's command changed files, which can be why), no call was made,
-// the working tree's command could not be run on a call, or an interrupt, a
-// terminate, a hang-up or a broken pipe stopped it. It removes its files, and
+// the working tree's command could not be run on a call, it could not write
+// what it found, or an interrupt, a terminate, a hang-up or a broken pipe
+// stopped it. It removes its files, and
 // what the commands it ran left in their temporary directory, in every case
 // but a signal a program cannot catch.
 package main
@@ -131,7 +137,8 @@ func compareMain(args []string, stdout, stderr io.Writer) int {
 	}
 	defer os.RemoveAll(tmp)
 
-	c, err := newComparison(r, tmp, stdout, stderr)
+	out := &errWriter{w: stdout}
+	c, err := newComparison(r, tmp, out, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "comparerelease: %v\n", err)
 		return 2
@@ -139,6 +146,10 @@ func compareMain(args []string, stdout, stderr io.Writer) int {
 	code := c.compare(fs.Arg(0))
 	if s := r.stoppedBy(); s != nil {
 		fmt.Fprintf(stderr, "comparerelease: stopped by %v; the comparison was not finished\n", s)
+		return 2
+	}
+	if out.err != nil {
+		fmt.Fprintf(stderr, "comparerelease: cannot write what it found: %v\n", out.err)
 		return 2
 	}
 	return code
@@ -226,7 +237,7 @@ func (c *comparison) compare(base string) int {
 		tested.explain(c.stderr)
 		return c.fail("the tests of %s made no call to the command", base)
 	}
-	return report(c.stdout, c.stderr, base, recs, tested, tmpNames(c.tmpdir))
+	return report(c.stdout, c.stderr, base, recs, tested, c.tmpdir)
 }
 
 func (c *comparison) fail(format string, args ...interface{}) int {
@@ -418,6 +429,20 @@ func writeFile(name string, r io.Reader, perm os.FileMode) error {
 		return err
 	}
 	return f.Close()
+}
+
+// errWriter keeps the first error a write to w returned.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	n, err := e.w.Write(p)
+	if err != nil && e.err == nil {
+		e.err = err
+	}
+	return n, err
 }
 
 var errStopped = errors.New("stopped")

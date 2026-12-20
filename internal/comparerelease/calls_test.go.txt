@@ -33,6 +33,7 @@ type compareResult struct {
 type compareRecord struct {
 	Call     int           `json:"call"`
 	Args     []string      `json:"args"`
+	Dir      string        `json:"dir"`
 	Release  compareResult `json:"release"`
 	Checkout compareResult `json:"checkout"`
 	Changed  []string      `json:"changed,omitempty"`
@@ -86,6 +87,7 @@ func compareCheckout(rec *compareRecord) error {
 	if err != nil {
 		return err
 	}
+	rec.Dir = dir
 	before, err := compareSnapshot(dir)
 	if err != nil {
 		return err
@@ -122,18 +124,25 @@ func compareCheckout(rec *compareRecord) error {
 	return nil
 }
 
-// compareSnapshot maps each file under dir to a hash of its content.
+// compareSnapshot maps each file and directory under dir to its type and
+// mode, and for a file the hash of its content, for a link its target.
 func compareSnapshot(dir string) (map[string]string, error) {
 	files := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || path == dir {
 			return err
 		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
 		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
 		switch {
+		case d.IsDir():
+			files[rel] = info.Mode().String()
 		case d.Type()&fs.ModeSymlink != 0:
 			target, err := os.Readlink(path)
 			if err != nil {
@@ -147,7 +156,7 @@ func compareSnapshot(dir string) (map[string]string, error) {
 			if err != nil {
 				return err
 			}
-			files[rel] = fmt.Sprintf("%x", sha256.Sum256(data))
+			files[rel] = fmt.Sprintf("%v %x", info.Mode(), sha256.Sum256(data))
 		}
 		return nil
 	})
