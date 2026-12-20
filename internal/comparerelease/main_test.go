@@ -20,6 +20,11 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "bytes" {
+		// Another byte that is not UTF-8 than the release's.
+		fmt.Print("x\xfey\n")
+		os.Exit(0)
+	}
 	fmt.Printf("release %v\n", args)
 	switch {
 	case len(args) == 2 && args[0] == "differs":
@@ -46,6 +51,10 @@ import (
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "bytes" {
+		fmt.Fprint(stdout, "x\xffy\n")
+		return 0
+	}
 	fmt.Fprintf(stdout, "release %v\n", args)
 	return len(args)
 }
@@ -66,10 +75,43 @@ func TestCalls(t *testing.T) {
 	})
 	t.Run("differs", func(t *testing.T) { run([]string{"differs", "x y"}, io.Discard, io.Discard) })
 	t.Run("writes", func(t *testing.T) { run([]string{"writes"}, io.Discard, io.Discard) })
+	t.Run("bytes", func(t *testing.T) { run([]string{"bytes"}, io.Discard, io.Discard) })
+}
+
+func TestParallel(t *testing.T) {
+	for _, name := range []string{"p1", "p2", "p3", "p4"} {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run([]string{"parallel", name}, io.Discard, io.Discard)
+		})
+	}
 }
 
 func TestNone(t *testing.T) {}
 `
+
+func res(code int, stdout, stderr string) result {
+	return result{Code: code, Stdout: []byte(stdout), Stderr: []byte(stderr)}
+}
+
+// textRecord is a record with its output as text, for comparing records whatever
+// an empty output was read as.
+type textRecord struct {
+	Call              int
+	Args              []string
+	Release, Checkout compared
+	Changed           []string
+	Error             string
+}
+
+func textRecords(recs []record) []textRecord {
+	var out []textRecord
+	for _, r := range recs {
+		out = append(out, textRecord{r.Call, r.Args, comparable(r.Release), comparable(r.Checkout), r.Changed, r.Error})
+	}
+	return out
+}
 
 func write(t *testing.T, name, content string) {
 	t.Helper()
@@ -150,22 +192,46 @@ func TestCallsFile(t *testing.T) {
 	}
 	want := []record{
 		{Call: 1, Args: []string{"same"},
-			Release:  result{Code: 1, Stdout: "release [same]\n"},
-			Checkout: result{Code: 1, Stdout: "release [same]\n"}},
+			Release:  res(1, "release [same]\n", ""),
+			Checkout: res(1, "release [same]\n", "")},
 		{Call: 2, Args: []string{"differs", "x y"},
-			Release:  result{Code: 2, Stdout: "release [differs x y]\n"},
-			Checkout: result{Code: 3, Stdout: "release [differs x y]\n", Stderr: "a line the release does not print\n"}},
+			Release:  res(2, "release [differs x y]\n", ""),
+			Checkout: res(3, "release [differs x y]\n", "a line the release does not print\n")},
 		{Call: 3, Args: []string{"writes"},
-			Release:  result{Code: 1, Stdout: "release [writes]\n"},
-			Checkout: result{Code: 1, Stdout: "release [writes]\n"},
+			Release:  res(1, "release [writes]\n", ""),
+			Checkout: res(1, "release [writes]\n", ""),
 			Changed:  []string{"written"}},
+		{Call: 4, Args: []string{"bytes"},
+			Release:  res(0, "x\xffy\n", ""),
+			Checkout: res(0, "x\xfey\n", "")},
 	}
-	if !reflect.DeepEqual(recs, want) {
-		t.Errorf("records\n%+v\nwant\n%+v", recs, want)
+	if len(recs) != 8 {
+		t.Fatalf("%d records, want 8:\n%+v", len(recs), textRecords(recs))
 	}
-	wantTests := map[int]string{1: "TestCalls/same", 2: "TestCalls/differs", 3: "TestCalls/writes"}
-	if !reflect.DeepEqual(tested.tests, wantTests) {
-		t.Errorf("tests %v, want %v", tested.tests, wantTests)
+	if got := textRecords(recs[:4]); !reflect.DeepEqual(got, textRecords(want)) {
+		t.Errorf("records\n%+v\nwant\n%+v", got, textRecords(want))
+	}
+	for i, name := range []string{"TestCalls/same", "TestCalls/differs", "TestCalls/writes", "TestCalls/bytes"} {
+		if got := tested.tests[i+1]; got != name {
+			t.Errorf("call %d was made by %q, want %q", i+1, got, name)
+		}
+	}
+	// The calls of parallel tests each have a number of their own. Which test
+	// a call is named after is not checked: go test -json gives a line of
+	// output to the test it saw last.
+	parallel := map[string]bool{}
+	for i, rec := range recs[4:] {
+		p := textRecords([]record{rec})[0]
+		if p.Call != i+5 || len(p.Args) != 2 || p.Args[0] != "parallel" || p.Release != p.Checkout || p.Release.Code != 2 {
+			t.Errorf("a call of TestParallel: %+v", p)
+		}
+		parallel[strings.Join(p.Args, " ")] = true
+		if name := tested.tests[p.Call]; !strings.HasPrefix(name, "TestParallel/") {
+			t.Errorf("call %d was made by %q, want a subtest of TestParallel", p.Call, name)
+		}
+	}
+	if len(parallel) != 4 {
+		t.Errorf("the calls of TestParallel are %v, want one for each of its four subtests", parallel)
 	}
 
 	var stdout, stderr strings.Builder
@@ -177,7 +243,8 @@ func TestCallsFile(t *testing.T) {
     stderr + a line the release does not print
 DIFFERS TestCalls/writes: gnarkspect writes
     files the working tree's command changed: written
-1 of 3 calls the same, made by 1 test of v1.0.0
+DIFFERS TestCalls/bytes: gnarkspect bytes
+` + "    stdout - x\xffy\n    stdout + x\xfey\n" + `5 of 8 calls the same, made by 2 tests of v1.0.0
 `
 	if stdout.String() != wantOut || stderr.String() != "" {
 		t.Errorf("report printed\n%s\non stderr\n%s\nwant\n%s", stdout.String(), stderr.String(), wantOut)
@@ -186,19 +253,19 @@ DIFFERS TestCalls/writes: gnarkspect writes
 
 func TestReport(t *testing.T) {
 	same := record{Call: 1, Args: []string{"-json", "./..."},
-		Release:  result{Code: 1, Stdout: "a\nb\n"},
-		Checkout: result{Code: 1, Stdout: "a\nb\n"}}
+		Release:  res(1, "a\nb\n", ""),
+		Checkout: res(1, "a\nb\n", "")}
 	differs := record{Call: 2, Args: nil,
-		Release:  result{Code: 1, Stdout: "a\nb\nc\n", Stderr: "e"},
-		Checkout: result{Code: 1, Stdout: "a\nB\nc\n", Stderr: "e\n"}}
+		Release:  res(1, "a\nb\nc\n", "e"),
+		Checkout: res(1, "a\nB\nc\n", "e\n")}
 	notRun := record{Call: 3, Args: []string{"x"}, Error: "fork/exec gnarkspect: no such file"}
 	changed := record{Call: 4, Args: []string{"y"}, Changed: []string{"go.mod"}}
 	tmpOnly := record{Call: 5, Args: []string{"z"},
-		Release:  result{Code: 2, Stderr: "../../gnarkspect-3363361678/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"},
-		Checkout: result{Code: 2, Stderr: "../../gnarkspect-107120899/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"}}
+		Release:  res(2, "", "../../gnarkspect-3363361678/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"),
+		Checkout: res(2, "", "../../gnarkspect-107120899/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n")}
 	tmpAndMore := record{Call: 6, Args: []string{"w"},
-		Release:  result{Code: 2, Stderr: "/tmp/gnarkspect-1/pkg0/a.go:1:1: x\n"},
-		Checkout: result{Code: 2, Stderr: "/tmp/gnarkspect-22/pkg0/a.go:1:1: y\n"}}
+		Release:  res(2, "", "/tmp/gnarkspect-1/pkg0/a.go:1:1: x\n"),
+		Checkout: res(2, "", "/tmp/gnarkspect-22/pkg0/a.go:1:1: y\n")}
 	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x", 5: "TestD", 6: "TestE"}
 
 	for _, tc := range []struct {

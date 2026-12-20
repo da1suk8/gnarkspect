@@ -36,6 +36,12 @@
 //   - gnark releases other than the one the go.mod of <tag> pins, which
 //     scripts/test-gnark-versions.sh runs;
 //   - the tests of cmd/gnarkspect that call its functions and not run;
+//   - what a call reads on standard input: the working tree's command gets an
+//     empty one, where the release's run reads what the test gave the
+//     process;
+//   - which test made a call, when the tests that call run are parallel: each
+//     call is still compared, but go test -json gives the line that names it
+//     to the test it saw last;
 //   - outside Unix, that a stop ends what go test started.
 //
 // It exits with 0 when every call got the same answers and with 1 when a call

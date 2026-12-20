@@ -19,12 +19,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"sync"
 )
 
+// The output is kept as bytes, which JSON writes in base64, so that a byte
+// that is not UTF-8 is compared as it is.
 type compareResult struct {
 	Code   int    `json:"code"`
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
+	Stdout []byte `json:"stdout"`
+	Stderr []byte `json:"stderr"`
 }
 
 type compareRecord struct {
@@ -36,14 +39,20 @@ type compareRecord struct {
 	Error    string        `json:"error,omitempty"`
 }
 
-var compareCalls int
+var (
+	compareMu    sync.Mutex
+	compareCalls int
+)
 
 func run(args []string, stdout, stderr io.Writer) int {
 	var releaseOut, releaseErr bytes.Buffer
 	code := runInRelease(args, io.MultiWriter(stdout, &releaseOut), io.MultiWriter(stderr, &releaseErr))
+	// Calls from parallel tests are numbered and recorded one at a time.
+	compareMu.Lock()
+	defer compareMu.Unlock()
 	compareCalls++
 	rec := compareRecord{Call: compareCalls, Args: args,
-		Release: compareResult{Code: code, Stdout: releaseOut.String(), Stderr: releaseErr.String()}}
+		Release: compareResult{Code: code, Stdout: releaseOut.Bytes(), Stderr: releaseErr.Bytes()}}
 	if err := compareCheckout(&rec); err != nil {
 		rec.Error = err.Error()
 	}
@@ -83,9 +92,10 @@ func compareCheckout(rec *compareRecord) error {
 	}
 	var out, errs bytes.Buffer
 	cmd := exec.Command(bin, rec.Args...)
+	// Stdin is left nil: the command reads an empty standard input.
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	runErr := cmd.Run()
-	rec.Checkout = compareResult{Stdout: out.String(), Stderr: errs.String()}
+	rec.Checkout = compareResult{Stdout: out.Bytes(), Stderr: errs.Bytes()}
 	var exit *exec.ExitError
 	switch {
 	case runErr == nil:

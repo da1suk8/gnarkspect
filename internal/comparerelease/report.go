@@ -16,8 +16,8 @@ import (
 // result and record are what calls_test.go.txt writes, one record a line.
 type result struct {
 	Code   int    `json:"code"`
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
+	Stdout []byte `json:"stdout"`
+	Stderr []byte `json:"stderr"`
 }
 
 type record struct {
@@ -124,11 +124,17 @@ func lastLines(s string, n int) string {
 // random, so it is not compared.
 var tmpName = regexp.MustCompile(`\bgnarkspect-[0-9]+\b`)
 
-// comparable is r without the number in tmpName.
-func comparable(r result) result {
-	r.Stdout = tmpName.ReplaceAllString(r.Stdout, "gnarkspect-N")
-	r.Stderr = tmpName.ReplaceAllString(r.Stderr, "gnarkspect-N")
-	return r
+// compared is what of a result is compared: its exit status, and its output
+// byte for byte (a Go string holds any bytes) but for the number in tmpName.
+type compared struct {
+	Code           int
+	Stdout, Stderr string
+}
+
+func comparable(r result) compared {
+	return compared{Code: r.Code,
+		Stdout: string(tmpName.ReplaceAll(r.Stdout, []byte("gnarkspect-N"))),
+		Stderr: string(tmpName.ReplaceAll(r.Stderr, []byte("gnarkspect-N")))}
 }
 
 // report prints each call whose answers differ, then how many were the same,
