@@ -616,8 +616,27 @@ func TestInTurnCommandThatOpensLowDescriptors(t *testing.T) {
 // log on 4 does, and then waits for $1.go.
 const opensLow = `exec 3</dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null; : > "$1.started"; ` + untilFile
 
+func TestInTurnLockIsOnADescriptorFrom197(t *testing.T) {
+	u := newTurns(t)
+	// A command that closes every descriptor from 3 to 196 keeps its turn.
+	closer := u.start("closer", nil, "-heavy", "perl", "-MPOSIX", "-e", `
+		POSIX::close($_) for 3 .. 196;
+		open(my $started, '>', "$ARGV[0].started") or die "$ARGV[0].started: $!";
+		close $started;
+		for (1 .. 4800) { last if -e "$ARGV[0].go"; select(undef, undef, undef, 0.05); }
+	`, "closer")
+	u.untilStarted(closer)
+	light := u.hold("light", false)
+	u.untilWaiting(light, "heavy, pid ")
+	u.release("closer")
+	u.untilStarted(light)
+}
+
 func TestInTurnCommandThatOpensLowDescriptorsUnderALowLimit(t *testing.T) {
-	for _, limit := range []string{"100", "12"} {
+	// Not lower than 20: a shell under a lower limit cannot redirect a
+	// command's output once 10 is taken, and the command fails on its own.
+	for _, limit := range []string{"100", "20"} {
+		limit := limit // the subtests run after the loop, in parallel
 		t.Run(limit, func(t *testing.T) {
 			u := newTurns(t)
 			opener := u.startUnderLimit("opener", limit, "-heavy", "sh", "-c", opensLow, "sh", "opener")
