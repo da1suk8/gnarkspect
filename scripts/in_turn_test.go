@@ -110,7 +110,26 @@ func (u *turns) command(env []string, args ...string) *exec.Cmd {
 
 func (u *turns) start(name string, env []string, args ...string) *run {
 	u.t.Helper()
-	r := &run{t: u.t, name: name, cmd: u.command(env, args...), done: make(chan struct{})}
+	return u.launch(name, u.command(env, args...))
+}
+
+// startUnderLimit is start, with in-turn.pl and its command under this
+// limit of open files.
+func (u *turns) startUnderLimit(name string, limit string, args ...string) *run {
+	u.t.Helper()
+	cmd := u.command(nil, args...)
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	cmd.Path = sh
+	cmd.Args = append([]string{"sh", "-c", `ulimit -n "$0" && exec "$@"`, limit}, cmd.Args...)
+	return u.launch(name, cmd)
+}
+
+func (u *turns) launch(name string, cmd *exec.Cmd) *run {
+	u.t.Helper()
+	r := &run{t: u.t, name: name, cmd: cmd, done: make(chan struct{})}
 	r.cmd.Stdout = &r.stdout
 	r.cmd.Stderr = &r.stderr
 	if err := r.cmd.Start(); err != nil {
@@ -584,16 +603,53 @@ func TestInTurnRunAfterTheLimitCountsAsRunning(t *testing.T) {
 
 func TestInTurnCommandThatOpensLowDescriptors(t *testing.T) {
 	u := newTurns(t)
-	// Every descriptor a shell can name with one digit gets a file of its
-	// own, as a script that reads its input on 3 and writes a log on 4 does.
-	opener := u.start("opener", nil, "-heavy", "sh", "-c",
-		`exec 3</dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null; : > "$1.started"; `+untilFile,
-		"sh", "opener")
+	opener := u.start("opener", nil, "-heavy", "sh", "-c", opensLow, "sh", "opener")
 	u.untilStarted(opener)
 	light := u.hold("light", false)
 	u.untilWaiting(light, "heavy, pid ")
 	u.release("opener")
 	u.untilStarted(light)
+}
+
+// opensLow is a command that opens a file on every descriptor a shell can
+// name with one digit, as a script that reads its input on 3 and writes a
+// log on 4 does, and then waits for $1.go.
+const opensLow = `exec 3</dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null; : > "$1.started"; ` + untilFile
+
+func TestInTurnCommandThatOpensLowDescriptorsUnderALowLimit(t *testing.T) {
+	for _, limit := range []string{"100", "12"} {
+		t.Run(limit, func(t *testing.T) {
+			u := newTurns(t)
+			opener := u.startUnderLimit("opener", limit, "-heavy", "sh", "-c", opensLow, "sh", "opener")
+			u.untilStarted(opener)
+			light := u.hold("light", false)
+			u.untilWaiting(light, "heavy, pid ")
+			u.release("opener")
+			u.untilStarted(light)
+			opener.untilEnded()
+			opener.silent()
+		})
+	}
+}
+
+func TestInTurnSaysWhereTheLockStaysUnderTheLowestLimit(t *testing.T) {
+	u := newTurns(t)
+	// Under a limit of 10 no descriptor from 10 up can be had, and the lock
+	// stays where it is. The command keeps the turn all the same. It makes
+	// its file with touch: a shell under that limit cannot redirect.
+	holder := u.startUnderLimit("holder", "10", "-heavy", "sh", "-c", `touch "$1.started"; `+untilFile, "sh", "holder")
+	u.untilStarted(holder)
+	light := u.hold("light", false)
+	u.untilWaiting(light, "heavy, pid ")
+	u.release("holder")
+	u.untilStarted(light)
+	if got := holder.status(); got != 0 {
+		t.Errorf("holder: exit status %d", got)
+	}
+	if s := holder.stderr.String(); !strings.HasPrefix(s, "in-turn: no descriptor from 10 up is free; the lock stays on ") ||
+		!strings.HasSuffix(s, ", and a command that opens a file on it gives up its turn\n") || strings.Count(s, "\n") != 1 {
+		t.Errorf("holder did not say where the lock stays:\n%s", s)
+	}
 }
 
 // shares starts a heavy run and a light one through in-turn.pl, both with

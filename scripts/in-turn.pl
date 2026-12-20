@@ -37,10 +37,11 @@
 # under ~/.cache; a relative $GNARKSPECT_TURN_DIR is taken from the
 # directory the run is started in. The run holds a lock (flock) on its file
 # from when it asks until it has ended. The command and what it starts
-# inherit the lock, on a descriptor numbered 197 or more, which a script does
-# not pick for a file of its own: a command that closes that descriptor gives
-# up its turn. The system gives the lock up when the last of them is gone,
-# however they ended.
+# inherit the lock, on a descriptor numbered 197 or more, or the first free
+# one from 10 under a limit of open files below 198: shell scripts open files
+# of their own on 3 to 9. A command that closes that descriptor gives up its
+# turn. The system gives the lock up when the last of them is gone, however
+# they ended.
 # A run that was killed therefore blocks nobody, waiting or running, and a
 # process it left behind still counts as running. A file nobody holds is
 # removed by the next run.
@@ -302,14 +303,20 @@ while ( my @way = in_the_way(0) ) {
 }
 say_err( 'running after ' . ( time - $start ) . ' s' ) if $said;
 
-# The lock goes on into the command on a descriptor of 197 or more, out of
-# the way of the few low numbers that shell scripts open files on (a command
-# that opens a file on the descriptor it is on closes it, and the lock is
-# gone with it). F_DUPFD takes a free one and leaves it open across exec; the
-# handle of this program is closed by exec. Where no such descriptor can be
-# had, as under a limit of open files below 198, the handle itself stays open.
-if ( !defined fcntl( $mine_fh, F_DUPFD, 197 ) ) {
+# The lock goes on into the command on a descriptor out of the way of the
+# low numbers that shell scripts open files on (a command that opens a file
+# on the descriptor it is on closes it, and the lock is gone with it): 197 or
+# more, or from 10 under a lower limit of open files. F_DUPFD takes the first
+# free one from that number and leaves it open across exec; the handle of
+# this program is closed by exec. Where not even that can be had, the handle
+# itself stays open, and that is said.
+if (   !defined fcntl( $mine_fh, F_DUPFD, 197 )
+    && !defined fcntl( $mine_fh, F_DUPFD, 10 ) )
+{
     fcntl( $mine_fh, F_SETFD, 0 ) or without_turn("cannot keep the lock: $!");
+    say_err( 'no descriptor from 10 up is free; the lock stays on '
+          . fileno($mine_fh)
+          . ', and a command that opens a file on it gives up its turn' );
 }
 $ENV{GNARKSPECT_TURN} = $mine;
 run();
