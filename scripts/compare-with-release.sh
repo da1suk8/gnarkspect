@@ -110,6 +110,9 @@
 #     releases. The list holds what the release can already do. An entry for
 #     a flag the release does not have would differ until the next release,
 #     so it is added after that release.
+#     -lib is in no entry: given to both builds, it would have them check
+#     with one library, where each is compared with the library it was built
+#     from.
 #   - Whether the output is right. Two builds that are wrong in the same way
 #     are "same". The tests and scripts/test-gnark-versions.sh say what is
 #     right.
@@ -738,11 +741,14 @@ invocations() {
 2 . -allow MISSING ./example
 2 . -circuit SliceOfInputs ./example
 1 . -circuit OneInputUnused -circuit &SliceOfInputs{Terms:make([]frontend.Variable,2)} ./example
+1 . -import fe=github.com/consensys/gnark/frontend -circuit OneInputUnused -circuit &SliceOfInputs{Terms:make([]fe.Variable,2)} ./example
 2 . -circuit NotDeclared ./example
 1 . -curve bls12-381 ./example
 1 . -mutate ./example
 1 . -mutate -output Quotient ./example
 0 . -mutate -output Quotient -allow OWN ./example
+1 . -mutate -output Quotient -circuit RemainderNotBounded ./example
+0 . -mutate -circuit OneHintOutputUnused ./example
 2 . -mutate -output Quotent ./example
 1 . -mutate -mutate-runs 5 ./example
 1 . ./circuits
@@ -769,6 +775,7 @@ invocations() {
 1 . ./passedover ./nohint
 2 . ./slices
 2 . ./slices ./twohints
+2 . ./nohint ./slices
 2 . ./empty
 2 . ./broken
 2 . ./_noload
