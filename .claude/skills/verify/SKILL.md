@@ -93,8 +93,10 @@ listed by `git worktree list`. The commands are not given the variables
 named `GNARKSPECT_` that the tests and scripts read, such as
 `GNARKSPECT_WANT_GNARK`, which skips the tests that do not hold for another
 gnark; only those of `scripts/in-turn.pl` are passed on. No block is printed
-when something is not committed, when `GOFLAGS` is not empty, or when a file
-of the commit changed in that directory while the commands ran.
+when something is not committed, when `GOFLAGS` is not empty, when the
+settings of the repository change a file on its way out of git (a filter, a
+conversion of line ends), or when a file of the commit changed in that
+directory while the commands ran.
 
 When the base has `scripts/in-turn.pl`, the program starts `go test ./...`
 and the version script through the base's copy of it, so that they wait
@@ -121,7 +123,8 @@ compares it with the one in a description saved to that file
 command and a package's tests took, how long a command waited for its turn
 and, on the line of the private check as
 the program writes it, whether it ran now and whether a line of it was
-weak; its exit status is 1 also when the two differ.
+weak. The section of existing tests is compared as it is. The file is read
+before the commands run; its exit status is 1 also when the two differ.
 
 ## Evidence
 

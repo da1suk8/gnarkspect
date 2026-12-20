@@ -7,7 +7,8 @@
 //
 // The checks run on the commit, checked out in a directory of its own, and
 // not on the working files. The long ones start through scripts/in-turn.pl
-// when the commit has it. The private check is the command in
+// as the base has it, never through the commit's copy. The private check is
+// the command in
 // GNARKSPECT_PRIVATE_CHECK. Of what it prints, only numbers and one time
 // reach the block.
 //
@@ -18,11 +19,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,38 +72,51 @@ var checks = []string{
 }
 
 func main() {
-	base := flag.String("base", "origin/main", "the branch the pull request is opened against")
-	against := flag.String("against", "", "a file with a pull request's description: compare its block with the one printed now")
-	flag.Parse()
-	root, err := pr.Git(".", "rev-parse", "--show-toplevel")
+	os.Exit(run(".", os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run is the command, run in dir with args, and returns its exit status.
+func run(dir string, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("evidence", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	base := flags.String("base", "origin/main", "the branch the pull request is opened against")
+	against := flags.String("against", "", "a file with a pull request's description: compare its block with the one printed now")
+	if flags.Parse(args) != nil {
+		return 2
+	}
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "evidence:", err)
+		return 2
+	}
+	// The file is read before the checks run, which take minutes.
+	var pasted []byte
+	if *against != "" {
+		var err error
+		if pasted, err = os.ReadFile(*against); err != nil {
+			return fail(err)
+		}
+	}
+	root, err := pr.Git(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		fail(err)
+		return fail(err)
 	}
 	block, ok, err := evidence(strings.TrimSpace(root), *base, os.Getenv("GNARKSPECT_PRIVATE_CHECK"))
 	if err != nil {
-		fail(err)
+		return fail(err)
 	}
-	fmt.Print(block)
+	fmt.Fprint(stdout, block)
 	if *against != "" {
-		pasted, err := os.ReadFile(*against)
-		if err != nil {
-			fail(err)
-		}
 		diff := differences(string(pasted), block)
 		for _, line := range diff {
-			fmt.Fprintln(os.Stderr, line)
+			fmt.Fprintln(stderr, line)
 		}
-		fmt.Fprintf(os.Stderr, "evidence: %d lines differ between the block in %s and the one printed now\n", len(diff), *against)
+		fmt.Fprintf(stderr, "evidence: %d lines differ between the block in %s and the one printed now\n", len(diff), *against)
 		ok = ok && len(diff) == 0
 	}
 	if !ok {
-		os.Exit(1)
+		return 1
 	}
-}
-
-func fail(err error) {
-	fmt.Fprintln(os.Stderr, "evidence:", err)
-	os.Exit(2)
+	return 0
 }
 
 // evidence makes the block for the commit checked out in root. ok is false
@@ -192,7 +208,7 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 	b.WriteString("\nNot run:\n\n- " + strings.Join(notRun, "\n- ") + "\n\n" + tests + end + "\n")
 	now, e1 := pr.Git(dir, "rev-parse", "HEAD")
 	changed, e2 := pr.Git(dir, "status", "--porcelain", "--untracked-files=no")
-	if e1 != nil || e2 != nil || strings.TrimSpace(now) != head || changed != "" {
+	if e1 != nil || e2 != nil || strings.TrimSpace(now) != head || changed != "" || !same(dir, head) {
 		return "", false, fmt.Errorf("the files in %s stopped being those of the commit while the checks ran: a check changed one, or another run of this program checked another commit out there. Run it again", dir)
 	}
 	return b.String(), ok, nil
@@ -290,7 +306,50 @@ func exact(dir, commit string) bool {
 			return false
 		}
 	}
-	return err1 == nil && err2 == nil && err3 == nil && strings.TrimSpace(head) == commit && status == ""
+	return err1 == nil && err2 == nil && err3 == nil && strings.TrimSpace(head) == commit && status == "" && same(dir, commit)
+}
+
+// same says whether every file of commit is in dir with the bytes git
+// stores for it. A filter or a conversion of line ends that the settings of
+// the repository name changes them on the way out, and git status then says
+// nothing of it: it compares what the file would be once stored again.
+func same(dir, commit string) bool {
+	format, err1 := pr.Git(dir, "rev-parse", "--show-object-format")
+	tree, err2 := pr.Git(dir, "ls-tree", "-r", "-z", "--full-tree", commit)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	sum := map[string]func([]byte) []byte{
+		"sha1":   func(b []byte) []byte { s := sha1.Sum(b); return s[:] },
+		"sha256": func(b []byte) []byte { s := sha256.Sum256(b); return s[:] },
+	}[strings.TrimSpace(format)]
+	if sum == nil {
+		return false
+	}
+	for _, entry := range strings.Split(strings.TrimSuffix(tree, "\x00"), "\x00") {
+		meta, path, found := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		if !found || len(fields) != 3 {
+			return false
+		}
+		full := filepath.Join(dir, filepath.FromSlash(path))
+		var content []byte
+		var err error
+		switch fields[0] {
+		case "100644", "100755":
+			content, err = os.ReadFile(full)
+		case "120000":
+			var target string
+			target, err = os.Readlink(full)
+			content = []byte(target)
+		default:
+			return false
+		}
+		if err != nil || hex.EncodeToString(sum(append([]byte(fmt.Sprintf("blob %d\x00", len(content))), content...))) != fields[2] {
+			return false
+		}
+	}
+	return true
 }
 
 // docsOnly says whether every file the branch changes is documentation or
@@ -529,6 +588,11 @@ func stable(text string) []string {
 	}
 	lines = lines[first+1 : last]
 	for i, line := range lines {
+		// The section of existing tests holds hunks of the diff,
+		// which no run changes: they are compared as they are.
+		if line == "## Existing tests" {
+			break
+		}
 		line = testTime.ReplaceAllString(line, "$1")
 		line = commandTime.ReplaceAllString(line, "$1$2$3")
 		lines[i] = privateRun.ReplaceAllString(line, "$1")

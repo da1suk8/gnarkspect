@@ -86,6 +86,10 @@ func repo(t *testing.T, files ...string) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// evidence makes no block with flags for the go command, which may be
+	// in the environment or in the file of go env -w.
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOENV", "off")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -289,10 +293,84 @@ func TestEvidence(t *testing.T) {
 	if block, _, err = evidence(dir, "no-such-branch", ""); err == nil || block != "" {
 		t.Errorf("evidence against a base that does not exist: err %v\n%s", err, block)
 	}
+	// A filter in the settings of the repository that changes a file on its
+	// way out of git: the checks would not read the bytes of the commit,
+	// and git status says nothing of it. No block.
+	attributes := filepath.Join(dir, ".git", "info", "attributes")
+	git(t, dir, "config", "filter.f.smudge", "sed s/2/1/")
+	git(t, dir, "config", "filter.f.clean", "sed s/1/2/")
+	if err := os.WriteFile(attributes, []byte("filtered.go filter=f\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, dir, "filtered.go", "package lib\n\nvar y = 2\n")
+	with(t, "true")
+	if block, _, err = evidence(dir, "base", ""); err == nil || block != "" || !strings.Contains(err.Error(), "does not hold the files") {
+		t.Errorf("evidence with a filter that changes a file on its way out: err %v\n%s", err, block)
+	}
+	git(t, dir, "config", "--remove-section", "filter.f")
+	if err := os.Remove(attributes); err != nil {
+		t.Fatal(err)
+	}
+	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok {
+		t.Errorf("evidence once the filter is gone: ok %v, err %v\n%s", ok, err, block)
+	}
 	// Flags for the go command that the block would not show: no block.
 	t.Setenv("GOFLAGS", "-skip=TestThree")
 	if block, _, err = evidence(dir, "base", ""); err == nil || block != "" || !strings.Contains(err.Error(), "GOFLAGS") {
 		t.Errorf("evidence with GOFLAGS set: err %v\n%s", err, block)
+	}
+}
+
+// The command's exit status: 0 when the checks passed and the block in the
+// file is the one printed, 1 when a check failed or the blocks differ, 2
+// when no block could be made, and then before any check ran when the file
+// cannot be read.
+func TestRun(t *testing.T) {
+	dir := repo(t, "lib.go", "package lib\n", "scripts/test-gnark-versions.sh", otherGnarkScript)
+	commit(t, dir, "lib.go", "package lib\n\nvar x = 1\n")
+	marker := filepath.Join(t.TempDir(), "ran")
+	with(t, "echo ran >> "+marker)
+	saved, missing := filepath.Join(t.TempDir(), "description.md"), filepath.Join(t.TempDir(), "no-such-file.md")
+	var out, errs strings.Builder
+	exit := func(args ...string) int {
+		t.Helper()
+		out.Reset()
+		errs.Reset()
+		return run(dir, args, &out, &errs)
+	}
+	if code := exit("-base", "base"); code != 0 || !strings.HasSuffix(out.String(), end+"\n") {
+		t.Fatalf("run: exit status %d\n%s\n%s", code, out.String(), errs.String())
+	}
+	block := out.String()
+	if err := os.WriteFile(saved, []byte("Before.\n\n"+block+"\nAfter.\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if code := exit("-base", "base", "-against", saved); code != 0 || !strings.Contains(errs.String(), "evidence: 0 lines differ") {
+		t.Errorf("run against the same block: exit status %d\n%s", code, errs.String())
+	}
+	if err := os.WriteFile(saved, []byte(strings.Replace(block, "exit status 0", "exit status 1", 1)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if code := exit("-base", "base", "-against", saved); code != 1 || !strings.Contains(errs.String(), "evidence: 2 lines differ") {
+		t.Errorf("run against a block that says otherwise: exit status %d\n%s", code, errs.String())
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if code := exit("-base", "base", "-against", missing); code != 2 || out.String() != "" {
+		t.Errorf("run against a file that does not exist: exit status %d\n%s", code, out.String())
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("run against a file that does not exist ran the checks")
+	}
+	for _, args := range [][]string{{"-base", "no-such-branch"}, {"-no-such-flag"}} {
+		if code := exit(args...); code != 2 || out.String() != "" {
+			t.Errorf("run %q: exit status %d\n%s", args, code, out.String())
+		}
+	}
+	with(t, "false")
+	if code := exit("-base", "base"); code != 1 || !strings.Contains(out.String(), "`false`: exit status 1") {
+		t.Errorf("run with a check that fails: exit status %d\n%s", code, out.String())
 	}
 }
 
@@ -370,7 +448,7 @@ func TestDifferences(t *testing.T) {
 		"ok  \tgithub.com/da1suk8/gnarkspect\t12.345s\nok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t64.2s\n" +
 		"ok  \tcmd/gnarkspect on a module pinning gnark v0.16.0\n```\n\n" +
 		"Private check: exit status 0, 5 of 5 lines passed, 2 slow lines not run. The lines ran now. It took 190 s.\n\n" +
-		"## Existing tests\n\n```diff\n-ok  \twas expected\t1s\n+ok  \tis expected\t2s\n```\n" + end + "\n"
+		"## Existing tests\n\n```diff\n-ok  \twas expected\t1s\n+ok  \tis expected\t2s\n+\twant: \"`go test ./...`: exit status 1, 500 s\n```\n" + end + "\n"
 	// The same block as a description has it after a second run on the same
 	// commit: other times, cached packages, a reused answer, the line ends of
 	// a form, and text around the block.
@@ -392,6 +470,8 @@ func TestDifferences(t *testing.T) {
 		{"Commit `abc`", "Commit `abd`", "pasted:      Commit `abd`, tree `def`, go1.25.1 darwin/arm64."},
 		{"ok  \tgithub.com/da1suk8/gnarkspect\t(cached)", "FAIL\tgithub.com/da1suk8/gnarkspect\t12.345s", "pasted:      FAIL\tgithub.com/da1suk8/gnarkspect"},
 		{"+ok  \tis expected\t2s", "+ok  \tis expected\t3s", "pasted:      +ok  \tis expected\t3s"},
+		// A hunk of an existing test is compared as it is, times and all.
+		{"exit status 1, 500 s", "exit status 1, 5 s", "pasted:      +\twant: \"`go test ./...`: exit status 1, 5 s"},
 		{"-ok  \twas expected\t1s\r\n", "", "printed now: -ok  \twas expected\t1s"},
 		// Of a line of a command only the times are left out.
 		{"`go test ./...`: exit status 0, 311 s", "`go test ./...`: exit status 0, 300 s, after 11 s waiting its turn in `scripts/in-turn.pl` of the base",
