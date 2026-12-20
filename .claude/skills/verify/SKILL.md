@@ -13,7 +13,9 @@ pull request yet has no CI run.
 
 ## Launch
 
-Go 1.25 or newer on the host (`go version`). Nothing to start. The version
+Go 1.25 or newer on the host (`go version`), and Perl (`perl -v`): the tests
+of `scripts/in-turn.pl` run it, and fail without it, in `go test ./...` and in
+the version script. Nothing to start. The version
 script downloads other gnark releases the first time it runs, and a newer Go
 toolchain for the releases that need one; later runs use the module cache. It
 fails with `GOTOOLCHAIN=local`. CI sets `GOTOOLCHAIN=auto`, which is also the

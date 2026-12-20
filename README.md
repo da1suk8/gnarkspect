@@ -216,6 +216,9 @@ scripts/test-gnark-versions.sh     # the same tests and the command against ever
 scripts/compare-with-release.sh    # the command of the last release against this checkout: exit statuses, keys, lines
 ```
 
+They need Go and, for the tests of `scripts/in-turn.pl`, Perl, which macOS
+and most Linux systems have; a Go image on Alpine does not.
+
 CI runs the first two on every push, with one job for each gnark release. A
 second workflow runs the version script against gnark's `master` once a week
 (`scripts/test-gnark-versions.sh master`), so that a change there shows before
