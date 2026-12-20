@@ -5,9 +5,37 @@ import (
 	"strings"
 )
 
-// Judges are the files that judge a change. A pull request that touches one
-// is the owner's to merge.
-var Judges = []string{".github/", ".claude/", "scripts/", "internal/pr/", "CLAUDE.md", "go.mod", "go.sum"}
+// Judges are the directories whose files judge a change, and instructing
+// the names of the files that tell agents what to do, in any directory. A
+// pull request that touches one is the owner's to merge.
+var (
+	Judges      = []string{".github/", ".claude/", "scripts/", "internal/pr/"}
+	instructing = map[string]bool{"CLAUDE.md": true, "CLAUDE.local.md": true, "AGENTS.md": true, ".mcp.json": true}
+	// building are the names of the files that decide what the tests
+	// build with and which packages `go test ./...` runs: a go.mod takes
+	// its directory out of the module. They judge a change too, and so
+	// does a vendor directory, unless they are in a testdata directory,
+	// which the go command does not enter and where they are what a test
+	// runs on.
+	building = map[string]bool{"go.mod": true, "go.sum": true, "go.work": true, "go.work.sum": true}
+)
+
+// Judge says whether the file at path judges a change.
+func Judge(path string) bool {
+	for _, j := range Judges {
+		if strings.HasPrefix(path, j) {
+			return true
+		}
+	}
+	dirs := strings.Split(path, "/")
+	name := dirs[len(dirs)-1]
+	testdata, vendor := false, false
+	for _, dir := range dirs[:len(dirs)-1] {
+		testdata = testdata || dir == "testdata"
+		vendor = vendor || dir == "vendor"
+	}
+	return instructing[name] || !testdata && (building[name] || vendor)
+}
 
 // Verdict says who merges a pull request that changes files. owner holds the
 // reasons it is the owner's; when it is empty, the author may merge, on the
@@ -17,12 +45,8 @@ func Verdict(files []File) (owner []string, added string) {
 	var judges, tests, unread []string
 	var removed, more int
 	for _, f := range files {
-		judge := false
-		for _, j := range Judges {
-			judge = judge || f.Path == j || strings.HasSuffix(j, "/") && strings.HasPrefix(f.Path, j)
-		}
 		switch {
-		case judge:
+		case Judge(f.Path):
 			judges = append(judges, f.Path)
 		case !TestInput(f.Path):
 		case f.Status == 'A':

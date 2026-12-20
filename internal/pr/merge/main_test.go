@@ -94,11 +94,15 @@ func TestVerdict(t *testing.T) {
 // What a workflow step gets: the state of the status and its one line.
 func TestPublish(t *testing.T) {
 	long := "owner: touches what judges a change (" + strings.Repeat("é", 200) + ")"
+	// A description holds 140 characters, not bytes.
+	fits := "owner: " + strings.Repeat("é", 133)
 	for line, want := range map[string]string{
 		"author may merge": "state=success\ndescription=author may merge\n",
 		"author may merge if they ask for no less: 2 lines added to tests or to what they run on": "state=success\ndescription=author may merge if they ask for no less: 2 lines added to tests or to what they run on\n",
 		"owner: a key differs": "state=failure\ndescription=owner: a key differs\n",
 		long:                   "state=failure\ndescription=" + string([]rune(long)[:139]) + "…\n",
+		fits:                   "state=failure\ndescription=" + fits + "\n",
+		fits + "x":             "state=failure\ndescription=" + fits[:len(fits)-len("é")] + "…\n",
 		// Only a line the program made starts with the words that let the author merge.
 		"owner: author may merge": "state=failure\ndescription=owner: author may merge\n",
 	} {
