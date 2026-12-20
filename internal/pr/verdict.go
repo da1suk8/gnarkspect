@@ -6,11 +6,13 @@ import (
 )
 
 // Judges are the directories whose files judge a change, and instructing
-// the names of the files that tell agents what to do, in any directory. A
-// pull request that touches one is the owner's to merge.
+// the names of the files that tell agents what to do, in any directory, as
+// does a .claude directory. A pull request that touches one is the owner's
+// to merge. Names are compared without case, which a file system may not
+// tell apart.
 var (
 	Judges      = []string{".github/", ".claude/", "scripts/", "internal/pr/"}
-	instructing = map[string]bool{"CLAUDE.md": true, "CLAUDE.local.md": true, "AGENTS.md": true, ".mcp.json": true}
+	instructing = map[string]bool{"claude.md": true, "claude.local.md": true, "agents.md": true, "gemini.md": true, ".cursorrules": true, ".mcp.json": true}
 	// building are the names of the files that decide what the tests
 	// build with and which packages `go test ./...` runs: a go.mod takes
 	// its directory out of the module. They judge a change too, and so
@@ -22,19 +24,23 @@ var (
 
 // Judge says whether the file at path judges a change.
 func Judge(path string) bool {
+	lower := strings.ToLower(path)
 	for _, j := range Judges {
-		if strings.HasPrefix(path, j) {
+		if strings.HasPrefix(lower, j) {
 			return true
 		}
 	}
-	dirs := strings.Split(path, "/")
+	dirs, exact := strings.Split(lower, "/"), strings.Split(path, "/")
 	name := dirs[len(dirs)-1]
-	testdata, vendor := false, false
-	for _, dir := range dirs[:len(dirs)-1] {
-		testdata = testdata || dir == "testdata"
+	testdata, vendor, claude := false, false, false
+	for i, dir := range dirs[:len(dirs)-1] {
+		// The go command skips a directory named testdata, in this case
+		// only.
+		testdata = testdata || exact[i] == "testdata"
 		vendor = vendor || dir == "vendor"
+		claude = claude || dir == ".claude"
 	}
-	return instructing[name] || !testdata && (building[name] || vendor)
+	return claude || instructing[name] || !testdata && (building[name] || vendor)
 }
 
 // Verdict says who merges a pull request that changes files. owner holds the

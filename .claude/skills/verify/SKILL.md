@@ -111,7 +111,8 @@ and its tree, the base, `git diff --stat`, each command with its exit status,
 how long it took and its closing lines (without the go command's lines
 about what it downloaded), what was not run, every hunk of the diff of a
 test on the base or of what one runs on, read as text whatever an attribute
-of git says, and the line `go run ./internal/pr/merge` prints for the commit:
+of git says, and the line `go run ./internal/pr/merge` prints for the commit
+against the same base:
 who merges it (`CLAUDE.md`, "From a goal to `main`").
 The fourth row is left out, and named as not run, when every file the
 branch changes ends in `.md` or is under `docs/`, `.claude/` or `.github/`.

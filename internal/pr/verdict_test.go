@@ -26,8 +26,8 @@ func TestVerdict(t *testing.T) {
 			{Path: "internal/circuits/new.go", Status: 'A', Added: 30}, {Path: "cmd/gnarkspect/testdata/new/go.mod", Status: 'A', Added: 3},
 			{Path: "example/new.go", Status: 'A', Added: 7}, {Path: "example/new_test.go", Status: 'A', Added: 9},
 			{Path: "testdata/new-image", Status: 'A', Removed: -1}, {Path: "testdata/empty", Status: 'A'},
-			{Path: "cmd/gnarkspect/testdata/new/new_test.go", Status: 'A', Added: 4},
-		}, added: "55 lines added to tests or to what they run on"},
+			{Path: "cmd/gnarkspect/testdata/new/new_test.go", Status: 'A', Added: 4}, {Path: "cmd/x/testdata/vendor/a.go", Status: 'A', Added: 1},
+		}, added: "56 lines added to tests or to what they run on"},
 		{name: "one line of an existing test changed", files: []File{{Path: "gnarkspect_test.go", Status: 'M', Added: 1, Removed: 1}},
 			owner: []string{"1 lines of an existing test or of what one runs on removed or changed (gnarkspect_test.go)"}},
 		{name: "lines removed in several files, next to lines added", files: []File{
@@ -58,7 +58,14 @@ func TestVerdict(t *testing.T) {
 			{Path: "internal/vendor/github.com/consensys/gnark/frontend/api.go", Status: 'A', Added: 9},
 			{Path: "cmd/CLAUDE.md", Status: 'A', Added: 1}, {Path: "docs/CLAUDE.local.md", Status: 'A', Added: 1}, {Path: "AGENTS.md", Status: 'A', Added: 1},
 			{Path: ".mcp.json", Status: 'A', Added: 1}, {Path: "testdata/CLAUDE.md", Status: 'A', Added: 1},
-		}, owner: []string{"touches what judges a change (.claude/agents/verifier.md, .claude/skills/new/SKILL.md, .github/workflows/test.yml and 20 more)"}},
+			// A file system may not tell names apart by case.
+			{Path: "cmd/gnarkspect/Go.mod", Status: 'A', Added: 1}, {Path: "cmd/claude.md", Status: 'A', Added: 1}, {Path: ".Claude/settings.json", Status: 'A', Added: 1},
+			{Path: "x/TestData/go.mod", Status: 'A', Added: 1}, {Path: "Vendor/a.go", Status: 'A', Added: 1},
+			{Path: "cmd/.claude/settings.json", Status: 'A', Added: 1}, {Path: "GEMINI.md", Status: 'A', Added: 1}, {Path: ".cursorrules", Status: 'A', Added: 1},
+		}, owner: []string{"touches what judges a change (.claude/agents/verifier.md, .claude/skills/new/SKILL.md, .github/workflows/test.yml and 28 more)"}},
+		{name: "four of them", files: []File{
+			{Path: "CLAUDE.md", Status: 'M', Added: 1}, {Path: "go.mod", Status: 'M', Added: 1}, {Path: "go.sum", Status: 'M', Added: 1}, {Path: "scripts/a.sh", Status: 'A', Added: 1},
+		}, owner: []string{"touches what judges a change (CLAUDE.md, go.mod, go.sum and 1 more)"}},
 		{name: "names that only look like a judge or a test", files: []File{
 			{Path: "docs/CLAUDE.md.txt", Status: 'M', Removed: 1}, {Path: "example.go", Status: 'M', Removed: 1}, {Path: "scripts.go", Status: 'M', Removed: 1},
 			{Path: "internal/product/a.go", Status: 'M', Removed: 1}, {Path: "docs/go.mod.md", Status: 'A', Added: 1}, {Path: "a_test.go.txt", Status: 'D', Removed: 1},

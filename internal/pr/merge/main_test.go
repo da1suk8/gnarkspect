@@ -89,6 +89,16 @@ func TestVerdict(t *testing.T) {
 	if got := verdict(t.TempDir(), "base", "HEAD", nil); !strings.HasPrefix(got, "owner: the check could not read the change: ") {
 		t.Errorf("outside a repository: %s", got)
 	}
+	// A change whose files git cannot read, here a file that is gone from
+	// the repository, though its commit is there.
+	commit(t, dir, "lost.go", "package lib\n\nvar lost = 1\n")
+	blob := git(t, dir, "rev-parse", "HEAD:lost.go")
+	if err := os.Remove(filepath.Join(dir, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if got := verdict(dir, "base", "HEAD", nil); !strings.HasPrefix(got, "owner: the check could not read the change: git diff ") || strings.Contains(got, "\n") {
+		t.Errorf("with a file git cannot read: %s", got)
+	}
 }
 
 // What a workflow step gets: the state of the status and its one line.

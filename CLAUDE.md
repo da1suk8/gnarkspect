@@ -116,10 +116,12 @@ The line starts with `owner: ` when the pull request
   of `example/`, that is on the base. Deleting such a file, moving it and
   changing its mode count, and so does one that is not text;
 - touches what judges a change: `.github/`, `.claude/`, `scripts/` or
-  `internal/pr/`; a file named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`
-  or `.mcp.json` in any directory; or, outside a `testdata/`, a `go.mod`,
+  `internal/pr/`; a `.claude/` directory, or a file named `CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` or
+  `.mcp.json`, in any directory; or, outside a `testdata/`, a `go.mod`,
   `go.sum`, `go.work`, `go.work.sum` or `vendor/`, which decide what the
-  tests build with and which packages `go test ./...` runs;
+  tests build with and which packages `go test ./...` runs. Names are
+  compared without case, which a file system may not tell apart;
 - cannot be read by the program.
 
 `author may merge` says that the program found none of these. It does not
