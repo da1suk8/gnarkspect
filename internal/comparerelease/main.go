@@ -1,0 +1,444 @@
+// Command comparerelease has the calls that a release's own tests of
+// cmd/gnarkspect make to the command answered twice, by that release and by
+// the command built from the working tree, and prints each call whose
+// answers differ.
+//
+//	go run ./internal/comparerelease [<tag or commit>]
+//
+// What it claims: each call the tests of cmd/gnarkspect at <tag> make to the
+// command gets the same exit status and the same bytes on stdout and stderr
+// from the working tree's command, run right after the release's, in the same
+// directory, with the same arguments and environment, and the working tree's
+// command leaves the files under that directory as they were. Each call for
+// which that does not hold is printed. <tag> is the newest tag reachable from
+// HEAD when none is given.
+//
+// How: it unpacks <tag> with git archive, copies the working tree as it is on
+// disk (the files git lists, tracked or not ignored) and builds cmd/gnarkspect
+// from the copy. In the copy of <tag> it renames
+// `func run(args []string, stdout, stderr io.Writer) int` in
+// cmd/gnarkspect/main.go to runInRelease and adds calls_test.go.txt as a test
+// file, whose run calls runInRelease and then the working tree's command.
+// Then it runs go test -json ./cmd/gnarkspect in that copy and reads what
+// each call got.
+//
+// What it does not claim:
+//   - calls no test of <tag> makes, such as a flag or a case added since. The
+//     tests that come with them judge those, and the comparison has them from
+//     the next release on. A rule of the command that no test calls is a
+//     missing test in cmd/gnarkspect, not something to add here;
+//   - that a difference is wanted: the pull request says why it is there;
+//   - the library's Go API, which its own tests judge;
+//   - gnark releases other than the one the go.mod of <tag> pins, which
+//     scripts/test-gnark-versions.sh runs;
+//   - the tests of cmd/gnarkspect that call its functions and not run;
+//   - outside Unix, that a stop ends what go test started.
+//
+// It exits with 0 when every call got the same answers and with 1 when a call
+// did not. It exits with 2 when it could not compare: it could not unpack,
+// copy or build, the tests of <tag> failed in their own tree (unless the
+// working tree's command changed files, which can be why), no call was made,
+// the working tree's command could not be run on a call, or an interrupt, a
+// terminate, a hang-up or a broken pipe stopped it. It removes its files in
+// every case but a signal a program cannot catch.
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	_ "embed"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+)
+
+//go:embed calls_test.go.txt
+var callsTest []byte
+
+const (
+	libModule = "github.com/da1suk8/gnarkspect"
+	runFunc   = "\nfunc run(args []string, stdout, stderr io.Writer) int {\n"
+	renamed   = "\nfunc runInRelease(args []string, stdout, stderr io.Writer) int {\n"
+	callsFile = "zz_comparerelease_test.go"
+)
+
+const usage = `usage: go run ./internal/comparerelease [<tag or commit>]
+
+Runs the tests of cmd/gnarkspect at <tag or commit>, the newest tag reachable
+from HEAD by default, and has each call they make to the command answered by
+that release and by the command built from the working tree. Prints each call
+whose answers differ, then how many were the same.
+
+Exit status: 0 every call the same, 1 a call differs, 2 could not compare.
+`
+
+func main() {
+	os.Exit(compareMain(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func compareMain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("comparerelease", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 1 {
+		fs.Usage()
+		return 2
+	}
+
+	r := &runner{running: map[*exec.Cmd]bool{}}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+	defer func() {
+		signal.Stop(signals)
+		close(signals)
+	}()
+	go func() {
+		for s := range signals {
+			r.stop(s)
+		}
+	}()
+
+	tmp, err := os.MkdirTemp("", "gnarkspect-comparerelease-")
+	if err != nil {
+		fmt.Fprintf(stderr, "comparerelease: %v\n", err)
+		return 2
+	}
+	defer os.RemoveAll(tmp)
+
+	c := &comparison{r: r, tmp: tmp, stdout: stdout, stderr: stderr}
+	code := c.compare(fs.Arg(0))
+	if s := r.stoppedBy(); s != nil {
+		fmt.Fprintf(stderr, "comparerelease: stopped by %v; the comparison was not finished\n", s)
+		return 2
+	}
+	return code
+}
+
+type comparison struct {
+	r              *runner
+	tmp            string
+	stdout, stderr io.Writer
+}
+
+func (c *comparison) compare(base string) int {
+	root, err := c.output("", "git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	root = strings.TrimSpace(root)
+	if !isLibModule(root) {
+		return c.fail("%s is not a checkout of %s", root, libModule)
+	}
+	if base == "" {
+		tags, err := c.output(root, "git", "tag", "--merged", "HEAD", "--sort=-v:refname", "--list", "v*")
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		if base = strings.TrimSpace(strings.SplitN(tags, "\n", 2)[0]); base == "" {
+			return c.fail("no tag is reachable from HEAD; name a tag or a commit")
+		}
+	}
+	commit, err := c.output(root, "git", "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil {
+		return c.fail("%s names no commit", base)
+	}
+	commit = strings.TrimSpace(commit)
+	if len(base) >= 7 && strings.HasPrefix(commit, base) {
+		base = commit[:7]
+	}
+	fmt.Fprintf(c.stdout, "comparerelease: the calls the tests of cmd/gnarkspect at %s (%.7s) make, answered by it (-) and by the working tree (+)\n", base, commit)
+
+	release := filepath.Join(c.tmp, "release")
+	archive, err := c.output(root, "git", "archive", "--format=tar", commit)
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	if err := extract(strings.NewReader(archive), release); err != nil {
+		return c.fail("cannot unpack %s: %v", base, err)
+	}
+	listed, err := c.output(root, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	checkout := filepath.Join(c.tmp, "checkout")
+	if err := copyFiles(root, checkout, strings.Split(listed, "\x00")); err != nil {
+		return c.fail("cannot copy the working tree: %v", err)
+	}
+	bin := filepath.Join(c.tmp, "gnarkspect")
+	if _, err := c.output(checkout, "go", "build", "-o", bin, "./cmd/gnarkspect"); err != nil {
+		return c.fail("cannot build the working tree's command: %v", err)
+	}
+	if err := addCalls(filepath.Join(release, "cmd", "gnarkspect")); err != nil {
+		return c.fail("%s: %v", base, err)
+	}
+
+	records := filepath.Join(c.tmp, "calls.jsonl")
+	tested, err := c.goTest(release, "./cmd/gnarkspect", bin, records)
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	recs, err := readRecords(records)
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	if len(recs) == 0 {
+		tested.explain(c.stderr)
+		return c.fail("the tests of %s made no call to the command", base)
+	}
+	return report(c.stdout, c.stderr, base, recs, tested)
+}
+
+func (c *comparison) fail(format string, args ...interface{}) int {
+	if c.r.stoppedBy() == nil {
+		fmt.Fprintf(c.stderr, "comparerelease: "+format+"\n", args...)
+	}
+	return 2
+}
+
+// output runs a command in dir and returns what it printed on stdout. Its
+// error has the command and what it printed on stderr.
+func (c *comparison) output(dir, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	cmd.Env = goEnv()
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := c.r.run(cmd); err != nil {
+		if errors.Is(err, errStopped) {
+			return "", err
+		}
+		return "", fmt.Errorf("%s: %v\n%s", strings.Join(cmd.Args, " "), err, strings.TrimSpace(errs.String()))
+	}
+	return out.String(), nil
+}
+
+// goTest runs go test -json on pkg in dir, with the calls file in place, and
+// reads which test made each call.
+func (c *comparison) goTest(dir, pkg, bin, records string) (testRun, error) {
+	cmd := exec.Command("go", "test", "-count=1", "-json", "-timeout=60m", pkg)
+	cmd.Dir = dir
+	cmd.Env = append(goEnv(), "GNARKSPECT_COMPARE_BIN="+bin, "GNARKSPECT_COMPARE_OUT="+records)
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	err := c.r.run(cmd)
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return testRun{}, err
+	}
+	tested := parseTest(out.Bytes())
+	tested.passed = err == nil
+	tested.stderr = errs.String()
+	return tested, nil
+}
+
+// goEnv is the environment of every command the tool runs: its own, without
+// what would change how the go command builds or what the tests run.
+func goEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		switch strings.SplitN(kv, "=", 2)[0] {
+		case "GOFLAGS", "GOWORK", "GNARKSPECT_WANT_GNARK", "GNARKSPECT_COMPARE_BIN", "GNARKSPECT_COMPARE_OUT":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GOWORK=off")
+}
+
+func isLibModule(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "module" {
+			return fields[1] == libModule
+		}
+	}
+	return false
+}
+
+// addCalls renames run in the main.go of dir and adds the calls file.
+func addCalls(dir string) error {
+	main := filepath.Join(dir, "main.go")
+	src, err := os.ReadFile(main)
+	if err != nil {
+		return err
+	}
+	if n := strings.Count(string(src), runFunc); n != 1 {
+		return fmt.Errorf("cmd/gnarkspect/main.go has %q %d times; the comparison needs it once", strings.TrimSpace(runFunc), n)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, callsFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(callsTest); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(main, []byte(strings.Replace(string(src), runFunc, renamed, 1)), 0o644)
+}
+
+// extract writes the files of a tar archive from git archive under dest.
+func extract(r io.Reader, dest string) error {
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := filepath.Join(dest, filepath.FromSlash(h.Name))
+		if !strings.HasPrefix(name, dest+string(filepath.Separator)) {
+			return fmt.Errorf("%s is outside the archive", h.Name)
+		}
+		switch h.Typeflag {
+		case tar.TypeXGlobalHeader:
+			// git archive keeps the commit here.
+		case tar.TypeDir:
+			if err := os.MkdirAll(name, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := writeFile(name, tr, os.FileMode(h.Mode).Perm()); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(h.Linkname, name); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("%s has type %q, which git archive does not write", h.Name, h.Typeflag)
+		}
+	}
+}
+
+// copyFiles copies the files names (relative to root, with slashes) from root
+// to dest. A name that is no longer on disk is left out, as is a directory,
+// which is what git lists for a repository inside the working tree.
+func copyFiles(root, dest string, names []string) error {
+	for _, name := range names {
+		if name == "" || strings.HasSuffix(name, "/") {
+			continue
+		}
+		from := filepath.Join(root, filepath.FromSlash(name))
+		to := filepath.Join(dest, filepath.FromSlash(name))
+		info, err := os.Lstat(from)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err != nil:
+			return err
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(from)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(target, to); err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+		case info.Mode().IsRegular():
+			f, err := os.Open(from)
+			if err != nil {
+				return err
+			}
+			err = writeFile(to, f, info.Mode().Perm())
+			f.Close()
+			if err != nil && !errors.Is(err, os.ErrExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func writeFile(name string, r io.Reader, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm|0o200)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+var errStopped = errors.New("stopped")
+
+// runner runs commands each in a process group of its own, so that a signal
+// to the tool ends them and everything they started.
+type runner struct {
+	mu      sync.Mutex
+	running map[*exec.Cmd]bool
+	stopped os.Signal
+}
+
+func (r *runner) run(cmd *exec.Cmd) error {
+	ownGroup(cmd)
+	r.mu.Lock()
+	if r.stopped != nil {
+		r.mu.Unlock()
+		return errStopped
+	}
+	if err := cmd.Start(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	r.running[cmd] = true
+	r.mu.Unlock()
+	err := cmd.Wait()
+	r.mu.Lock()
+	delete(r.running, cmd)
+	stopped := r.stopped
+	r.mu.Unlock()
+	if stopped != nil {
+		return errStopped
+	}
+	return err
+}
+
+func (r *runner) stop(s os.Signal) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped == nil {
+		r.stopped = s
+	}
+	for cmd := range r.running {
+		stopGroup(cmd)
+	}
+}
+
+func (r *runner) stoppedBy() os.Signal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopped
+}

@@ -33,6 +33,16 @@ report to the agent that called you.
    - a finding's key or the exit status that changed, said or unsaid;
    - `go.mod` raised, or a build tag that selects a gnark release;
    - behaviour that changed while `README.md` and `docs/` did not.
+
+   For the third line, also run the comparison with the commit the branch
+   left `main` at, on the last commit of the branch:
+   `go run ./internal/comparerelease "$(git merge-base main HEAD)"`. A block
+   of it that starts with `DIFFERS` is a finding, unless the description
+   names that difference and says why it is meant; another exit status or
+   another key is a change to the interface whatever the description says,
+   and the change is then the owner's to merge. It compares the calls that
+   the tests of that commit make, and says nothing of other inputs: it adds
+   to this step and to step 3 and stands for neither.
 5. Read the diff of the tests and of what they run on, whatever the
    description says about them:
    `git diff main...<branch> -- '*_test.go' internal/circuits ':(glob)**/testdata/**' example go.mod`.
@@ -73,7 +83,9 @@ Given a range of commits (`<tag>..<commit>`) in place of a pull request:
 - Step 2, on `<commit>`. `git rev-parse HEAD` has to print it; if it does
   not, say so and stop.
 - The third line of step 4, on the whole range (`git diff <tag> <commit>`):
-  a finding's key or the exit status that changed.
+  a finding's key or the exit status that changed. Run
+  `go run ./internal/comparerelease <tag>` on `<commit>` as well, and give
+  every block it prints and its last line in the report.
 - Step 5, for each pull request merged in the range, one at a time
   (`git log --format='%h %s' <tag>..<commit>` lists the squashes, each with
   its number). Read each against the commit before it
