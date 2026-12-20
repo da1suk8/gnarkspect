@@ -108,7 +108,7 @@ type textRecord struct {
 func textRecords(recs []record) []textRecord {
 	var out []textRecord
 	for _, r := range recs {
-		out = append(out, textRecord{r.Call, r.Args, comparable(r.Release), comparable(r.Checkout), r.Changed, r.Error})
+		out = append(out, textRecord{r.Call, r.Args, comparable(r.Release, nil), comparable(r.Checkout, nil), r.Changed, r.Error})
 	}
 	return out
 }
@@ -235,7 +235,7 @@ func TestCallsFile(t *testing.T) {
 	}
 
 	var stdout, stderr strings.Builder
-	if code := report(&stdout, &stderr, "v1.0.0", recs, tested); code != 1 {
+	if code := report(&stdout, &stderr, "v1.0.0", recs, tested, tmpNames(c.tmpdir)); code != 1 {
 		t.Errorf("report: exit status %d, want 1", code)
 	}
 	wantOut := `DIFFERS TestCalls/differs: gnarkspect differs "x y"
@@ -266,7 +266,10 @@ func TestReport(t *testing.T) {
 	tmpAndMore := record{Call: 6, Args: []string{"w"},
 		Release:  res(2, "", "/tmp/gnarkspect-1/pkg0/a.go:1:1: x\n"),
 		Checkout: res(2, "", "/tmp/gnarkspect-22/pkg0/a.go:1:1: y\n")}
-	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x", 5: "TestD", 6: "TestE"}
+	elsewhere := record{Call: 7, Args: []string{"v"},
+		Release:  res(0, "checked package example.org/gnarkspect-1/zk: 1 finding\n", ""),
+		Checkout: res(0, "checked package example.org/gnarkspect-2/zk: 1 finding\n", "")}
+	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x", 5: "TestD", 6: "TestE", 7: "TestF"}
 
 	for _, tc := range []struct {
 		name   string
@@ -303,10 +306,15 @@ func TestReport(t *testing.T) {
 				"    stderr - /tmp/gnarkspect-N/pkg0/a.go:1:1: x\n" +
 				"    stderr + /tmp/gnarkspect-N/pkg0/a.go:1:1: y\n" +
 				"0 of 1 calls the same, made by 1 test of v1\n", ""},
+		{"a name like the temporary directory's that is not in it", []record{elsewhere}, true, 1,
+			"DIFFERS TestF: gnarkspect v\n" +
+				"    stdout - checked package example.org/gnarkspect-1/zk: 1 finding\n" +
+				"    stdout + checked package example.org/gnarkspect-2/zk: 1 finding\n" +
+				"0 of 1 calls the same, made by 1 test of v1\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := report(&stdout, &stderr, "v1", tc.recs, testRun{tests: named, passed: tc.passed})
+			code := report(&stdout, &stderr, "v1", tc.recs, testRun{tests: named, passed: tc.passed}, tmpNames("/tmp"))
 			if code != tc.code {
 				t.Errorf("exit status %d, want %d", code, tc.code)
 			}
@@ -317,6 +325,34 @@ func TestReport(t *testing.T) {
 				t.Errorf("stderr\n%s\nwant\n%s", stderr.String(), tc.stderr)
 			}
 		})
+	}
+}
+
+func TestTmpNames(t *testing.T) {
+	names := tmpNames("/t/x/tmp")
+	for _, path := range []string{
+		"/t/x/tmp/gnarkspect-12/pkg0/a.go",
+		"../../gnarkspect-12/pkg0/a.go",
+		"../tmp/gnarkspect-12/pkg0/a.go",
+		"../../../x/tmp/gnarkspect-12/go.mod",
+		"../../../../t/x/tmp/gnarkspect-12/go.mod",
+		"at ../../gnarkspect-4294967295: x",
+	} {
+		if got := names.ReplaceAllString(path, "${1}gnarkspect-N"); got == path || strings.Contains(got, "gnarkspect-1") || strings.Contains(got, "gnarkspect-4") {
+			t.Errorf("%s became %s", path, got)
+		}
+	}
+	for _, path := range []string{
+		"example.org/gnarkspect-1/zk",
+		"/other/gnarkspect-1/a.go",
+		"/t/x/tmp2/gnarkspect-1/a.go",
+		"../y/gnarkspect-1/a.go",
+		"gnarkspect-1/a.go",
+		"../../gnarkspect-1x",
+	} {
+		if names.MatchString(path) {
+			t.Errorf("%s matched", path)
+		}
 	}
 }
 

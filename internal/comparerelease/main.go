@@ -12,9 +12,10 @@
 // command leaves the files under that directory as they were. Each call for
 // which that does not hold is printed. <tag> is the newest tag reachable from
 // HEAD when none is given. The one thing of the output not compared is the
-// number in the name of the command's own temporary directory,
-// gnarkspect-<number>: the go command prints that path in some messages,
-// depending on where the temporary directory is, and the number is random.
+// number in a path to a directory gnarkspect-<number> in the temporary
+// directory the tool gives the commands, absolute or relative: that is the
+// command's own temporary directory, the go command prints its path in some
+// messages, and the number is random.
 //
 // How: it unpacks <tag> with git archive, copies the working tree as it is on
 // disk (the files git lists, tracked or not ignored) and builds cmd/gnarkspect
@@ -145,7 +146,7 @@ func compareMain(args []string, stdout, stderr io.Writer) int {
 
 type comparison struct {
 	r              *runner
-	tmp            string
+	tmp, tmpdir    string
 	env            []string
 	stdout, stderr io.Writer
 }
@@ -157,7 +158,7 @@ func newComparison(r *runner, tmp string, stdout, stderr io.Writer) (*comparison
 	if err := os.Mkdir(tmpdir, 0o755); err != nil {
 		return nil, err
 	}
-	return &comparison{r: r, tmp: tmp, env: commandEnv(os.Environ(), tmpdir), stdout: stdout, stderr: stderr}, nil
+	return &comparison{r: r, tmp: tmp, tmpdir: tmpdir, env: commandEnv(os.Environ(), tmpdir), stdout: stdout, stderr: stderr}, nil
 }
 
 func (c *comparison) compare(base string) int {
@@ -225,7 +226,7 @@ func (c *comparison) compare(base string) int {
 		tested.explain(c.stderr)
 		return c.fail("the tests of %s made no call to the command", base)
 	}
-	return report(c.stdout, c.stderr, base, recs, tested)
+	return report(c.stdout, c.stderr, base, recs, tested, tmpNames(c.tmpdir))
 }
 
 func (c *comparison) fail(format string, args ...interface{}) int {

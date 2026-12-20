@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -118,32 +119,53 @@ func lastLines(s string, n int) string {
 	return out
 }
 
-// tmpName is the name of the command's own temporary directory
-// (os.MkdirTemp("", "gnarkspect-")). The go command prints its path in some
-// messages, depending on where the temporary directory is, and its number is
-// random, so it is not compared.
-var tmpName = regexp.MustCompile(`\bgnarkspect-[0-9]+\b`)
+// tmpNames matches a path to a directory gnarkspect-<number> in tmpdir, the
+// temporary directory the tool gives the commands it runs. A directory there
+// with that name is the command's own (os.MkdirTemp("", "gnarkspect-")), the
+// go command prints its path in some messages, and its number is random. The
+// path is matched as it is written: from tmpdir, or from tmpdir with its
+// links resolved, or relative, as one or more ../ followed by the end of
+// either of the two.
+func tmpNames(tmpdir string) *regexp.Regexp {
+	dirs := []string{filepath.ToSlash(tmpdir)}
+	if resolved, err := filepath.EvalSymlinks(tmpdir); err == nil && resolved != tmpdir {
+		dirs = append(dirs, filepath.ToSlash(resolved))
+	}
+	alternatives := []string{`(?:\.\./)+`}
+	for _, dir := range dirs {
+		alternatives = append(alternatives, regexp.QuoteMeta(dir+"/"))
+		parts := strings.Split(strings.Trim(dir, "/"), "/")
+		for i := range parts {
+			alternatives = append(alternatives, `(?:\.\./)+`+regexp.QuoteMeta(strings.Join(parts[i:], "/")+"/"))
+		}
+	}
+	return regexp.MustCompile(`(` + strings.Join(alternatives, "|") + `)gnarkspect-[0-9]+\b`)
+}
 
 // compared is what of a result is compared: its exit status, and its output
-// byte for byte (a Go string holds any bytes) but for the number in tmpName.
+// byte for byte (a Go string holds any bytes) but for the number of a
+// directory names matches.
 type compared struct {
 	Code           int
 	Stdout, Stderr string
 }
 
-func comparable(r result) compared {
-	return compared{Code: r.Code,
-		Stdout: string(tmpName.ReplaceAll(r.Stdout, []byte("gnarkspect-N"))),
-		Stderr: string(tmpName.ReplaceAll(r.Stderr, []byte("gnarkspect-N")))}
+func comparable(r result, names *regexp.Regexp) compared {
+	c := compared{Code: r.Code, Stdout: string(r.Stdout), Stderr: string(r.Stderr)}
+	if names != nil {
+		c.Stdout = names.ReplaceAllString(c.Stdout, "${1}gnarkspect-N")
+		c.Stderr = names.ReplaceAllString(c.Stderr, "${1}gnarkspect-N")
+	}
+	return c
 }
 
 // report prints each call whose answers differ, then how many were the same,
 // and returns the exit status.
-func report(stdout, stderr io.Writer, base string, recs []record, t testRun) int {
+func report(stdout, stderr io.Writer, base string, recs []record, t testRun, names *regexp.Regexp) int {
 	same, couldNot, changed := 0, 0, false
 	tests := map[string]bool{}
 	for _, rec := range recs {
-		release, checkout := comparable(rec.Release), comparable(rec.Checkout)
+		release, checkout := comparable(rec.Release, names), comparable(rec.Checkout, names)
 		name := t.tests[rec.Call]
 		if name == "" {
 			name = fmt.Sprintf("call %d", rec.Call)
