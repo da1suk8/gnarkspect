@@ -12,12 +12,8 @@
 // command leaves the files and directories under that directory as they
 // were: none added or removed, and each with the same mode, and a file with
 // the same content. Each call for which that does not hold is printed. <tag>
-// is the newest tag reachable from HEAD when none is given. The one thing of
-// the output not compared is the number in a path to a directory
-// gnarkspect-<number> in the temporary directory the tool gives the
-// commands, written in full or relative to the directory of the call: that is
-// the command's own temporary directory, the go command prints its path in
-// some messages, and the number is random.
+// is the newest tag reachable from HEAD when none is given, by version, with
+// a prerelease such as v1.1.0-rc.1 before v1.1.0.
 //
 // How: it unpacks <tag> with git archive, copies the working tree as it is on
 // disk (the files git lists, tracked or not ignored) and builds cmd/gnarkspect
@@ -26,8 +22,14 @@
 // cmd/gnarkspect/main.go to runInRelease and adds calls_test.go.txt as a test
 // file, whose run calls runInRelease and then the working tree's command.
 // Then it runs go test -json ./cmd/gnarkspect in that copy and reads what
-// each call got. Every command it runs has TMPDIR set to a directory inside
-// its own, and GOTMPDIR unset, so that what they leave there goes with it.
+// each call got. Every command it runs has GOTMPDIR unset and TMPDIR set to
+// a link inside the tool's own directory, so that what they leave there goes
+// with it. The link leads to a directory deep below it, where the copies are
+// too: from there, the go command names a file under the link by its
+// absolute path, which gnarkspect replaces with the name of the file it
+// stands for, and not by a shorter relative path, which would show the
+// random number of gnarkspect's temporary directory. A call that prints it
+// anyway, as when PWD names a directory under the link, shows as differing.
 //
 // What it does not claim:
 //   - calls no test of <tag> makes, such as a flag or a case added since. The
@@ -42,6 +44,10 @@
 //   - files outside the directory the call is made in, such as a file an
 //     argument names in a temporary directory of the test: the working
 //     tree's command could change them unseen;
+//   - what the release's call does to the files: they are compared before
+//     and after the working tree's command only, so a file the release's
+//     call writes and the working tree's command no longer writes is not
+//     seen;
 //   - what a call reads on standard input: the working tree's command gets an
 //     empty one, where the release's run reads what the test gave the
 //     process;
@@ -51,14 +57,14 @@
 //   - outside Unix, that a stop ends what go test started.
 //
 // It exits with 0 when every call got the same answers and with 1 when a call
-// did not. It exits with 2 when it could not compare: it could not unpack,
-// copy or build, the tests of <tag> failed in their own tree (unless the
-// working tree's command changed files, which can be why), no call was made,
-// the working tree's command could not be run on a call, it could not write
-// what it found, or an interrupt, a terminate, a hang-up or a broken pipe
-// stopped it. It removes its files, and
-// what the commands it ran left in their temporary directory, in every case
-// but a signal a program cannot catch.
+// did not. It exits with 2 when it could not compare: it could not make the
+// link, unpack, copy or build, the tests of <tag> failed in their own tree
+// (unless the working tree's command changed files, which can be why), no
+// call was made, the working tree's command could not be run on a call, it
+// could not write what it found, or an interrupt, a terminate, a hang-up or a
+// broken pipe stopped it. It removes its files, and what the commands it ran
+// left in their temporary directory, in every case but a signal a program
+// cannot catch.
 package main
 
 import (
@@ -157,19 +163,35 @@ func compareMain(args []string, stdout, stderr io.Writer) int {
 
 type comparison struct {
 	r              *runner
-	tmp, tmpdir    string
+	work, tmpdir   string
 	env            []string
 	stdout, stderr io.Writer
 }
 
-// newComparison makes a comparison that keeps its files in tmp, and the
-// temporary files of what it runs in tmp/tmp.
+// newComparison makes a comparison that keeps its files in work, a directory
+// deep below tmp, and gives what it runs TMPDIR=tmp/tmp, a link to work/tmp.
+//
+// The go command names a file by its path relative to where it runs when
+// that is shorter than its absolute path, and gnarkspect replaces only the
+// absolute path of the test file it generates in its temporary directory
+// with the name it stands for. Run from a directory under work, as the go
+// command sees it (with links resolved, unless PWD names it), the relative
+// path to a file under the link goes up out of work: work is deep enough
+// that this is longer than the absolute path through the link, so the
+// random number of gnarkspect's temporary directory is not printed.
 func newComparison(r *runner, tmp string, stdout, stderr io.Writer) (*comparison, error) {
-	tmpdir := filepath.Join(tmp, "tmp")
-	if err := os.Mkdir(tmpdir, 0o755); err != nil {
+	work := filepath.Join(tmp, "r")
+	for i := 0; i < len(tmp)/3+1; i++ {
+		work = filepath.Join(work, "d")
+	}
+	if err := os.MkdirAll(filepath.Join(work, "tmp"), 0o755); err != nil {
 		return nil, err
 	}
-	return &comparison{r: r, tmp: tmp, tmpdir: tmpdir, env: commandEnv(os.Environ(), tmpdir), stdout: stdout, stderr: stderr}, nil
+	tmpdir := filepath.Join(tmp, "tmp")
+	if err := os.Symlink(filepath.Join(work, "tmp"), tmpdir); err != nil {
+		return nil, err
+	}
+	return &comparison{r: r, work: work, tmpdir: tmpdir, env: commandEnv(os.Environ(), tmpdir), stdout: stdout, stderr: stderr}, nil
 }
 
 func (c *comparison) compare(base string) int {
@@ -182,12 +204,8 @@ func (c *comparison) compare(base string) int {
 		return c.fail("%s is not a checkout of %s", root, libModule)
 	}
 	if base == "" {
-		tags, err := c.output(root, "git", "tag", "--merged", "HEAD", "--sort=-v:refname", "--list", "v*")
-		if err != nil {
+		if base, err = c.newestTag(root); err != nil {
 			return c.fail("%v", err)
-		}
-		if base = strings.TrimSpace(strings.SplitN(tags, "\n", 2)[0]); base == "" {
-			return c.fail("no tag is reachable from HEAD; name a tag or a commit")
 		}
 	}
 	commit, err := c.output(root, "git", "rev-parse", "--verify", "--quiet", base+"^{commit}")
@@ -200,7 +218,7 @@ func (c *comparison) compare(base string) int {
 	}
 	fmt.Fprintf(c.stdout, "comparerelease: the calls the tests of cmd/gnarkspect at %s (%.7s) make, answered by it (-) and by the working tree (+)\n", base, commit)
 
-	release := filepath.Join(c.tmp, "release")
+	release := filepath.Join(c.work, "release")
 	archive, err := c.output(root, "git", "archive", "--format=tar", commit)
 	if err != nil {
 		return c.fail("%v", err)
@@ -212,11 +230,11 @@ func (c *comparison) compare(base string) int {
 	if err != nil {
 		return c.fail("%v", err)
 	}
-	checkout := filepath.Join(c.tmp, "checkout")
+	checkout := filepath.Join(c.work, "checkout")
 	if err := copyFiles(root, checkout, strings.Split(listed, "\x00")); err != nil {
 		return c.fail("cannot copy the working tree: %v", err)
 	}
-	bin := filepath.Join(c.tmp, "gnarkspect")
+	bin := filepath.Join(c.work, "gnarkspect")
 	if _, err := c.output(checkout, "go", "build", "-o", bin, "./cmd/gnarkspect"); err != nil {
 		return c.fail("cannot build the working tree's command: %v", err)
 	}
@@ -224,7 +242,7 @@ func (c *comparison) compare(base string) int {
 		return c.fail("%s: %v", base, err)
 	}
 
-	records := filepath.Join(c.tmp, "calls.jsonl")
+	records := filepath.Join(c.work, "calls.jsonl")
 	tested, err := c.goTest(release, "./cmd/gnarkspect", bin, records)
 	if err != nil {
 		return c.fail("%v", err)
@@ -237,7 +255,7 @@ func (c *comparison) compare(base string) int {
 		tested.explain(c.stderr)
 		return c.fail("the tests of %s made no call to the command", base)
 	}
-	return report(c.stdout, c.stderr, base, recs, tested, c.tmpdir)
+	return report(c.stdout, c.stderr, base, recs, tested)
 }
 
 func (c *comparison) fail(format string, args ...interface{}) int {
@@ -249,6 +267,20 @@ func (c *comparison) fail(format string, args ...interface{}) int {
 
 // output runs a command in dir and returns what it printed on stdout. Its
 // error has the command and what it printed on stderr.
+// newestTag is the newest tag v* reachable from HEAD, by version: a
+// prerelease such as v1.1.0-rc.1 comes before v1.1.0.
+func (c *comparison) newestTag(root string) (string, error) {
+	tags, err := c.output(root, "git", "-c", "versionsort.suffix=-", "tag", "--merged", "HEAD", "--sort=-v:refname", "--list", "v*")
+	if err != nil {
+		return "", err
+	}
+	tag := strings.TrimSpace(strings.SplitN(tags, "\n", 2)[0])
+	if tag == "" {
+		return "", errors.New("no tag is reachable from HEAD; name a tag or a commit")
+	}
+	return tag, nil
+}
+
 func (c *comparison) output(dir, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir

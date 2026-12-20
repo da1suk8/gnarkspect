@@ -33,7 +33,6 @@ type compareResult struct {
 type compareRecord struct {
 	Call     int           `json:"call"`
 	Args     []string      `json:"args"`
-	Dir      string        `json:"dir"`
 	Release  compareResult `json:"release"`
 	Checkout compareResult `json:"checkout"`
 	Changed  []string      `json:"changed,omitempty"`
@@ -87,7 +86,6 @@ func compareCheckout(rec *compareRecord) error {
 	if err != nil {
 		return err
 	}
-	rec.Dir = dir
 	before, err := compareSnapshot(dir)
 	if err != nil {
 		return err

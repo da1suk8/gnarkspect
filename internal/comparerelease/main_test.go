@@ -118,7 +118,7 @@ type textRecord struct {
 func textRecords(recs []record) []textRecord {
 	var out []textRecord
 	for _, r := range recs {
-		out = append(out, textRecord{r.Call, r.Args, comparable(r.Release, nil), comparable(r.Checkout, nil), r.Changed, r.Error})
+		out = append(out, textRecord{r.Call, r.Args, comparable(r.Release), comparable(r.Checkout), r.Changed, r.Error})
 	}
 	return out
 }
@@ -229,13 +229,6 @@ func TestCallsFile(t *testing.T) {
 	if got := textRecords(recs[:6]); !reflect.DeepEqual(got, textRecords(want)) {
 		t.Errorf("records\n%+v\nwant\n%+v", got, textRecords(want))
 	}
-	for _, rec := range recs {
-		if rec.Dir != dir {
-			if resolved, err := filepath.EvalSymlinks(dir); err != nil || rec.Dir != resolved {
-				t.Errorf("call %d was made in %s, want %s", rec.Call, rec.Dir, dir)
-			}
-		}
-	}
 	for i, name := range []string{"TestCalls/same", "TestCalls/differs", "TestCalls/writes", "TestCalls/bytes", "TestCalls/mkdir", "TestCalls/chmod"} {
 		if got := tested.tests[i+1]; got != name {
 			t.Errorf("call %d was made by %q, want %q", i+1, got, name)
@@ -260,7 +253,7 @@ func TestCallsFile(t *testing.T) {
 	}
 
 	var stdout, stderr strings.Builder
-	if code := report(&stdout, &stderr, "v1.0.0", recs, tested, c.tmpdir); code != 1 {
+	if code := report(&stdout, &stderr, "v1.0.0", recs, tested); code != 1 {
 		t.Errorf("report: exit status %d, want 1", code)
 	}
 	wantOut := `DIFFERS TestCalls/differs: gnarkspect differs "x y"
@@ -289,16 +282,10 @@ func TestReport(t *testing.T) {
 		Checkout: res(1, "a\nB\nc\n", "e\n")}
 	notRun := record{Call: 3, Args: []string{"x"}, Error: "fork/exec gnarkspect: no such file"}
 	changed := record{Call: 4, Args: []string{"y"}, Changed: []string{"go.mod"}}
-	tmpOnly := record{Call: 5, Args: []string{"z"}, Dir: "/tmp/TestD/001",
+	tmpOnly := record{Call: 5, Args: []string{"z"},
 		Release:  res(2, "", "../../gnarkspect-3363361678/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n"),
 		Checkout: res(2, "", "../../gnarkspect-107120899/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n")}
-	tmpAndMore := record{Call: 6, Args: []string{"w"},
-		Release:  res(2, "", "/tmp/gnarkspect-1/pkg0/a.go:1:1: x\n"),
-		Checkout: res(2, "", "/tmp/gnarkspect-22/pkg0/a.go:1:1: y\n")}
-	elsewhere := record{Call: 7, Args: []string{"v"},
-		Release:  res(0, "checked package example.org/gnarkspect-1/zk: 1 finding\n", ""),
-		Checkout: res(0, "checked package example.org/gnarkspect-2/zk: 1 finding\n", "")}
-	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x", 5: "TestD", 6: "TestE", 7: "TestF"}
+	named := map[int]string{1: "TestA/one", 2: "TestA/two", 3: "TestB", 4: "TestC/x", 5: "TestD"}
 
 	for _, tc := range []struct {
 		name   string
@@ -328,22 +315,15 @@ func TestReport(t *testing.T) {
 				"    files the working tree's command changed: go.mod\n" +
 				"1 of 2 calls the same, made by 2 tests of v1\n",
 			"comparerelease: the tests of v1 failed after the working tree's command changed files\n"},
-		{"only the number of the command's temporary directory differs", []record{tmpOnly}, true, 0,
-			"1 of 1 calls the same, made by 1 test of v1\n", ""},
-		{"the number of the temporary directory and more differ", []record{tmpAndMore}, true, 1,
-			"DIFFERS TestE: gnarkspect w\n" +
-				"    stderr - /tmp/gnarkspect-N/pkg0/a.go:1:1: x\n" +
-				"    stderr + /tmp/gnarkspect-N/pkg0/a.go:1:1: y\n" +
-				"0 of 1 calls the same, made by 1 test of v1\n", ""},
-		{"a name like the temporary directory's that is not in it", []record{elsewhere}, true, 1,
-			"DIFFERS TestF: gnarkspect v\n" +
-				"    stdout - checked package example.org/gnarkspect-1/zk: 1 finding\n" +
-				"    stdout + checked package example.org/gnarkspect-2/zk: 1 finding\n" +
+		{"only the number of the command's temporary directory differs", []record{tmpOnly}, true, 1,
+			"DIFFERS TestD: gnarkspect z\n" +
+				"    stderr - ../../gnarkspect-3363361678/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n" +
+				"    stderr + ../../gnarkspect-107120899/pkg0/gnarkspect_generated_test.go:252:71: undefined: Missing\n" +
 				"0 of 1 calls the same, made by 1 test of v1\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr strings.Builder
-			code := report(&stdout, &stderr, "v1", tc.recs, testRun{tests: named, passed: tc.passed}, "/tmp")
+			code := report(&stdout, &stderr, "v1", tc.recs, testRun{tests: named, passed: tc.passed})
 			if code != tc.code {
 				t.Errorf("exit status %d, want %d", code, tc.code)
 			}
@@ -357,49 +337,54 @@ func TestReport(t *testing.T) {
 	}
 }
 
-func TestTmpNames(t *testing.T) {
-	for _, tc := range []struct {
-		dir   string
-		same  []string // each loses its number
-		other []string // each keeps it
-	}{
-		{"/t/x/tmp/TestRun1/001",
-			[]string{
-				"/t/x/tmp/gnarkspect-12/pkg0/a.go",
-				"../../gnarkspect-12/pkg0/a.go",
-				"at ../../gnarkspect-4294967295: x",
-				"(../../gnarkspect-12/a.go)",
-				"a.go\n../../gnarkspect-12/b.go",
-			},
-			[]string{
-				"example.org/gnarkspect-1/zk",
-				"../gnarkspect-1/zk",
-				"../../../gnarkspect-1/zk",
-				"./vendor/../../gnarkspect-1/zk",
-				"https://example.org/a/../../gnarkspect-1",
-				"../y/gnarkspect-1/a.go",
-				"/other/gnarkspect-1/a.go",
-				"/t/x/tmp2/gnarkspect-1/a.go",
-				"/s/t/x/tmp/gnarkspect-1/a.go",
-				"gnarkspect-1/a.go",
-				"../../gnarkspect-1x",
-			}},
-		{"/t/x/release/cmd/gnarkspect",
-			[]string{"../../../tmp/gnarkspect-12/pkg0/a.go", "/t/x/tmp/gnarkspect-12"},
-			[]string{"../gnarkspect-1/zk", "../../gnarkspect-1/zk", "../../tmp/gnarkspect-1"}},
-		{"",
-			[]string{"/t/x/tmp/gnarkspect-12/a.go"},
-			[]string{"../../gnarkspect-1/a.go"}},
+// TestTmpdir checks that from the directories a call is made in, as the go
+// command sees them, a file in the commands' temporary directory has an
+// absolute path shorter than or as short as its relative one, so that the go
+// command names it by its absolute path.
+func TestTmpdir(t *testing.T) {
+	// Resolved, so that no link above tmp makes the relative paths longer.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tmp := range []string{
+		filepath.Join(base, "a"),
+		filepath.Join(base, strings.Repeat("a-longer-name/", 12)),
 	} {
-		names := tmpNames("/t/x/tmp", tc.dir)
-		for _, path := range tc.same {
-			if got := names.ReplaceAllString(path, "${1}${2}gnarkspect-N"); strings.Contains(got, "gnarkspect-1") || strings.Contains(got, "gnarkspect-4") || !strings.Contains(got, "gnarkspect-N") {
-				t.Errorf("in %q: %s became %s", tc.dir, path, got)
-			}
+		if err := os.MkdirAll(tmp, 0o755); err != nil {
+			t.Fatal(err)
 		}
-		for _, path := range tc.other {
-			if names.MatchString(path) {
-				t.Errorf("in %q: %s matched", tc.dir, path)
+		c, err := newComparison(&runner{running: map[*exec.Cmd]bool{}}, tmp, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := c.env[len(c.env)-1], "TMPDIR="+c.tmpdir; got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+		file := filepath.Join(c.tmpdir, "gnarkspect-1", "pkg0", "gnarkspect_generated_test.go")
+		for _, dir := range []string{
+			c.tmpdir,
+			filepath.Join(c.tmpdir, "TestRun1"),
+			filepath.Join(c.tmpdir, "TestRun1", "001"),
+			filepath.Join(c.work, "release", "cmd", "gnarkspect"),
+			filepath.Join(c.work, "release"),
+		} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(resolved, c.tmpdir) {
+				t.Errorf("%s resolves to %s, under the link", dir, resolved)
+			}
+			rel, err := filepath.Rel(resolved, file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rel) < len(file) {
+				t.Errorf("from %s, %s is shorter than %s", resolved, rel, file)
 			}
 		}
 	}
@@ -544,6 +529,42 @@ func TestCopyFiles(t *testing.T) {
 	want := []string{"cmd drwxr-xr-x", "cmd/x.go -rwxr-xr-x", "go.mod -rw-r--r--", "link -> go.mod"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("copied %q, want %q", got, want)
+	}
+}
+
+func TestNewestTag(t *testing.T) {
+	dir := t.TempDir()
+	c, err := newComparison(&runner{running: map[*exec.Cmd]bool{}}, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		args = append([]string{"-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)
+		if _, err := c.output(dir, "git", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.newestTag(dir); err == nil {
+		t.Error("no repository: no error")
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "1")
+	if _, err := c.newestTag(dir); err == nil || !strings.Contains(err.Error(), "no tag is reachable") {
+		t.Errorf("no tag: %v", err)
+	}
+	git("tag", "v1.0.0")
+	git("tag", "v1.1.0-rc.1")
+	git("commit", "-q", "--allow-empty", "-m", "2")
+	git("tag", "v1.1.0")
+	git("tag", "v1.10.0-rc.1")
+	git("tag", "other")
+	if tag, err := c.newestTag(dir); err != nil || tag != "v1.10.0-rc.1" {
+		t.Errorf("newest tag %q, %v; want v1.10.0-rc.1", tag, err)
+	}
+	git("tag", "v1.10.0")
+	if tag, err := c.newestTag(dir); err != nil || tag != "v1.10.0" {
+		t.Errorf("newest tag %q, %v; want v1.10.0", tag, err)
 	}
 }
 
