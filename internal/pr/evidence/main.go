@@ -278,7 +278,7 @@ func export(root, commit string) (string, error) {
 			return "", err
 		}
 		if !exact(dir, commit) {
-			return "", fmt.Errorf("%s does not hold the files of %s and nothing else after git checked it out there", dir, commit)
+			return "", fmt.Errorf("%s does not hold the files of %s and nothing else after git checked it out there: a setting of the repository changes a file on its way out of git (a filter, a conversion of line ends), or a link of the commit leads out of it", dir, commit)
 		}
 	}
 	return dir, nil
@@ -310,7 +310,7 @@ func exact(dir, commit string) bool {
 }
 
 // same says whether every file of commit is in dir with the bytes git
-// stores for it. A filter or a conversion of line ends that the settings of
+// stores for it, and no link of it leads out of dir. A filter or a conversion of line ends that the settings of
 // the repository name changes them on the way out, and git status then says
 // nothing of it: it compares what the file would be once stored again.
 func same(dir, commit string) bool {
@@ -339,9 +339,14 @@ func same(dir, commit string) bool {
 		case "100644", "100755":
 			content, err = os.ReadFile(full)
 		case "120000":
+			// A link may not lead out of dir: the checks would read
+			// a file that is not in the commit.
 			var target string
 			target, err = os.Readlink(full)
 			content = []byte(target)
+			if rel, e := filepath.Rel(dir, filepath.Join(filepath.Dir(full), target)); filepath.IsAbs(target) || e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return false
+			}
 		default:
 			return false
 		}

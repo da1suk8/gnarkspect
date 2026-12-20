@@ -50,6 +50,7 @@ func Changed(dir, base, head string) ([]File, error) {
 		return nil, err
 	}
 	var files []File
+	var ids [][2]string
 	at := map[string]int{}
 	// ":100644 100755 <id> <id> M", then the path, each ended by a NUL.
 	for parts := strings.Split(raw, "\x00"); len(parts) >= 2; parts = parts[2:] {
@@ -59,6 +60,7 @@ func Changed(dir, base, head string) ([]File, error) {
 		}
 		at[parts[1]] = len(files)
 		files = append(files, File{Path: parts[1], Status: meta[4][0], Mode: meta[0][1:] != meta[1] && meta[4] == "M"})
+		ids = append(ids, [2]string{meta[2], meta[3]})
 	}
 	// "<added> TAB <removed> TAB <path>", ended by a NUL; "-" twice for a binary file.
 	for _, line := range strings.Split(counts, "\x00") {
@@ -77,12 +79,53 @@ func Changed(dir, base, head string) ([]File, error) {
 		}
 		files[i].Added, files[i].Removed = added, removed
 	}
+	// An attribute in the repository, or in its settings, can make git take
+	// a text file for one that is not, and then it counts no line, even
+	// with --text. A file is text here when neither side has a NUL byte in
+	// its first 8000, which is how git tells when nothing says otherwise,
+	// and its lines are counted from its hunks, which are read as text.
+	for i := range files {
+		if files[i].Removed >= 0 || !text(dir, ids[i]) {
+			continue
+		}
+		hunks, err := Hunks(dir, base, head, files[i].Path)
+		if err != nil {
+			return nil, err
+		}
+		files[i].Added, files[i].Removed = 0, 0
+		for _, h := range hunks {
+			files[i].Added += h.Added
+			files[i].Removed += h.Removed
+		}
+	}
 	return files, nil
 }
 
-// Hunks returns the hunks of one file's diff between base and head.
+// text says whether the blobs of both sides of a file, where a side has
+// one, have no NUL byte in their first 8000 bytes.
+func text(dir string, ids [2]string) bool {
+	for _, id := range ids {
+		if strings.Trim(id, "0") == "" {
+			continue
+		}
+		content, err := Git(dir, "cat-file", "blob", id)
+		if err != nil {
+			return false
+		}
+		if len(content) > 8000 {
+			content = content[:8000]
+		}
+		if strings.IndexByte(content, 0) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Hunks returns the hunks of one file's diff between base and head, read
+// as text whatever an attribute says: Changed says which files are text.
 func Hunks(dir, base, head, path string) ([]Hunk, error) {
-	out, err := Git(dir, "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-algorithm=myers", "-U3", base, head, "--", ":(literal)"+path)
+	out, err := Git(dir, "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--diff-algorithm=myers", "-U3", base, head, "--", ":(literal)"+path)
 	if err != nil {
 		return nil, err
 	}

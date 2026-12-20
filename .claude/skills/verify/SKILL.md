@@ -77,7 +77,8 @@ and "Existing tests" sections of the pull request's description: the commit
 and its tree, the base, `git diff --stat`, each command with its exit status,
 how long it took and its closing lines (without the go command's lines
 about what it downloaded), what was not run, and every hunk of the diff of
-a test on the base or of what one runs on.
+a test on the base or of what one runs on, read as text whatever an
+attribute of git says.
 The fourth row is left out, and named as not run, when every file the
 branch changes ends in `.md` or is under `docs/`, `.claude/` or `.github/`.
 The program's exit status is 0 when every command passed, 1 when one did
@@ -95,8 +96,9 @@ named `GNARKSPECT_` that the tests and scripts read, such as
 gnark; only those of `scripts/in-turn.pl` are passed on. No block is printed
 when something is not committed, when `GOFLAGS` is not empty, when the
 settings of the repository change a file on its way out of git (a filter, a
-conversion of line ends), or when a file of the commit changed in that
-directory while the commands ran.
+conversion of line ends), when a link of the commit leads out of that
+directory, or when a file of the commit changed in that directory while the
+commands ran.
 
 When the base has `scripts/in-turn.pl`, the program starts `go test ./...`
 and the version script through the base's copy of it, so that they wait

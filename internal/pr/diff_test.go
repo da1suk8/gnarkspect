@@ -98,6 +98,31 @@ func TestChanged(t *testing.T) {
 	if _, err := Changed(dir, "no-such-commit", head); err == nil {
 		t.Error("Changed with a base that is no commit: no error")
 	}
+
+	// An attribute that says a text file is not text, in the repository or
+	// in its settings, changes nothing: the lines are counted and the hunk
+	// is there. A file that has a NUL byte is still not text.
+	write(t, dir, ".gitattributes", "*_test.go -diff\n")
+	if err := os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("testdata/* -diff\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "a_test.go", "one\nskip\n")
+	write(t, dir, "testdata/run.sh", "echo again\n")
+	write(t, dir, "testdata/image", "\x00\x01\x04")
+	next := commit(t, dir)
+	got, err = Changed(dir, head, next)
+	want = []File{
+		{Path: ".gitattributes", Status: 'A', Added: 1},
+		{Path: "a_test.go", Status: 'M', Added: 1, Removed: 3},
+		{Path: "testdata/image", Status: 'M', Removed: -1},
+		{Path: "testdata/run.sh", Status: 'M', Added: 1, Removed: 1},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Changed with attributes that say text is not text: %v\n got %+v\nwant %+v", err, got, want)
+	}
+	if hunks, err := Hunks(dir, head, next, "a_test.go"); err != nil || len(hunks) != 1 || hunks[0].Removed != 3 || hunks[0].Added != 1 {
+		t.Errorf("Hunks with an attribute that says text is not text: %+v, %v", hunks, err)
+	}
 }
 
 func TestHunks(t *testing.T) {

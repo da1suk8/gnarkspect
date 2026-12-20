@@ -293,6 +293,26 @@ func TestEvidence(t *testing.T) {
 	if block, _, err = evidence(dir, "no-such-branch", ""); err == nil || block != "" {
 		t.Errorf("evidence against a base that does not exist: err %v\n%s", err, block)
 	}
+	// A link of the commit that leads out of the directory the checks run
+	// in: they would read a file that is not in the commit. No block. A link
+	// that stays inside is a file like any other.
+	link := filepath.Join(dir, "extra_test.go")
+	with(t, "true")
+	for _, target := range []string{filepath.Join(t.TempDir(), "passing_test.go"), "../passing_test.go", "lib.go"} {
+		os.Remove(link)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		commit(t, dir)
+		block, ok, err = evidence(dir, "base", "")
+		if inside := target == "lib.go"; inside && (err != nil || !ok) || !inside && (err == nil || block != "" || !strings.Contains(err.Error(), "a link of the commit leads out of it")) {
+			t.Errorf("evidence with a link to %s: ok %v, err %v\n%s", target, ok, err, block)
+		}
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, dir)
 	// A filter in the settings of the repository that changes a file on its
 	// way out of git: the checks would not read the bytes of the commit,
 	// and git status says nothing of it. No block.
