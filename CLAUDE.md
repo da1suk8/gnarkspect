@@ -129,10 +129,13 @@ read what follows, which the verifier judges and which leaves a pull request
 for the owner as well:
 
 - a change to a finding's key or to the exit status;
-- lines added to an existing test or to what one runs on, or a new test
-  file, that make an existing test ask for less. When the pull request adds
-  such lines the line of the status counts them:
-  `author may merge if they ask for no less: ...`;
+- anything that makes an existing test ask for less without removing or
+  changing a line of it: lines added to it or to what it runs on, a new
+  test file, or code outside the tests that skips or stops them, such as an
+  `init` that ends the process. The line of the status counts the lines
+  added to tests and to what they run on, and names the files outside the
+  tests that add an `init` function or a call to `os.Exit` or
+  `syscall.Exit`: `author may merge if they ask for no less: ...`;
 - a change the verifier and the author still disagree on.
 
 An existing test is everything of it that is on `main`: its cases, what each

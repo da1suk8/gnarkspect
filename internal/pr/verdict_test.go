@@ -62,7 +62,14 @@ func TestVerdict(t *testing.T) {
 			{Path: "cmd/gnarkspect/Go.mod", Status: 'A', Added: 1}, {Path: "cmd/claude.md", Status: 'A', Added: 1}, {Path: ".Claude/settings.json", Status: 'A', Added: 1},
 			{Path: "x/TestData/go.mod", Status: 'A', Added: 1}, {Path: "Vendor/a.go", Status: 'A', Added: 1},
 			{Path: "cmd/.claude/settings.json", Status: 'A', Added: 1}, {Path: "GEMINI.md", Status: 'A', Added: 1}, {Path: ".cursorrules", Status: 'A', Added: 1},
-		}, owner: []string{"touches what judges a change (.claude/agents/verifier.md, .claude/skills/new/SKILL.md, .github/workflows/test.yml and 28 more)"}},
+			{Path: "Scripts/a.sh", Status: 'A', Added: 1}, {Path: ".GitHub/workflows/x.yml", Status: 'A', Added: 1}, {Path: "Internal/PR/x.go", Status: 'A', Added: 1, Stops: true},
+		}, owner: []string{"touches what judges a change (.claude/agents/verifier.md, .claude/skills/new/SKILL.md, .github/workflows/test.yml and 31 more)"}},
+		// Code outside the tests that can skip or stop them: the verifier
+		// reads it. What tests run on counts as lines added already.
+		{name: "an init or an exit outside the tests", files: []File{
+			{Path: "quiet.go", Status: 'A', Added: 5, Stops: true}, {Path: "cmd/gnarkspect/main.go", Status: 'M', Added: 1, Removed: 1, Stops: true},
+			{Path: "example/circuit.go", Status: 'M', Added: 2, Stops: true}, {Path: "new_test.go", Status: 'A', Added: 2},
+		}, added: "4 lines added to tests or to what they run on; an init function or a call that ends the process added outside the tests (quiet.go, cmd/gnarkspect/main.go)"},
 		{name: "four of them", files: []File{
 			{Path: "CLAUDE.md", Status: 'M', Added: 1}, {Path: "go.mod", Status: 'M', Added: 1}, {Path: "go.sum", Status: 'M', Added: 1}, {Path: "scripts/a.sh", Status: 'A', Added: 1},
 		}, owner: []string{"touches what judges a change (CLAUDE.md, go.mod, go.sum and 1 more)"}},

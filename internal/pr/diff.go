@@ -18,6 +18,7 @@ type File struct {
 	Mode    bool // the file mode on the base is not the one on the head
 	Added   int  // lines added
 	Removed int  // lines removed or changed; -1 for a binary file
+	Stops   bool // set by MarkStops
 }
 
 // Hunk is one hunk of a file's diff. Lines[0] is its @@ line.

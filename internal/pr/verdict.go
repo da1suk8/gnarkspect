@@ -2,6 +2,7 @@ package pr
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -48,12 +49,14 @@ func Judge(path string) bool {
 // condition that added says, if it is not empty. A change that Verdict
 // cannot read is the owner's.
 func Verdict(files []File) (owner []string, added string) {
-	var judges, tests, unread []string
+	var judges, tests, unread, stops []string
 	var removed, more int
 	for _, f := range files {
 		switch {
 		case Judge(f.Path):
 			judges = append(judges, f.Path)
+		case f.Stops && !TestInput(f.Path):
+			stops = append(stops, f.Path)
 		case !TestInput(f.Path):
 		case f.Status == 'A':
 			// A new file that tests already there may run on, and a
@@ -85,10 +88,41 @@ func Verdict(files []File) (owner []string, added string) {
 	if len(judges) > 0 {
 		owner = append(owner, "touches what judges a change ("+some(judges)+")")
 	}
+	var also []string
 	if more > 0 {
-		added = fmt.Sprintf("%d lines added to tests or to what they run on", more)
+		also = append(also, fmt.Sprintf("%d lines added to tests or to what they run on", more))
 	}
-	return owner, added
+	if len(stops) > 0 {
+		also = append(also, "an init function or a call that ends the process added outside the tests ("+some(stops)+")")
+	}
+	return owner, strings.Join(also, "; ")
+}
+
+// stopping is an added line that can skip or stop the tests of a package
+// from outside them: an init function, which runs before every test, or a
+// call that ends the process.
+var stopping = regexp.MustCompile(`^\+\s*func\s+init\s*\(|\b(os|syscall)\.Exit\s*\(`)
+
+// MarkStops sets Stops on each file of Go that is not a test, judges no
+// change and is not what tests run on, when a line it adds starts an init
+// function or calls os.Exit or syscall.Exit. The program does not read Go:
+// this points the verifier at the lines, and does not say what they do.
+func MarkStops(dir, base, head string, files []File) error {
+	for i, f := range files {
+		if !strings.HasSuffix(f.Path, ".go") || strings.HasSuffix(f.Path, "_test.go") || Judge(f.Path) || TestInput(f.Path) || f.Status != 'A' && f.Status != 'M' {
+			continue
+		}
+		hunks, err := Hunks(dir, base, head, f.Path)
+		if err != nil {
+			return err
+		}
+		for _, h := range hunks {
+			for _, line := range h.Lines[1:] {
+				files[i].Stops = files[i].Stops || strings.HasPrefix(line, "+") && stopping.MatchString(line)
+			}
+		}
+	}
+	return nil
 }
 
 // Line is the one line that says who merges: "author may merge", alone or

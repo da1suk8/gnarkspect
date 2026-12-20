@@ -72,6 +72,9 @@ func verdict(dir, base, head string, also []string) string {
 		return "owner: the check could not read the change: " + strings.Join(strings.Fields(err.Error()), " ")
 	}
 	files, err := pr.Changed(dir, strings.TrimSpace(from), head)
+	if err == nil {
+		err = pr.MarkStops(dir, strings.TrimSpace(from), head, files)
+	}
 	if err != nil {
 		return "owner: the check could not read the change: " + strings.Join(strings.Fields(err.Error()), " ")
 	}

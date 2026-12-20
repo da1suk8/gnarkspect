@@ -80,6 +80,14 @@ func TestVerdict(t *testing.T) {
 		"owner: 1 lines of an existing test or of what one runs on removed or changed (lib_test.go); touches what judges a change (CLAUDE.md); a key differs"; got != want {
 		t.Errorf("a branch that changes a line of a test and a rule: %s", got)
 	}
+	// An init function or a call that ends the process, added outside the
+	// tests, is named for the verifier; one in a test file counts as lines.
+	git(t, dir, "checkout", "-q", "-b", "quiet", "base")
+	commit(t, dir, "quiet.go", "package lib\n\nimport \"os\"\n\nfunc init() {\n\tif len(os.Args) > 0 {\n\t\tos.Exit(0)\n\t}\n}\n", "lib.go", "package lib\n\nfunc F() int { return 1 }\n")
+	if got, want := verdict(dir, "base", "HEAD", nil), "author may merge if they ask for no less: an init function or a call that ends the process added outside the tests (quiet.go)"; got != want {
+		t.Errorf("a branch that adds an init outside the tests: %s", got)
+	}
+	git(t, dir, "checkout", "-q", "-")
 	// A change that cannot be read is the owner's.
 	for _, c := range [][2]string{{"no-such-branch", "HEAD"}, {"base", "no-such-commit"}} {
 		if got := verdict(dir, c[0], c[1], nil); !strings.HasPrefix(got, "owner: the check could not read the change: git merge-base ") || strings.Contains(got, "\n") {
