@@ -347,6 +347,26 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 			"circuits": [
 				{
 					"circuit": "OneHintOutputUnused",
+					"checks": [
+						{
+							"check": "unconstrained-input",
+							"status": "ran"
+						},
+						{
+							"check": "unused-hint-output",
+							"status": "ran"
+						},
+						{
+							"check": "free-hint-output",
+							"status": "not-run",
+							"reason": "no-mutate"
+						},
+						{
+							"check": "free-public-output",
+							"status": "not-run",
+							"reason": "no-mutate"
+						}
+					],
 					"gnark": "v0.10.0",
 					"system": "R1CS",
 					"constraints": 2,
@@ -381,6 +401,26 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
 				},
 				{
 					"circuit": "OneInputUnused",
+					"checks": [
+						{
+							"check": "unconstrained-input",
+							"status": "ran"
+						},
+						{
+							"check": "unused-hint-output",
+							"status": "ran"
+						},
+						{
+							"check": "free-hint-output",
+							"status": "not-run",
+							"reason": "no-mutate"
+						},
+						{
+							"check": "free-public-output",
+							"status": "not-run",
+							"reason": "no-mutate"
+						}
+					],
 					"gnark": "v0.10.0",
 					"system": "R1CS",
 					"constraints": 2,
@@ -415,6 +455,10 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   means without `-json`. It is in the document because `go run` makes every
   failure a 1.
 - `summary` counts circuits, like the last line of the report.
+- Every circuit has `checks`, which says of each check whether it ran on the
+  circuit, and why not when it did not; see
+  [Which checks ran](#which-checks-ran). A check that did not run has no
+  finding, and that says nothing about the circuit.
 - A circuit that was checked has the numbers of its summary line, and
   `findings`, a list that may be empty. `system` is `R1CS` or `SparseR1CS`.
   The `note:` line of a SparseR1CS report is not in the document; `system` and
@@ -476,6 +520,103 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   ```
 - A run that fails before it has anything to report prints no document. The
   reason is on standard error, and the exit status is 2.
+
+### Which checks ran
+
+A report without a finding reads the same whether a check found nothing or
+never ran. So that a program does not take the one for the other, every
+circuit of the document has `checks`, under its name: one entry for each
+check there is, always the same four in the same order. This is
+`OneHintOutputUnused` of [`example/`](../example) in a run with
+`-mutate -output Quotient`. The package gives a witness for it, and it has no
+public input named `Quotient`:
+
+```json
+"circuit": "OneHintOutputUnused",
+"checks": [
+	{
+		"check": "unconstrained-input",
+		"status": "ran"
+	},
+	{
+		"check": "unused-hint-output",
+		"status": "ran"
+	},
+	{
+		"check": "free-hint-output",
+		"status": "ran"
+	},
+	{
+		"check": "free-public-output",
+		"status": "not-run",
+		"reason": "no-output"
+	}
+],
+```
+
+- `check` is what a finding has as its `check`: the two checks of the
+  compiled system, then the two of [`-mutate`](hint-mutation.md#from-the-command).
+  The last two are there in a run without `-mutate` as well, as checks that
+  did not run.
+- `status` is `ran`, `not-run` or `ran-in-part`. `reason` says why the check
+  did not run, or ran in part, and is not there for `ran`. An entry has one
+  reason: the first that stopped the check.
+- `ran` is said of the check, not of the circuit: it does not say that the
+  circuit is sound. [What no finding says](checks.md#what-no-finding-says)
+  has what each check has shown when it ran and found nothing.
+- For the two checks of `-mutate`, `ran` says that at least one replacement
+  of that check was tried and that the constraints accepted or rejected it.
+  It does not say how many were tried, of which hints, with which of the
+  witnesses or for which of the inputs named with `-output`: the numbers of
+  each witness are in [`mutations`](hint-mutation.md#json). A circuit that calls no hint has
+  `ran` too, once it was solved with a witness: there is nothing to replace
+  in it, as it has no hint output for nothing to read.
+- `ran-in-part` is of the two checks of `-mutate`: the check ran with one
+  witness of the circuit, and another witness could not be used.
+- A package that has `errors` and no circuits has no `checks`: which circuits
+  it has is not known.
+
+A circuit with no compiled system to check has the same reason in all four
+entries, and the text in its `errors`:
+
+| `reason` | |
+|---|---|
+| `skipped` | The allow file [leaves the circuit out](#leaving-a-circuit-out). It has no `errors`. |
+| `no-circuit` | There was no circuit to compile: the `-circuit` expression or `GnarkspectCircuits` gave nil, an error or a panic. |
+| `compile-failed` | gnark did not compile the circuit. |
+| `empty-slice` | The circuit compiled with an [empty slice](#when-the-zero-value-is-not-the-circuit) left out of it, so the system is not that of the circuit that is run. |
+| `not-analyzed` | The library could not read the compiled system. No system that gnark compiles is known to end here. |
+
+`unconstrained-input` has no other reason: it runs on every system that is
+read. `unused-hint-output` has one:
+
+| `reason` | |
+|---|---|
+| `hints-not-read` | The system is not laid out the way gnark lays one out, so its hints could not be read. The summary line of the report says `hints not checked`, and `hints_checked` is false. |
+
+The two checks of `-mutate` have these, looked at in this order:
+
+| `reason` | |
+|---|---|
+| `no-mutate` | The run has no `-mutate`. |
+| `witnesses-failed` | The `GnarkspectWitnesses` of the package panicked, and no circuit of the package was solved. The `errors` of the package have the text. |
+| `no-witness` | The package gives no witness for the circuit: it has no `GnarkspectWitnesses`, or the function has no key of the circuit's name. |
+| `witness-error` | No witness of the circuit could be used, or the function has the circuit's name with no witness under it. The text is the `error` of each witness in `mutations`. With `ran-in-part`: one witness could be used and another not. |
+| `no-output` | Of `free-public-output` alone: no name given with `-output` is a public input of the circuit. A run without `-output` has it for every circuit that was solved. |
+| `hints-not-read` | The solver made no hint call that the run saw, and the hints of the system could not be read, so whether it has one is not known. |
+| `undecided` | Replacements were tried, and under every one a hint failed, so that no constraint was asked. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. |
+| `no-gnark-hints` | Every hint call of the circuit is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
+| `calls-not-seen` | Every hint call of the circuit was made without the run seeing it; `hint_calls_not_seen` counts them. |
+| `mutate-runs` | Of `free-public-output` alone: the run reached `-mutate-runs` before the first replacement that moves a public input. Those are tried after the ones that keep the witness as it is. |
+| `nothing-to-try` | The library had no replacement for what the hints of the circuit returned. No circuit is known to end here. |
+
+Where one witness of a circuit could be used and another could not, the
+entry is what the witnesses that could be used make it: `ran-in-part` with
+`witness-error` if the check ran with them, and `not-run` with the reason it
+did not run with them otherwise.
+
+The text report has no line for this. There, a circuit that `-mutate` solved
+has a line for each witness, and one that it did not solve has none.
 
 ## A package that does not load
 

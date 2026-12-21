@@ -236,6 +236,19 @@ type MutationReport struct {
 	NbAccepted  int
 	NbRejected  int
 	NbUndecided int
+	// NbPublicMutations counts, among the mutations, those that move a public
+	// input named in Outputs together with the outputs of a hint call.
+	// NbPublicTried counts the ones of them that were tried, and
+	// NbPublicUndecided the ones of those that came out undecided. The three
+	// are parts of NbMutations, NbTried and NbUndecided, and are 0 when
+	// Outputs is empty.
+	//
+	// The mutations that keep the witness as it is are tried first. A run
+	// that MaxRuns cut short may therefore have tried none that moves a
+	// public input, and then says nothing about the inputs named in Outputs.
+	NbPublicMutations int
+	NbPublicTried     int
+	NbPublicUndecided int
 	// Findings holds what the accepted mutations changed, one finding for
 	// each set of outputs of each call, and for each public input moved with
 	// them, ordered by the name of the hint and then by the inputs of the
@@ -541,6 +554,7 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 		for kind := 0; kind < 3; kind++ {
 			for i := range mutable {
 				mutations = append(mutations, byKind[i][kind]...)
+				r.NbPublicMutations += len(byKind[i][kind])
 			}
 		}
 	}
@@ -555,6 +569,7 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 		m := &mutations[i]
 		solved := w
 		if m.public != nil {
+			r.NbPublicTried++
 			var err error
 			if solved, err = values.with(m.public.index, m.publicTo); err != nil {
 				return nil, fmt.Errorf("gnarkspect: building a witness with %s set to %s: %w", m.public.name, m.publicTo, err)
@@ -569,6 +584,9 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 			// that is a hint that does not return the same thing twice, or a
 			// public input that is an input of the call and was moved.
 			r.NbUndecided++
+			if m.public != nil {
+				r.NbPublicUndecided++
+			}
 		case err == nil:
 			r.NbAccepted++
 			accepted = append(accepted, *m)

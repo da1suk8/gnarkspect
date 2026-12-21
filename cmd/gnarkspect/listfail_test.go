@@ -298,6 +298,26 @@ const listFailsDocument = `{
 			"circuits": [
 				{
 					"circuit": "Square",
+					"checks": [
+						{
+							"check": "unconstrained-input",
+							"status": "ran"
+						},
+						{
+							"check": "unused-hint-output",
+							"status": "ran"
+						},
+						{
+							"check": "free-hint-output",
+							"status": "not-run",
+							"reason": "no-mutate"
+						},
+						{
+							"check": "free-public-output",
+							"status": "not-run",
+							"reason": "no-mutate"
+						}
+					],
 					"gnark": "v0.9.0",
 					"system": "R1CS",
 					"constraints": 2,
