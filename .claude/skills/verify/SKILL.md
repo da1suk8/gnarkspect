@@ -74,7 +74,7 @@ anything is run: the checks judge the tree, not the diff.
 | format | `test -z "$(gofmt -l . \| grep -v '^\.claude/')"` | under 1 s | always |
 | vet | `go vet ./... && (cd example && go vet ./...)` | 3 s | always |
 | tests | `go test ./...` | 75 s | always |
-| one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 30 s once the module cache has that release | the library, the command or `example/` changed |
+| one other gnark | `scripts/test-gnark-versions.sh v0.16.0` | 40 s once the module cache has that release | the library, the command or `example/` changed |
 | every supported gnark | `scripts/test-gnark-versions.sh` | long; CI runs it as one job for each release | before a release, or when the change touches how a constraint system is read |
 
 The format check leaves out `.claude/`, where other sessions keep their
