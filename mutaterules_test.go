@@ -2,6 +2,7 @@ package gnarkspect_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"math/big"
 	"testing"
 
@@ -17,45 +18,68 @@ import (
 // release, and every case runs on both constraint shapes.
 
 // TestMutateHintsPutsGnarkLoggerBack gives gnark a logger that writes to a
-// buffer, and runs MutateHints with a public input named as an output, which
-// makes the solver fail on most mutations. The logger is off while it runs
-// and is the one it was when MutateHints returns.
+// buffer and runs MutateHints twice: with a public input named as an output,
+// which makes the solver fail on most mutations, and with a witness that does
+// not solve, which makes MutateHints return an error. Either way the logger
+// is off while it runs and is the one it was when MutateHints returns.
 func TestMutateHintsPutsGnarkLoggerBack(t *testing.T) {
 	previous := logger.Logger()
 	t.Cleanup(func() { logger.Set(previous) })
+	cases := []struct {
+		name      string
+		quotient  int
+		wantError bool
+	}{
+		{name: "a run that returns a report", quotient: 3},
+		{name: "a run that returns an error", quotient: 4, wantError: true},
+	}
 	for _, b := range builders {
-		t.Run(b.name, func(t *testing.T) {
-			// Compiled first: the compiler logs as well.
-			ccs, err := b.compile(&circuits.PublishedQuotient{})
-			if err != nil {
-				t.Fatalf("compile: %v", err)
-			}
-			w, err := frontend.NewWitness(&circuits.PublishedQuotient{Dividend: 17, Divisor: 5, Quotient: 3}, ecc.BN254.ScalarField())
-			if err != nil {
-				t.Fatalf("witness: %v", err)
-			}
-			var buf bytes.Buffer
-			// gnark's logger in a test binary writes nothing; this one writes
-			// every level from debug (0) up, as JSON lines.
-			logger.Set(previous.Output(&buf).Level(0))
+		for _, c := range cases {
+			t.Run(b.name+"/"+c.name, func(t *testing.T) {
+				// Compiled first: the compiler logs as well.
+				ccs, err := b.compile(&circuits.PublishedQuotient{})
+				if err != nil {
+					t.Fatalf("compile: %v", err)
+				}
+				w, err := frontend.NewWitness(&circuits.PublishedQuotient{Dividend: 17, Divisor: 5, Quotient: c.quotient}, ecc.BN254.ScalarField())
+				if err != nil {
+					t.Fatalf("witness: %v", err)
+				}
+				// This logger writes every level from debug (0) up, as JSON
+				// lines. What else a line has (a time, when gnark's own logger
+				// stamps one) depends on how gnark started, and is not read.
+				var buf bytes.Buffer
+				logger.Set(previous.Output(&buf).Level(0))
 
-			log := logger.Logger()
-			log.Info().Msg("before")
-			r, err := gnarkspect.MutateHints(ccs, w, gnarkspect.MutateOptions{Hints: fixtureHints, Outputs: []string{"Quotient"}})
-			if err != nil {
-				t.Fatalf("MutateHints: %v", err)
-			}
-			if r.NbRejected == 0 {
-				t.Fatalf("no mutation was rejected, so the solver had nothing to log:\n%s", r)
-			}
-			log = logger.Logger()
-			log.Info().Msg("after")
+				log := logger.Logger()
+				log.Info().Msg("before")
+				r, err := gnarkspect.MutateHints(ccs, w, gnarkspect.MutateOptions{Hints: fixtureHints, Outputs: []string{"Quotient"}})
+				switch {
+				case c.wantError && err == nil:
+					t.Fatalf("MutateHints returned no error for a witness that does not solve:\n%s", r)
+				case !c.wantError && err != nil:
+					t.Fatalf("MutateHints: %v", err)
+				case !c.wantError && r.NbRejected == 0:
+					t.Fatalf("no mutation was rejected, so the solver had nothing to log:\n%s", r)
+				}
+				log = logger.Logger()
+				log.Info().Msg("after")
 
-			const want = `{"level":"info","message":"before"}` + "\n" + `{"level":"info","message":"after"}` + "\n"
-			if buf.String() != want {
-				t.Errorf("gnark's logger wrote\n%s\nwant\n%s", buf.String(), want)
-			}
-		})
+				var messages []string
+				for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+					var fields struct {
+						Message string `json:"message"`
+					}
+					if err := json.Unmarshal(line, &fields); err != nil {
+						t.Fatalf("gnark's logger wrote a line that is not JSON: %q", line)
+					}
+					messages = append(messages, fields.Message)
+				}
+				if want := []string{"before", "after"}; !equal(messages, want) {
+					t.Errorf("gnark's logger wrote messages %q, want %q:\n%s", messages, want, buf.String())
+				}
+			})
+		}
 	}
 }
 
