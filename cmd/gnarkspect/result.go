@@ -106,9 +106,32 @@ type mutationResult struct {
 	// named with -output. They are tried after the others.
 	PublicMutations, PublicTried, PublicUndecided int
 
+	// Hints says of each hint the solver called how far the replacements
+	// went in its calls, as the library's MutatedHint does.
+	Hints []hintResult
+
 	// Findings holds what was found, the accepted findings included, in the
 	// order of the lines.
 	Findings []*freeResult
+}
+
+// hintResult is the library's MutatedHint: the calls of one hint, what was
+// tried of them, and what no constraint was asked about, with why.
+type hintResult struct {
+	Hint                                            string
+	InGnark                                         bool
+	Calls, Outputs, CallsTried, OutputsTried        int
+	Mutations, Tried, Accepted, Rejected, Undecided int
+	PublicMutations, PublicTried, PublicUndecided   int
+	NotChecked                                      []notCheckedResult
+}
+
+// notCheckedResult is one reason why calls of a hint, or replacements of
+// what they returned, were not put to the constraints. The words are the
+// library's; docs/hint-mutation.md has them.
+type notCheckedResult struct {
+	Reason           string
+	Calls, Mutations int
 }
 
 // freeResult is one finding of -mutate: outputs of a hint that took other
@@ -509,17 +532,48 @@ type (
 	}
 
 	jsonMutated struct {
-		HintCalls      int        `json:"hint_calls"`
-		GnarkHintCalls int        `json:"gnark_hint_calls"`
-		GnarkHints     bool       `json:"gnark_hints_mutated"`
-		Unseen         int        `json:"hint_calls_not_seen"`
-		Outputs        []string   `json:"outputs"`
-		Mutations      int        `json:"mutations"`
-		Tried          int        `json:"tried"`
-		Accepted       int        `json:"accepted"`
-		Rejected       int        `json:"rejected"`
-		Undecided      int        `json:"undecided"`
-		Findings       []jsonFree `json:"findings"`
+		HintCalls      int      `json:"hint_calls"`
+		GnarkHintCalls int      `json:"gnark_hint_calls"`
+		GnarkHints     bool     `json:"gnark_hints_mutated"`
+		Unseen         int      `json:"hint_calls_not_seen"`
+		Outputs        []string `json:"outputs"`
+		Mutations      int      `json:"mutations"`
+		Tried          int      `json:"tried"`
+		Accepted       int      `json:"accepted"`
+		Rejected       int      `json:"rejected"`
+		Undecided      int      `json:"undecided"`
+		// Hints says, for each hint the solver called, how far the
+		// replacements went in its calls; see docs/hint-mutation.md.
+		Hints    []jsonHint `json:"hints"`
+		Findings []jsonFree `json:"findings"`
+	}
+
+	// jsonHint is what -mutate did with the calls of one hint, with one
+	// witness.
+	jsonHint struct {
+		Hint            string           `json:"hint"`
+		InGnark         bool             `json:"in_gnark,omitempty"`
+		Calls           int              `json:"calls"`
+		CallsTried      int              `json:"calls_tried"`
+		Outputs         int              `json:"hint_outputs"`
+		OutputsTried    int              `json:"hint_outputs_tried"`
+		Mutations       int              `json:"mutations"`
+		Tried           int              `json:"tried"`
+		Accepted        int              `json:"accepted"`
+		Rejected        int              `json:"rejected"`
+		Undecided       int              `json:"undecided"`
+		PublicMutations int              `json:"public_mutations"`
+		PublicTried     int              `json:"public_tried"`
+		PublicUndecided int              `json:"public_undecided"`
+		NotChecked      []jsonNotChecked `json:"not_checked"`
+	}
+
+	// jsonNotChecked is one reason why calls of a hint, or replacements of
+	// what they returned, were not put to the constraints.
+	jsonNotChecked struct {
+		Reason    string `json:"reason"`
+		Calls     int    `json:"calls"`
+		Mutations int    `json:"mutations"`
 	}
 
 	// jsonFree is a finding of -mutate. The values are strings because they
@@ -631,7 +685,31 @@ func (r *packageResult) json(importPath string) jsonPackage {
 					Accepted:       m.Accepted,
 					Rejected:       m.Rejected,
 					Undecided:      m.Undecided,
+					Hints:          []jsonHint{},
 					Findings:       []jsonFree{},
+				}
+				for _, h := range m.Hints {
+					jh := jsonHint{
+						Hint:            h.Hint,
+						InGnark:         h.InGnark,
+						Calls:           h.Calls,
+						CallsTried:      h.CallsTried,
+						Outputs:         h.Outputs,
+						OutputsTried:    h.OutputsTried,
+						Mutations:       h.Mutations,
+						Tried:           h.Tried,
+						Accepted:        h.Accepted,
+						Rejected:        h.Rejected,
+						Undecided:       h.Undecided,
+						PublicMutations: h.PublicMutations,
+						PublicTried:     h.PublicTried,
+						PublicUndecided: h.PublicUndecided,
+						NotChecked:      []jsonNotChecked{},
+					}
+					for _, n := range h.NotChecked {
+						jh.NotChecked = append(jh.NotChecked, jsonNotChecked(n))
+					}
+					jm.Hints = append(jm.Hints, jh)
 				}
 				for _, f := range m.Findings {
 					jm.Findings = append(jm.Findings, jsonFree{

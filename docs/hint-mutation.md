@@ -207,6 +207,47 @@ the run above:
 		"accepted": 1,
 		"rejected": 70,
 		"undecided": 0,
+		"hints": [
+			{
+				"hint": "github.com/consensys/gnark/std/math/bits.nBits",
+				"in_gnark": true,
+				"calls": 2,
+				"calls_tried": 0,
+				"hint_outputs": 16,
+				"hint_outputs_tried": 0,
+				"mutations": 0,
+				"tried": 0,
+				"accepted": 0,
+				"rejected": 0,
+				"undecided": 0,
+				"public_mutations": 0,
+				"public_tried": 0,
+				"public_undecided": 0,
+				"not_checked": [
+					{
+						"reason": "no-gnark-hints",
+						"calls": 2,
+						"mutations": 0
+					}
+				]
+			},
+			{
+				"hint": "github.com/da1suk8/gnarkspect/example.divMod",
+				"calls": 1,
+				"calls_tried": 1,
+				"hint_outputs": 2,
+				"hint_outputs_tried": 2,
+				"mutations": 71,
+				"tried": 71,
+				"accepted": 1,
+				"rejected": 70,
+				"undecided": 0,
+				"public_mutations": 54,
+				"public_tried": 54,
+				"public_undecided": 0,
+				"not_checked": []
+			}
+		],
 		"findings": [
 			{
 				"check": "free-public-output",
@@ -255,7 +296,11 @@ the run above:
   not be used has `error` in place of everything else.
 - The numbers are those of the witness's line. `outputs` are the names given
   with `-output` that the circuit has. `undecided` counts the replacements
-  under which a hint failed, so that no constraint was asked.
+  under which a hint failed, or no call was made with the inputs they are
+  about, so that no constraint was asked.
+- `hints` says, for each hint the solver called, how far the replacements
+  went in its calls, and what of them no constraint was asked about and why:
+  [How far it went in each hint](#how-far-it-went-in-each-hint).
 - A finding has its `check`, the `hint`, the `outputs` that were replaced, the
   `inputs` of the call, how many `calls` had those inputs, and the values
   `from` the hint and the ones it was replaced `to`. A `free-public-output`
@@ -280,6 +325,64 @@ the run above:
   the hint calls the run saw are all of gnark's own hints, has `not-run` as
   well, with `no-gnark-hints`. See [Which checks ran](command.md#which-checks-ran).
 
+### How far it went in each hint
+
+`checks` says whether a check of `-mutate` ran on a circuit. `hints` says how
+far it went inside it, witness by witness: one object for each hint the
+solver called, in the order of their names, the hints of gnark's own among
+them. Above, the two calls of gnark's `nBits`, which `api.ToBinary` makes,
+were left as they are, and all 71 replacements of the one call of `divMod`
+were tried.
+
+- `hint` is the name of the hint function, and `in_gnark` is there for one
+  of gnark's own. Calls the run did not see have the name the compiled
+  system records, which for a hint called by its id is the id.
+- `calls` counts the calls the solver made of the hint, the ones the run did
+  not see among them, and `hint_outputs` the values those calls returned.
+  `calls_tried` and `hint_outputs_tried` count the ones that a replacement
+  which was tried was about, decided or not. Calls of one hint with equal
+  inputs are replaced together, and each of them is counted.
+- `mutations`, `tried`, `accepted`, `rejected` and `undecided` are the numbers
+  of the witness, for the calls of this hint. `public_mutations`,
+  `public_tried` and `public_undecided` are the part of them that moves a
+  public input named with `-output`. Those are tried after the others.
+- `not_checked` says what of the calls no constraint was asked about, and
+  why: one entry for each reason that holds, in the order of the table below,
+  with the `calls` it holds for and the `mutations` it is about. It is `[]`
+  when every replacement the library has for those calls was tried and
+  decided.
+
+A hint call is in one object, and in one only. The `calls` of the objects
+add up to `hint_calls` and `hint_calls_not_seen`, and their `hint_outputs` to
+the `hint_outputs` of the circuit when its `hints_checked` is true. Their
+other numbers add up to those of the witness.
+
+| `reason` | `calls` | `mutations` |
+|---|---|---|
+| `no-gnark-hints` | Calls of a hint of gnark's own, left as they are without `-gnark-hints`. Nothing they returned was replaced. | 0 |
+| `calls-not-seen` | Calls the solver made without the run seeing them, so that nothing they returned was replaced. gnark v0.9.0 calls the hint of a commitment that way. | 0 |
+| `many-outputs` | Calls with more than 4 outputs. Each output was replaced on its own, and no two of them together. | 0 |
+| `no-nonzero-input` | Calls with 2 to 4 outputs and no input but 0. One output of a pair is moved by an input of the call, so no two were changed together. | 0 |
+| `many-inputs` | Calls with more than 4 different inputs that are not 0. Pairs were moved by the first 4 of them alone. | 0 |
+| `mutate-runs` | Calls with replacements that were not tried: `-mutate-runs` was reached first. | the replacements not tried |
+| `hint-failed` | Calls with replacements under which a hint returned an error or panicked, so that the solve ended before the constraints said anything. | those replacements, which are undecided |
+| `call-not-made` | Calls with replacements under which the solver made no call with the inputs they are about, so that nothing was replaced. That is a public input named with `-output` that is an input of the call, or a hint before the call that does not return the same values twice. | those replacements, which are undecided |
+
+- A reason with 0 `mutations` is about replacements that were never made.
+  No number counts them, and none counts the values that the library has no
+  replacement for at all: those are said in
+  [Changing one output is not enough](#changing-one-output-is-not-enough)
+  and [What it cannot see](#what-it-cannot-see).
+- The solver runs every hint call of a system on every solve, so a witness
+  that could be used made every call there is. One that could not be used
+  has `error` and no `hints`.
+- Lookup tables and batch inversion are not hint calls, and have no object.
+- `undecided` in the `checks` of a circuit is `hint-failed` or
+  `call-not-made` here, for every replacement of the check.
+- The text report has none of this but the line of each witness, which
+  counts the replacements and the calls of gnark's own hints and of hints
+  not seen.
+
 ### From a test
 
 A test that calls `MutateHints` itself has the same to work with.
@@ -291,7 +394,10 @@ them together. A hint the solver has no function for comes back as a
 `MutateOptions.Outputs` takes. `MutationReport.NbPublicMutations`,
 `NbPublicTried` and `NbPublicUndecided` count, among the mutations, the ones
 that move a public input named in `Outputs`: a run that `MaxRuns` cut short
-may have tried none of them.
+may have tried none of them. `MutationReport.Hints` has a `MutatedHint` for
+each hint, with the numbers of [How far it went in each hint](#how-far-it-went-in-each-hint)
+and its `NotChecked` reasons, whose words are the constants
+`NotCheckedGnarkHints` to `NotCheckedCallNotMade`.
 
 ## Changing one output is not enough
 
@@ -419,7 +525,8 @@ What follows from it:
   the commitment placeholder that way (`solver.RegisterNamedHint`), so a
   circuit with a commitment reports `1 not seen` there. The count comes from
   comparing the calls the wrappers saw with the hint instructions of the
-  system.
+  system, id by id, and `MutationReport.Hints` gives each id the name the
+  system records for it.
 
 ## gnark's own hints
 
@@ -475,5 +582,3 @@ mutations.
 - A result computed from a hint output outside the catalogue: twice the
   quotient, a limb moved by 1/2^32.
 - An output that nothing reads is reported by both checks.
-- The path that counts calls as not seen has no test: which hints take it
-  depends on the gnark release.

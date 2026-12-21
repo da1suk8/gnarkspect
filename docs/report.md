@@ -203,6 +203,11 @@ gnarkspect: not checked for free hint outputs or free public outputs: no-witness
 - These lines start with `gnarkspect: `, like a summary line, so a report
   that is saved as an allow file still reads as one. They are not findings
   and not errors: the exit status is what it is without them.
+- They say whether a check of `-mutate` ran, not how far it went. The line
+  of each witness counts the replacements that were tried. Which hints they
+  reached, how many of their calls and outputs, and what they left out and
+  why, is in the `-json` document alone:
+  [How far it went in each hint](hint-mutation.md#how-far-it-went-in-each-hint).
 
 ## Types that were passed over
 

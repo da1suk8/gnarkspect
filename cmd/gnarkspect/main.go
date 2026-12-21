@@ -1653,7 +1653,20 @@ type (
 		Outputs                                         []string
 		Mutations, Tried, Accepted, Rejected, Undecided int
 		PublicMutations, PublicTried, PublicUndecided   int
+		Hints                                           []gnarkspectHint
 		Findings                                        []gnarkspectFree
+	}
+	gnarkspectHint struct {
+		Hint                                            string
+		InGnark                                         bool
+		Calls, Outputs, CallsTried, OutputsTried        int
+		Mutations, Tried, Accepted, Rejected, Undecided int
+		PublicMutations, PublicTried, PublicUndecided   int
+		NotChecked                                      []gnarkspectNotChecked
+	}
+	gnarkspectNotChecked struct {
+		Reason           string
+		Calls, Mutations int
 	}
 	gnarkspectFree struct {
 		Check, Hint, Key             string
@@ -2293,6 +2306,28 @@ func gnarkspectMutationOf(m *gnarkspectMutation, report *gnarkspectLib.MutationR
 	m.Mutations, m.Tried = report.NbMutations, report.NbTried
 	m.Accepted, m.Rejected, m.Undecided = report.NbAccepted, report.NbRejected, report.NbUndecided
 	m.PublicMutations, m.PublicTried, m.PublicUndecided = report.NbPublicMutations, report.NbPublicTried, report.NbPublicUndecided
+	for _, h := range report.Hints {
+		hint := gnarkspectHint{
+			Hint:            h.Hint,
+			InGnark:         h.InGnark(),
+			Calls:           h.NbCalls,
+			Outputs:         h.NbOutputs,
+			CallsTried:      h.NbCallsTried,
+			OutputsTried:    h.NbOutputsTried,
+			Mutations:       h.NbMutations,
+			Tried:           h.NbTried,
+			Accepted:        h.NbAccepted,
+			Rejected:        h.NbRejected,
+			Undecided:       h.NbUndecided,
+			PublicMutations: h.NbPublicMutations,
+			PublicTried:     h.NbPublicTried,
+			PublicUndecided: h.NbPublicUndecided,
+		}
+		for _, n := range h.NotChecked {
+			hint.NotChecked = append(hint.NotChecked, gnarkspectNotChecked{Reason: n.Reason, Calls: n.NbCalls, Mutations: n.NbMutations})
+		}
+		m.Hints = append(m.Hints, hint)
+	}
 
 	decimal := func(values []*gnarkspectBig.Int) []string {
 		out := make([]string, len(values))

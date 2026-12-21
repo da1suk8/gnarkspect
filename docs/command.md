@@ -496,6 +496,8 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   printed on standard error as well, as without `-json`.
 - With `-mutate`, a circuit that has a witness has `mutations` as well, and
   `summary` has `mutation`; see [hint-mutation.md](hint-mutation.md#json).
+  Each witness that could be used says there, hint by hint, how many calls
+  and outputs the replacements reached and what they left out, and why.
 - `passed_over` lists the types that were passed over, which have a
   `Define` method and no circuit in the run; see
   [Types that were passed over](report.md#types-that-were-passed-over). Each
@@ -572,8 +574,10 @@ public input named `Quotient`:
 - For the two checks of `-mutate`, `ran` says that at least one replacement
   of that check was tried and that the constraints accepted or rejected it.
   It does not say how many were tried, of which hints, with which of the
-  witnesses or for which of the inputs named with `-output`: the numbers of
-  each witness are in [`mutations`](hint-mutation.md#json). A circuit that calls no hint has
+  witnesses or for which of the inputs named with `-output`. The numbers of
+  each witness are in [`mutations`](hint-mutation.md#json), and those of
+  each hint under it, with what was not tried of the hint and why, in
+  [`hints`](hint-mutation.md#how-far-it-went-in-each-hint). A circuit that calls no hint has
   `ran` too, once it was solved with a witness: there is nothing to replace
   in it, as it has no hint output for nothing to read.
 - `ran-in-part` is of the two checks of `-mutate`: the check ran with one
