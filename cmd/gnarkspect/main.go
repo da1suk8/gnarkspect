@@ -60,9 +60,13 @@
 // circuit, to be moved together with what the hints return; it goes for every
 // circuit that has a public input of that name. See docs/hint-mutation.md.
 //
-// A report of more than one circuit ends with a line that counts them. The
-// line of an unconstrained input starts with the file and the line the input
-// is declared at, where that could be found. Under the first line of a
+// A report in which a circuit has a summary line says, after its packages,
+// what no circuit of the run was checked for, and that a circuit without a
+// finding is not shown to be sound. A circuit says under its own lines what
+// it alone was not checked for. See checks.go. A report of more than one
+// circuit then ends with a line that counts them. The line of an
+// unconstrained input starts with the file and the line the input is
+// declared at, where that could be found. Under the first line of a
 // circuit that is about a hint comes a line that starts with "note: " and
 // lists where the source calls the hint. See position.go. Findings that
 // belong together share a line: the inputs whose names differ only in an

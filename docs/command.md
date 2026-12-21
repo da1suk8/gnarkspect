@@ -650,8 +650,9 @@ tool/gen.go:3:8: no required module provides package example.org/zkapp/gone; to 
 gnarkspect: not checked: 1 of the 3 packages matching ./... did not load: example.org/zkapp/tool
 ```
 
-The report is the one of the two packages, then the third with its line,
-and the last line counts it:
+The report is the one of the two packages, then the third with its line.
+After the [lines about the run](report.md#checks-that-did-not-run), the last
+line counts it:
 
 ```
 # example.org/zkapp/tool
