@@ -6,9 +6,7 @@
 //	go run ./internal/pr/evidence -against FILE    # print it and compare with the block in FILE
 //
 // The checks run on the commit, checked out in a directory of its own, and
-// not on the working files. The long ones start through scripts/in-turn.pl
-// as the base has it, never through the commit's copy. The private check is
-// the command in
+// not on the working files. The private check is the command in
 // GNARKSPECT_PRIVATE_CHECK. Of what it prints, only numbers and one time
 // reach the block.
 //
@@ -31,7 +29,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -46,22 +43,6 @@ const (
 	otherGnark = "scripts/test-gnark-versions.sh v0.16.0"
 	closing    = 12 // lines of a command's output that are quoted
 )
-
-// turns is the script that starts a long check when the other checks on the
-// machine leave room for it, and inTurn the checks it starts. The script
-// becomes the check once it may run; while it waits it writes lines that
-// begin with "in-turn: " to standard error, the last one with how long it
-// waited. The script that runs is the base's, never the commit's.
-const turns = "scripts/in-turn.pl"
-
-var inTurn = map[string]bool{"go test ./...": true, otherGnark: true}
-
-// queueing are the variables of scripts/in-turn.pl, the only ones named
-// GNARKSPECT_ that the checks are given. The tests and scripts of the
-// repository read the others, and a check given one would run other than
-// the block says: GNARKSPECT_WANT_GNARK skips the tests that do not hold for
-// another gnark.
-var queueing = map[string]bool{"GNARKSPECT_TURN": true, "GNARKSPECT_TURN_DIR": true, "GNARKSPECT_TURN_WAIT": true}
 
 // The checks the verify skill runs always, in its order.
 var checks = []string{
@@ -149,13 +130,6 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 	if err != nil {
 		return "", false, err
 	}
-	script, err := queue(root, base)
-	if err != nil {
-		return "", false, err
-	}
-	if script != "" {
-		defer os.RemoveAll(filepath.Dir(script))
-	}
 	dir, err := export(root, head)
 	if err != nil {
 		return "", false, err
@@ -172,28 +146,11 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 	} else {
 		run = append(run, otherGnark)
 	}
-	places := []string{dir, root}
-	if script != "" {
-		places = append(places, filepath.Dir(script))
-	}
 	for _, command := range run {
-		line := command
-		if script != "" && inTurn[command] {
-			line = "'" + strings.ReplaceAll(script, "'", `'\''`) + "' " + command
-		}
-		out, code, took := sh(dir, line, false)
+		out, code, took := sh(dir, command, false)
 		ok = ok && code == 0
-		if line == command {
-			fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s\n", command, code, took.Seconds())
-		} else {
-			var waited time.Duration
-			out, waited = turn(out)
-			if waited > took {
-				waited = took
-			}
-			fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s, after %.0f s waiting its turn in `%s` of the base\n", command, code, (took - waited).Seconds(), waited.Seconds(), turns)
-		}
-		if last := tail(clean(out, places...), closing); last != "" {
+		fmt.Fprintf(&b, "\n`%s`: exit status %d, %.0f s\n", command, code, took.Seconds())
+		if last := tail(clean(out, dir, root), closing); last != "" {
 			b.WriteString("\n" + fenced("text", last) + "\n")
 		}
 	}
@@ -212,36 +169,6 @@ func evidence(root, baseRef, private string) (block string, ok bool, err error) 
 		return "", false, fmt.Errorf("the files in %s stopped being those of the commit while the checks ran: a check changed one, or another run of this program checked another commit out there. Run it again", dir)
 	}
 	return b.String(), ok, nil
-}
-
-// queue writes scripts/in-turn.pl as the base has it to a directory of its
-// own and returns its path, or nothing when the base has no such executable
-// file. The commit's copy is never run: a branch that changed it would
-// decide how its own checks run, and a script that exits with 0 would pass
-// them all.
-func queue(root, base string) (string, error) {
-	entry, err := pr.Git(root, "ls-tree", "-z", base, "--", turns)
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(strings.SplitN(entry, "\t", 2)[0])
-	if len(fields) != 3 || fields[0] != "100755" || fields[1] != "blob" {
-		return "", nil
-	}
-	content, err := pr.Git(root, "cat-file", "blob", fields[2])
-	if err != nil {
-		return "", err
-	}
-	dir, err := os.MkdirTemp("", "gnarkspect-turn")
-	if err != nil {
-		return "", err
-	}
-	script := filepath.Join(dir, filepath.Base(turns))
-	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
-		os.RemoveAll(dir)
-		return "", err
-	}
-	return script, nil
 }
 
 // exports is the directory that holds the checkouts the checks run in.
@@ -372,7 +299,10 @@ func docsOnly(files []pr.File) bool {
 // sh runs a command line in dir and returns what it printed, its exit
 // status and how long it took. With quiet, what it writes to standard error
 // is dropped and never read; without, it is a check of the skill and is not
-// given the variables named GNARKSPECT_ but those in queueing.
+// given the variables named GNARKSPECT_. The tests and scripts of the
+// repository read them, and a check given one would run other than the block
+// says: GNARKSPECT_WANT_GNARK skips the tests that do not hold for another
+// gnark.
 func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 	fmt.Fprintln(os.Stderr, "evidence: running", map[bool]string{false: command, true: "the private check"}[quiet])
 	start := time.Now()
@@ -380,7 +310,7 @@ func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 	cmd.Dir = dir
 	if !quiet {
 		for _, variable := range os.Environ() {
-			if name := strings.SplitN(variable, "=", 2)[0]; !strings.HasPrefix(name, "GNARKSPECT_") || queueing[name] {
+			if name := strings.SplitN(variable, "=", 2)[0]; !strings.HasPrefix(name, "GNARKSPECT_") {
 				cmd.Env = append(cmd.Env, variable)
 			}
 		}
@@ -398,28 +328,6 @@ func sh(dir, command string, quiet bool) (string, int, time.Duration) {
 		}
 	}
 	return out.String(), code, time.Since(start)
-}
-
-var waitedFor = regexp.MustCompile(`^in-turn: (?:running after|waited) (\d+) s\b`)
-
-// turn takes the lines of scripts/in-turn.pl out of what a check printed,
-// and returns how long the check waited before it ran: what the last such
-// line says, or nothing when there is none.
-func turn(out string) (string, time.Duration) {
-	var kept []string
-	var waited time.Duration
-	for _, line := range strings.SplitAfter(out, "\n") {
-		if !strings.HasPrefix(line, "in-turn: ") {
-			kept = append(kept, line)
-			continue
-		}
-		fmt.Fprint(os.Stderr, "evidence: ", line)
-		if m := waitedFor.FindStringSubmatch(line); m != nil {
-			seconds, _ := strconv.Atoi(m[1])
-			waited = time.Duration(seconds) * time.Second
-		}
-	}
-	return strings.Join(kept, ""), waited
 }
 
 // privateLine says what the private check found, from the JSON document it
@@ -562,7 +470,7 @@ func tail(out string, n int) string {
 
 var (
 	testTime    = regexp.MustCompile(`^((?:ok|FAIL)\s+\S+)\s+(?:\d+(?:\.\d+)?s|\(cached\))$`)
-	commandTime = regexp.MustCompile("(: exit status -?\\d+), \\d+ s(?:(, after )\\d+( s waiting its turn in `" + regexp.QuoteMeta(turns) + "` of the base))?$")
+	commandTime = regexp.MustCompile(`(: exit status -?\d+), \d+ s$`)
 	// The line of the private check, as privateLine and evidence write it.
 	// A line that is not written so is compared as it is.
 	privateRun = regexp.MustCompile(`^(Private check: exit status -?\d+, (?:and its result could not be read|\d+ of \d+ lines passed(?:, \d+ slow lines not run)?))` +
@@ -574,7 +482,7 @@ var (
 // stable returns the lines of the block in text, from the first line that
 // begins one to the last line that ends one, without what differs from one
 // run to the next on the same commit: how long a command or a package's
-// tests took or waited for its turn, and of the private check whether it ran or was a reused
+// tests took, and of the private check whether it ran or was a reused
 // answer and whether a line of it was weak.
 func stable(text string) []string {
 	lines := strings.Split(text, "\n")
@@ -599,7 +507,7 @@ func stable(text string) []string {
 			break
 		}
 		line = testTime.ReplaceAllString(line, "$1")
-		line = commandTime.ReplaceAllString(line, "$1$2$3")
+		line = commandTime.ReplaceAllString(line, "$1")
 		lines[i] = privateRun.ReplaceAllString(line, "$1")
 	}
 	return lines
