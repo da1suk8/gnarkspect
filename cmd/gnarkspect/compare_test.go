@@ -106,6 +106,13 @@ func cmpHintOf(name string, calls, mutations int, reasons ...string) string {
 		name, calls, 2*calls, mutations, mutations, strings.Join(reasons, ", "))
 }
 
+// cmpHintCalls is a hint with no mutations whose calls, and those of its
+// reason many-outputs, are given as uint64, so that a count no int32 holds
+// can be written.
+func cmpHintCalls(name string, calls, reasonCalls uint64) string {
+	return fmt.Sprintf(`{"hint": %q, "calls": %d, "mutations": 0, "not_checked": [{"reason": "many-outputs", "calls": %d, "mutations": 0}]}`, name, calls, reasonCalls)
+}
+
 func cmpReason(word string, calls, mutations int) string {
 	return fmt.Sprintf(`{"reason": %q, "calls": %d, "mutations": %d}`, word, calls, mutations)
 }
@@ -630,6 +637,33 @@ func TestCompare(t *testing.T) {
 			last: "gnarkspect: 3 worse, 1 better, 0 neither, 0 not comparable",
 		},
 		{
+			// The parts are compared exactly, also when the products of the
+			// counts do not fit in 64 bits: 1 of 4 calls is a smaller part
+			// than 2^62 of 2^62, the largest count is as large a part of
+			// itself as 1 of 1, and 2^62 of 2^62+1 is larger than 2^62-1 of
+			// 2^62 by 1 in 2^124.
+			name: "counts whose products do not fit in 64 bits",
+			old: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintCalls(hA, 4, 1),
+				cmpHintCalls(hB, 1<<62, 1<<62),
+				cmpHintCalls(hC, 1<<63-1, 1<<63-1),
+				cmpHintCalls(hD, 1<<62, 1<<62-1),
+			)))))),
+			cur: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintCalls(hA, 1<<62, 1<<62),
+				cmpHintCalls(hB, 4, 1),
+				cmpHintCalls(hC, 1, 1),
+				cmpHintCalls(hD, 1<<62+1, 1<<62),
+			)))))),
+			code: 1,
+			want: []string{
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.a: many-outputs: old 1 of 4 calls and 0 of 0 mutations, new 4611686018427387904 of 4611686018427387904 calls and 0 of 0 mutations",
+				"better: hint-checked-more: X in example.org/zk: witness 1: hint example.org/zk.b: many-outputs: old 4611686018427387904 of 4611686018427387904 calls and 0 of 0 mutations, new 1 of 4 calls and 0 of 0 mutations",
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.d: many-outputs: old 4611686018427387903 of 4611686018427387904 calls and 0 of 0 mutations, new 4611686018427387904 of 4611686018427387905 calls and 0 of 0 mutations",
+			},
+			last: "gnarkspect: 2 worse, 1 better, 0 neither, 0 not comparable",
+		},
+		{
 			// A run with -gnark-hints and one without: the hint of gnark's
 			// own that one of them left as it is, and the other tried,
 			// gains reasons, which are worse, and loses no-gnark-hints,
@@ -911,6 +945,16 @@ func TestCompareRefuses(t *testing.T) {
 		{"a circuit twice", cmpDoc(0, cmpPkg(cmpP, cmpCirc("X")), cmpPkg(cmpP, cmpCirc("X"))), good, nil, "old.json has circuit X in example.org/zk twice"},
 		{"a witness twice", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpMutations(docWitness(1), docWitnessError(1))))), nil, "new.json has witness 1 of X in example.org/zk twice"},
 		{"a hint twice", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpMutations(docWitness(1, cmpHints(cmpHintOf("h", 1, 1), cmpHintOf("h", 1, 1))))))), nil, "new.json has hint h twice under witness 1 of X in example.org/zk"},
+		{"exit status null", `{"exit_status": null, "packages": []}`, good, nil, "old.json is not a document of gnarkspect -json: it has no exit_status or no packages"},
+		{"a number with a fraction", good, `{"exit_status": 1.5, "packages": []}`, nil, "new.json is not a document of gnarkspect -json: its exit_status is a JSON number 1.5"},
+		{"a number with an exponent", `{"exit_status": 1e0, "packages": []}`, good, nil, "old.json is not a document of gnarkspect -json: its exit_status is a JSON number 1e0"},
+		{"a number that no int64 holds", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(`{"hint": "h", "calls": 9223372036854775808, "mutations": 0, "not_checked": []}`)))))), nil, "calls is a JSON number 9223372036854775808"},
+		{"an entry of a list that is not an object", good, `{"exit_status": 0, "packages": [1]}`, nil, "new.json is not a document of gnarkspect -json: its packages is a JSON number"},
+		{"a field of passed_over of another type", good, `{"exit_status": 0, "packages": [], "passed_over": [{"package": "p", "type": 1}]}`, nil, "type is a JSON number"},
+		{"a package without a name", good, cmpDoc(0, `{"circuits": []}`), nil, "new.json is not a document of gnarkspect -json: a package has no name"},
+		{"a circuit without a name", good, cmpDoc(0, cmpPkg(cmpP, `{"checks": []}`)), nil, "new.json is not a document of gnarkspect -json: a circuit of example.org/zk has no name"},
+		{"a finding without a check", `{"exit_status": 1, "packages": [{"package": "p", "circuits": [{"circuit": "C", "checks": [{"check": "unconstrained-input", "status": "ran"}], "findings": [{"key": "unconstrained-input:A"}]}]}]}`, `{"exit_status": 0, "packages": [{"package": "p", "circuits": [{"circuit": "C", "checks": [{"check": "unconstrained-input", "status": "ran"}], "findings": []}]}]}`, nil, "old.json is not a document of gnarkspect -json: finding unconstrained-input:A of C in p has no check"},
+		{"a finding of -mutate without a check", good, cmpDoc(1, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, `"findings": [{"key": "free-hint-output:h"}]`))))), nil, "new.json is not a document of gnarkspect -json: finding free-hint-output:h of X in example.org/zk has no check"},
 		{"-json", "", good, []string{"-json"}, "old.json is not a document of gnarkspect -json: it is empty"},
 	}
 	for _, tc := range cases {

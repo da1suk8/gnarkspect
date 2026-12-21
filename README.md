@@ -199,7 +199,7 @@ installs the command for itself:
   starts with `worse: `. What is better, and what is neither, has a line
   too, and does not fail the step. A part of the documents that cannot be
   compared fails it, with a line that starts with `not-comparable: `; two
-  documents of one release have none. The words are in
+  documents of one release from v0.18.0 on have none. The words are in
   [Comparing two runs](docs/command.md#comparing-two-runs).
 - When the run of the base already ends with 2, a new reason for 2 on the
   pull request has no line of its own: a package that no longer loads is

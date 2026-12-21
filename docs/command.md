@@ -673,28 +673,20 @@ five outputs, no two of them are changed together
 ([`many-outputs`](hint-mutation.md#how-far-it-went-in-each-hint)).
 [What it prints](report.md#comparing-two-runs) has what each line says.
 
-- `-compare` is in the command from release v0.19.0 on. The documents can
-  be of any release from v0.5.0 on, the first to print `exit_status` and
-  the `key` of a finding. Releases before v0.16.0 print no `checks`, and
-  releases before v0.18.0 no `hints`: those parts are then
-  `not-comparable`.
+- `-compare` is in the command from release v0.19.0 on. It is for two
+  documents that `gnarkspect -json` printed, of releases from v0.5.0 on,
+  the first to print `exit_status` and the `check` and the `key` of a
+  finding. What this section says of the changes, their verdicts and the
+  exit status is said of such documents. Releases before v0.16.0 print no
+  `checks`, and releases before v0.18.0 no `hints`: those parts are then
+  `not-comparable`. Fields that a later release adds are not compared.
 - The exit status is 0 when nothing is worse, 1 when something is, and 2
   when a part of the two documents could not be compared
   (`not-comparable`), whatever else changed.
-- A file that cannot be read, or that is not a document of `-json`, ends
-  the run with exit status 2, the reason on standard error, and nothing on
-  standard output. A document is one JSON object, alone in its file, with
-  `exit_status` and `packages`, in which no circuit of a package is there
-  twice, no check of a circuit, no witness of a circuit, no hint of a
-  witness and no reason in the `not_checked` of a hint; each finding has a
-  `key`, as from v0.5.0 on; each check, hint and reason of `not_checked`
-  has its name (`check`, `hint`, `reason`); and each hint has
-  `not_checked`, as every release that prints `hints` prints it. A field it does not know is passed
-  over, and one of another type than a document has, as
-  `"exit_status": "1"`, makes it no document. Another list that is not
-  there, or is `null`, is empty, but for `checks` and `hints`: without them
-  a part is `not-comparable`. A number that is not there is 0, and
-  `allowed` or `in_gnark` that is not there is false.
+- A file that cannot be read, or that `-compare` refuses as
+  [What -compare refuses](#what--compare-refuses) lists, ends the run with
+  exit status 2, the reason on standard error, and nothing on standard
+  output.
 - `-json` prints the difference as a JSON document:
   [JSON of the difference](#json-of-the-difference). No other flag goes with
   `-compare`, and the two files come after the flags.
@@ -708,6 +700,54 @@ five outputs, no two of them are changed together
   `no-gnark-hints` going away is `hint-checked-more`, and each reason the
   hint gains for some of its calls, as `many-outputs`, is
   `hint-checked-less`, though more was checked. A run with another allow file has other findings accepted.
+
+### What -compare refuses
+
+`-compare` refuses a file, as above, when:
+
+- it is empty, or holds only white space;
+- it is not JSON, its JSON is not an object, or something follows the
+  object;
+- it has no `exit_status` or no `packages`, or has `null` for either;
+- a field of the table below holds a JSON value of another type than the
+  table gives, other than `null`; an entry of one of the lists of the
+  table is neither an object nor `null`; or a number there has a fraction
+  or an exponent, or on a 64-bit platform is not from -2^63 to 2^63-1;
+- a package has no `package`, a circuit no `circuit`, a check no `check`,
+  a hint no `hint`, or a reason of `not_checked` no `reason`: the field is
+  not there, is `null` or is `""`;
+- a finding, of the circuit or of a witness, has no `key` or no `check`,
+  in the same way;
+- a hint has no `not_checked`, or has `null` for it;
+- it has a circuit twice in one package, a check twice in a circuit, a
+  witness twice in a circuit, a hint twice under a witness, or a reason
+  twice in the `not_checked` of a hint.
+
+| Of | Field | JSON type |
+|---|---|---|
+| the document | `exit_status` | number |
+| the document | `packages`, `passed_over` | list |
+| a package, an entry of `packages` | `package` | string |
+| a package | `circuits` | list |
+| a circuit, an entry of `circuits` | `circuit` | string |
+| a circuit | `checks`, `findings`, `mutations` | list |
+| a check, an entry of `checks` | `check`, `status`, `reason` | string |
+| a finding, an entry of `findings` | `check`, `key` | string |
+| a finding | `allowed`, `in_gnark` | `true` or `false` |
+| a witness, an entry of `mutations` | `witness` | number |
+| a witness | `error` | string |
+| a witness | `hints`, `findings` | list |
+| a hint, an entry of `hints` | `hint` | string |
+| a hint | `calls`, `mutations` | number |
+| a hint | `not_checked` | list |
+| a reason, an entry of `not_checked` | `reason` | string |
+| a reason | `calls`, `mutations` | number |
+| an entry of `passed_over` | `package`, `type`, `reason` | string |
+
+A run given the same `-circuit` twice prints that circuit twice, and
+`-compare` refuses its document too. Of any other file that no release of
+gnarkspect printed, nothing is promised: whether `-compare` refuses it, and
+what it says of it.
 
 ### What is compared
 
@@ -738,8 +778,8 @@ with its verdict:
 | `hint-checked-more` | `better` | A reason of `not_checked` holds for a smaller part of the calls of its hint, or of its mutations, and for a larger part of neither. |
 | `new-hint` | `neither` | The solver called a hint with a witness of the new document and not with that witness of the old. |
 | `gone-hint` | `neither` | The solver called a hint with a witness of the old document and not with that witness of the new. |
-| `checks` | `not-comparable` | One of the documents has no `checks` for a circuit both have (releases before v0.16.0 print none). Or, of a check that either document has or a finding of the circuit names: one of them has no entry for it; its status in one of them is not `ran`, `ran-in-part` or `not-run`; or a document says it is `not-run` and has a finding of it. Each of these is `not-comparable` also when both documents say the same of the check. |
-| `hints` | `not-comparable` | One of the documents has no `hints` for a witness both runs could use (releases before v0.18.0 print none). Or a reason of `not_checked` holds, in one of the documents, for fewer than 0 calls or mutations, or for more than its hint has: also when both documents have the same numbers. |
+| `checks` | `not-comparable` | One of the documents has no `checks` for a circuit both have (releases before v0.16.0 print none). Or one of them has no entry for a check that the other has, or the status of a check in one of them is not `ran`, `ran-in-part` or `not-run`, as a later release may print: also when both documents say the same of the check. |
+| `hints` | `not-comparable` | One of the documents has no `hints` for a witness both runs could use (releases before v0.18.0 print none). |
 
 - A finding is counted when the last line of a report counts it: it is not
   [accepted](#accepting-a-finding), and it is not about a hint of gnark's
@@ -789,6 +829,11 @@ with its verdict:
   `new-circuit`, the reason the other document passes over a type of the
   circuit's name in its package, as when a type's `Define` moved to a test
   file. It is not compared otherwise.
+- Not compared either: whether a finding is about a hint of gnark's own
+  (`in_gnark`), but through whether a finding that is new or gone is
+  counted. A finding that both documents have is compared by `allowed`
+  alone, so one that is counted in one document and not in the other
+  because its `in_gnark` differs has no line.
 
 ### JSON of the difference
 
@@ -887,10 +932,10 @@ and two more of its changes:
     package, when it does; of a circuit that is new, `old` with the reason
     the old document gives. There is nothing otherwise.
 - A part that is `not-comparable` because a document does not have it has
-  `missing_in`: `old`, `new` or `both`, and no `old` or `new`. Any other
-  `not-comparable` has `old` and `new` as a change of that part has them:
-  an exit status, a check, or a reason of `not_checked` with its hint's
-  numbers.
+  `missing_in`: `old`, `new` or `both`, and no `old` or `new`. Of `checks`,
+  it has `check` when one check is missing, and none when a document has no
+  `checks` for the circuit. Any other `not-comparable` has `old` and `new`
+  as a change of that part has them: an exit status or a check.
 
 ## A package that does not load
 

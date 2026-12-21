@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"sort"
 	"strings"
@@ -60,16 +61,21 @@ const (
 	partHints  = "hints"
 )
 
-// What a document is read as. Only what is compared is read; a field a
-// release adds is passed over. A list that a release before the one that
-// added it does not have is read as a pointer, nil when it is not there;
-// another list that is not there, or null, is empty. A number that is not
-// there is 0, and a bool false.
+// What a document is read as: the fields that docs/command.md lists under
+// "What -compare refuses", and no other. A list that a release before the
+// one that added it does not have is read as a pointer, nil when it is not
+// there.
 type (
 	cmpDocument struct {
 		ExitStatus *int          `json:"exit_status"`
 		Packages   *[]cmpPackage `json:"packages"`
-		PassedOver []jsonPassed  `json:"passed_over"`
+		PassedOver []cmpPassed   `json:"passed_over"`
+	}
+
+	cmpPassed struct {
+		Package string `json:"package"`
+		Type    string `json:"type"`
+		Reason  string `json:"reason"`
 	}
 
 	cmpPackage struct {
@@ -226,12 +232,14 @@ func compareFiles(oldFile, newFile string, asJSON bool, stdout io.Writer) (int, 
 	return code, nil
 }
 
-// readDocument reads a document of -json. It is one when it has
-// exit_status and packages; names no circuit of a package, check of a
-// circuit, witness of a circuit, hint of a witness or reason of a hint
-// twice; each of its findings has a key, which releases before v0.5.0 did
-// not print; each check, hint and reason of not_checked has its name; and
-// each hint has not_checked, which every release that prints hints prints.
+// readDocument reads a document of -json, and refuses the shapes that
+// docs/command.md lists under "What -compare refuses", one test each in
+// TestCompareRefuses. It is one when it has exit_status and packages; names
+// no circuit of a package, check of a circuit, witness of a circuit, hint of
+// a witness or reason of a hint twice; each package, circuit, check, hint
+// and reason of not_checked has its name; each of its findings has a key and
+// a check, which releases before v0.5.0 did not print; and each hint has
+// not_checked, which every release that prints hints prints.
 func readDocument(file string) (*cmpDocument, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -258,7 +266,13 @@ func readDocument(file string) (*cmpDocument, error) {
 	}
 	seen := map[circuitID]bool{}
 	for _, p := range *d.Packages {
+		if p.Package == "" {
+			return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: a package has no name", file)
+		}
 		for _, c := range p.Circuits {
+			if c.Circuit == "" {
+				return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: a circuit of %s has no name", file, p.Package)
+			}
 			id := circuitID{p.Package, c.Circuit}
 			if seen[id] {
 				return nil, fmt.Errorf("-compare: %s has circuit %s in %s twice", file, c.Circuit, p.Package)
@@ -283,6 +297,9 @@ func readDocument(file string) (*cmpDocument, error) {
 			for _, f := range findings {
 				if f.Key == "" {
 					return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: a finding of %s in %s has no key", file, c.Circuit, p.Package)
+				}
+				if f.Check == "" {
+					return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: finding %s of %s in %s has no check", file, f.Key, c.Circuit, p.Package)
 				}
 			}
 			witnesses := map[int]bool{}
@@ -802,13 +819,16 @@ func compareReasons(at jsonChange, old, cur *cmpHint) []jsonChange {
 	for _, reason := range reasons {
 		o := cmpReasonSide{Calls: olds[reason].Calls, HintCalls: old.Calls, Mutations: olds[reason].Mutations, HintMutations: old.Mutations}
 		n := cmpReasonSide{Calls: curs[reason].Calls, HintCalls: cur.Calls, Mutations: curs[reason].Mutations, HintMutations: cur.Mutations}
-		calls := compareParts(o.Calls, o.HintCalls, n.Calls, n.HintCalls)
-		mutations := compareParts(o.Mutations, o.HintMutations, n.Mutations, n.HintMutations)
 		c := at
 		c.Reason, c.Old, c.New = reason, o, n
-		switch {
-		case !o.whole() || !n.whole():
+		if !o.whole() || !n.whole() {
 			c.Verdict, c.Change = verdictNotComparable, partHints
+			out = append(out, c)
+			continue
+		}
+		calls := compareParts(o.Calls, o.HintCalls, n.Calls, n.HintCalls)
+		mutations := compareParts(o.Mutations, o.HintMutations, n.Mutations, n.HintMutations)
+		switch {
 		case calls > 0 || mutations > 0:
 			c.Verdict, c.Change = verdictWorse, changeHintLess
 		case calls < 0 || mutations < 0:
@@ -821,20 +841,23 @@ func compareReasons(at jsonChange, old, cur *cmpHint) []jsonChange {
 	return out
 }
 
-// compareParts compares the part a of b with the part c of d: 1 when the
-// second is larger, -1 when it is smaller, 0 when they are the same. A
-// part of nothing is none.
+// compareParts compares the part a of b with the part c of d, none of
+// them below 0: 1 when the second is larger, -1 when it is smaller, 0 when
+// they are the same. A part of nothing is none. The products are taken in
+// 128 bits, so that no count a document can hold makes them wrap.
 func compareParts(a, b, c, d int) int {
-	if b <= 0 {
+	if b == 0 {
 		a, b = 0, 1
 	}
-	if d <= 0 {
+	if d == 0 {
 		c, d = 0, 1
 	}
-	switch x, y := a*d, c*b; {
-	case y > x:
+	xHi, xLo := bits.Mul64(uint64(a), uint64(d))
+	yHi, yLo := bits.Mul64(uint64(c), uint64(b))
+	switch {
+	case yHi > xHi || yHi == xHi && yLo > xLo:
 		return 1
-	case y < x:
+	case yHi < xHi || yHi == xHi && yLo < xLo:
 		return -1
 	}
 	return 0
