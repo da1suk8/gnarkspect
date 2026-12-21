@@ -3,17 +3,22 @@
 <!-- What a user of gnarkspect sees differently, and why. One change only.
      For a goal the agent chose itself: why it was the next one. -->
 
-## Evidence
+<!-- Replace this comment and the two headings under it with what
+     `go run ./internal/pr/evidence` printed on the last commit, as printed:
+     no line of it is typed or edited, and it is printed again after every
+     push. It holds the commit, the commands that ran with their exit status
+     and closing lines, the private check as counts and never as names, and
+     every hunk of the diff of a test already on the base or of what one runs
+     on, as it was and as it is. -->
 
-<!-- The commands that ran on the last commit and the lines they printed.
-     A private check is given as counts ("5 of 5 lines passed"), never as names. -->
+## Evidence
 
 ## Existing tests
 
-<!-- Everything of a test already on `main` that changed: a case, what a
-     case runs on (also in `internal/circuits/`, a `testdata/` or `example/`),
-     how the result is compared, what is expected. Give each as it was and
-     as it is. Say of each which it is: something further is checked and
+<!-- Under the block, of everything of a test already on `main` that
+     changed (a case, what a case runs on, how the result is compared, what
+     is expected; the hunks and the new files the block lists), say which
+     it is: something further is checked and
      nothing that was there changed; an expected text gained lines or fields
      for output this pull request adds (name the sentence of the docs that
      says it is printed there, and every sentence the docs on `main` have
