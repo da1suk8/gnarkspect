@@ -297,6 +297,115 @@ func TestCompare(t *testing.T) {
 			last: "gnarkspect: 1 worse, 0 better, 0 neither, 6 not comparable",
 		},
 		{
+			// A status this release does not know is not comparable, also
+			// when both documents have the same word, and a finding of
+			// that check that is gone has no line of its own: the line
+			// about the check says why. So is a check that a finding names
+			// and neither document has, and a check with no status. A
+			// check, or a reason of a check, that this release does not
+			// know is compared like any other.
+			name: "words this release does not know",
+			old: cmpDoc(1, cmpPkg(cmpP,
+				cmpCirc("C", cmpChecks(cmpCheck(checkInput, "ran-twice", "")), cmpFindings(docFinding("unconstrained-input:A"))),
+				cmpCirc("F", cmpChecks(`{"check": "unconstrained-input"}`)),
+				cmpCirc("G", cmpChecks(cmpCheck("free-other", statusRan, ""), cmpCheck("free-same", statusNotRun, "too-big"))),
+				cmpCirc("H", cmpChecks(cmpCheck(checkInput, statusNotRun, "too-big"), cmpCheck(checkHint, statusNotRun, "too-old"))),
+				cmpCirc("I", cmpChecks(cmpCheck(checkInput, statusRan, "")), cmpFindings(docFinding("free-other:Z"))),
+				cmpCirc("J", cmpChecks(cmpCheck(checkInput, statusRan, "")), cmpFindings(docFinding("zz-check:A"))),
+			)),
+			cur: cmpDoc(0, cmpPkg(cmpP,
+				cmpCirc("C", cmpChecks(cmpCheck(checkInput, "ran-twice", "")), cmpFindings()),
+				cmpCirc("F", cmpChecks(`{"check": "unconstrained-input"}`)),
+				cmpCirc("G", cmpChecks(cmpCheck("free-other", statusNotRun, "too-big"), cmpCheck("free-same", statusNotRun, "too-big"))),
+				cmpCirc("H", cmpChecks(cmpCheck(checkInput, statusNotRun, "too-new"), cmpCheck(checkHint, statusNotRun, "too-old"))),
+				cmpCirc("I", cmpChecks(cmpCheck(checkInput, statusRan, "")), cmpFindings()),
+				cmpCirc("J", cmpChecks(cmpCheck(checkInput, statusRan, "")), cmpFindings(docFinding("aa-check:B"))),
+			)),
+			code: 2,
+			want: []string{
+				"not-comparable: checks: C in example.org/zk: unconstrained-input: old ran-twice, new ran-twice",
+				"not-comparable: checks: F in example.org/zk: unconstrained-input: old no status, new no status",
+				"worse: check-ran-less: G in example.org/zk: free-other: old ran, new not-run (too-big)",
+				"neither: check-reason: H in example.org/zk: unconstrained-input: old not-run (too-big), new not-run (too-new)",
+				"not-comparable: checks: I in example.org/zk: free-other: neither document has such check",
+				"not-comparable: checks: J in example.org/zk: aa-check: neither document has such check",
+				"not-comparable: checks: J in example.org/zk: zz-check: neither document has such check",
+				"worse: new-finding: J in example.org/zk: aa-check:B",
+			},
+			last: "gnarkspect: 2 worse, 0 better, 1 neither, 5 not comparable",
+		},
+		{
+			// A document that says a check did not run, and has a finding
+			// of it, cannot say whether the finding was looked for: the
+			// check is not comparable, also when both documents say the
+			// same of it.
+			name: "a finding of a check that did not run",
+			old: cmpDoc(1, cmpPkg(cmpP,
+				cmpCirc("X", cmpChecks(cmpCheck(checkHint, statusNotRun, reasonHintsNotRead)), cmpFindings(docFinding("unused-hint-output:"+hA+"#0"))),
+				cmpCirc("Y", cmpChecks(cmpCheck(checkHint, statusNotRun, reasonHintsNotRead))),
+			)),
+			cur: cmpDoc(0, cmpPkg(cmpP,
+				cmpCirc("X", cmpChecks(cmpCheck(checkHint, statusNotRun, reasonHintsNotRead)), cmpFindings()),
+				cmpCirc("Y", cmpChecks(cmpCheck(checkHint, statusNotRun, reasonHintsNotRead)), cmpFindings(docFinding("unused-hint-output:"+hA+"#0"))),
+			)),
+			code: 2,
+			want: []string{
+				"not-comparable: checks: X in example.org/zk: unused-hint-output: old not-run (hints-not-read), new not-run (hints-not-read)",
+				"not-comparable: checks: Y in example.org/zk: unused-hint-output: old not-run (hints-not-read), new not-run (hints-not-read)",
+				"worse: new-finding: Y in example.org/zk: unused-hint-output:example.org/zk.a#0",
+			},
+			last: "gnarkspect: 1 worse, 0 better, 0 neither, 2 not comparable",
+		},
+		{
+			// An exit status that is not 0, 1 or 2 is not comparable,
+			// also when both documents have it.
+			name: "an exit status this release does not know",
+			old:  cmpDoc(3),
+			cur:  cmpDoc(3),
+			code: 2,
+			want: []string{"not-comparable: exit-status: old 3, new 3"},
+			last: "gnarkspect: 0 worse, 0 better, 0 neither, 1 not comparable",
+		},
+		{
+			name: "an exit status below 0",
+			old:  cmpDoc(-1),
+			cur:  cmpDoc(0),
+			code: 2,
+			want: []string{"not-comparable: exit-status: old -1, new 0"},
+			last: "gnarkspect: 0 worse, 0 better, 0 neither, 1 not comparable",
+		},
+		{
+			// Both runs end with 2 and the new one has a reason of its
+			// own, a package that did not load and had no circuit: there
+			// is no line, as the exit status is said only when one of the
+			// two is 2.
+			name: "both exit statuses 2",
+			old:  `{"exit_status": 2, "packages": [], "stale_allow_entries": ["== A"]}`,
+			cur:  `{"exit_status": 2, "packages": [{"package": "example.org/zk/broken", "errors": ["no Go files"], "circuits": []}], "stale_allow_entries": ["== A"]}`,
+			code: 0,
+			last: "gnarkspect: 0 worse, 0 better, 0 neither, 0 not comparable",
+		},
+		{
+			// A list that is null or not there is empty, but for checks
+			// and hints.
+			name: "lists that are null or not there",
+			old: cmpDoc(1,
+				cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpFindings(docFinding("unconstrained-input:A")), cmpMutations(docWitness(1, cmpHints(), cmpFindings())))),
+				`{"package": "example.org/zk/y", "circuits": [{"circuit": "Y", "checks": []}]}`,
+			),
+			cur: cmpDoc(0,
+				cmpPkg(cmpP, cmpCirc("X", cmpRan, `"findings": null`)),
+				`{"package": "example.org/zk/y", "circuits": null}`,
+			),
+			code: 1,
+			want: []string{
+				"better: gone-finding: X in example.org/zk: unconstrained-input:A",
+				"worse: gone-witness: X in example.org/zk: witness 1: not in the new document",
+				"worse: gone-circuit: Y in example.org/zk/y",
+			},
+			last: "gnarkspect: 2 worse, 1 better, 0 neither, 0 not comparable",
+		},
+		{
 			// A finding is new or gone by its key, and is worse or better
 			// when it is counted: it is not accepted, and it is not about a
 			// hint of gnark's own, unless it moves a public input. Two
@@ -461,6 +570,104 @@ func TestCompare(t *testing.T) {
 			last: "gnarkspect: 2 worse, 2 better, 3 neither, 0 not comparable",
 		},
 		{
+			// A reason this release does not know is compared like any
+			// other. One that holds for fewer than none, or for more than
+			// its hint has, in either document, is not comparable, also
+			// when both documents have the same numbers.
+			name: "reasons this release does not know, and numbers that are not a part",
+			old: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintOf(hA, 2, 10),
+				cmpHintOf(hB, 2, 10, cmpReason("many-outputs", 3, 0)),
+				cmpHintOf(hC, 2, 10, cmpReason("many-outputs", 1, 0)),
+				cmpHintOf(hD, -1, 10),
+			)))))),
+			cur: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintOf(hA, 2, 10, cmpReason("too-many-wires", 1, 0)),
+				cmpHintOf(hB, 2, 10, cmpReason("many-outputs", 3, 0)),
+				cmpHintOf(hC, 2, 10, cmpReason("many-outputs", 1, -2)),
+				cmpHintOf(hD, -1, 10, cmpReason("mutate-runs", 0, 5)),
+			)))))),
+			code: 2,
+			want: []string{
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.a: too-many-wires: old 0 of 2 calls and 0 of 10 mutations, new 1 of 2 calls and 0 of 10 mutations",
+				"not-comparable: hints: X in example.org/zk: witness 1: hint example.org/zk.b: many-outputs: old 3 of 2 calls and 0 of 10 mutations, new 3 of 2 calls and 0 of 10 mutations",
+				"not-comparable: hints: X in example.org/zk: witness 1: hint example.org/zk.c: many-outputs: old 1 of 2 calls and 0 of 10 mutations, new 1 of 2 calls and -2 of 10 mutations",
+				"not-comparable: hints: X in example.org/zk: witness 1: hint example.org/zk.d: mutate-runs: old 0 of -1 calls and 0 of 10 mutations, new 0 of -1 calls and 5 of 10 mutations",
+			},
+			last: "gnarkspect: 1 worse, 0 better, 0 neither, 3 not comparable",
+		},
+		{
+			// The part of the mutations of a hint that has none is 0, as
+			// is that of its calls. A reason that holds for every call in
+			// both documents and for the same part of the mutations has no
+			// line, nor has a new reason that holds for nothing; one that
+			// holds for every call in both and for a larger part of the
+			// mutations is worse.
+			name: "a hint with no mutations",
+			old: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintOf(hA, 2, 0, cmpReason("mutate-runs", 1, 0)),
+				cmpHintOf(hB, 2, 10, cmpReason("mutate-runs", 1, 5)),
+				cmpHintOf(hC, 0, 10, cmpReason("hint-failed", 0, 5)),
+				cmpHintOf(hD, 2, 10),
+				cmpHintOf(hE, 2, 10, cmpReason("mutate-runs", 2, 5)),
+				cmpHintOf(hF, 2, 10, cmpReason("mutate-runs", 2, 5)),
+			)))))),
+			cur: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintOf(hA, 2, 10, cmpReason("mutate-runs", 1, 5)),
+				cmpHintOf(hB, 2, 0, cmpReason("mutate-runs", 1, 0)),
+				cmpHintOf(hC, 2, 10, cmpReason("hint-failed", 1, 5)),
+				cmpHintOf(hD, 2, 10, cmpReason("mutate-runs", 0, 0)),
+				cmpHintOf(hE, 4, 20, cmpReason("mutate-runs", 4, 10)),
+				cmpHintOf(hF, 2, 10, cmpReason("mutate-runs", 2, 8)),
+			)))))),
+			code: 1,
+			want: []string{
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.a: mutate-runs: old 1 of 2 calls and 0 of 0 mutations, new 1 of 2 calls and 5 of 10 mutations",
+				"better: hint-checked-more: X in example.org/zk: witness 1: hint example.org/zk.b: mutate-runs: old 1 of 2 calls and 5 of 10 mutations, new 1 of 2 calls and 0 of 0 mutations",
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.c: hint-failed: old 0 of 0 calls and 5 of 10 mutations, new 1 of 2 calls and 5 of 10 mutations",
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.f: mutate-runs: old 2 of 2 calls and 5 of 10 mutations, new 2 of 2 calls and 8 of 10 mutations",
+			},
+			last: "gnarkspect: 3 worse, 1 better, 0 neither, 0 not comparable",
+		},
+		{
+			// A run with -gnark-hints and one without: the hint of gnark's
+			// own that one of them left as it is, and the other tried,
+			// gains reasons, which are worse, and loses no-gnark-hints,
+			// which is better.
+			name: "-gnark-hints in the new run only",
+			old: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintOf(hG, 1, 0, cmpReason("no-gnark-hints", 1, 0)),
+			)))))),
+			cur: cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(
+				cmpHintOf(hG, 1, 18, cmpReason("many-outputs", 1, 0)),
+			)))))),
+			code: 1,
+			want: []string{
+				"better: hint-checked-more: X in example.org/zk: witness 1: hint github.com/consensys/gnark/std/math/bits.nBits: no-gnark-hints: old 1 of 1 calls and 0 of 0 mutations, new 0 of 1 calls and 0 of 18 mutations",
+				"worse: hint-checked-less: X in example.org/zk: witness 1: hint github.com/consensys/gnark/std/math/bits.nBits: many-outputs: old 0 of 1 calls and 0 of 0 mutations, new 1 of 1 calls and 0 of 18 mutations",
+			},
+			last: "gnarkspect: 1 worse, 1 better, 0 neither, 0 not comparable",
+		},
+		{
+			// The findings of a witness that could not be used are not
+			// read, whichever document has them.
+			name: "findings of a witness that could not be used",
+			old: cmpDoc(1, cmpPkg(cmpP,
+				cmpCirc("X", cmpRan, cmpMutations(`{"witness": 1, "error": "does not solve the circuit", "findings": [`+docFinding("free-hint-output:"+hA+"#0")+`]}`)),
+				cmpCirc("Y", cmpRan, cmpMutations(docWitness(1, cmpHints(), cmpFindings()))),
+			)),
+			cur: cmpDoc(1, cmpPkg(cmpP,
+				cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(), cmpFindings()))),
+				cmpCirc("Y", cmpRan, cmpMutations(`{"witness": 1, "error": "does not solve the circuit", "findings": [`+docFinding("free-hint-output:"+hA+"#0")+`]}`)),
+			)),
+			code: 1,
+			want: []string{
+				"better: new-witness: X in example.org/zk: witness 1: could not be used in the old run",
+				"worse: gone-witness: Y in example.org/zk: witness 1: could not be used in the new run",
+			},
+			last: "gnarkspect: 1 worse, 1 better, 0 neither, 0 not comparable",
+		},
+		{
 			// A release before the one that added hints has none, and
 			// the hints of a witness both documents could use are then
 			// not comparable. A witness one of them could not use has no
@@ -514,6 +721,21 @@ func TestCompare(t *testing.T) {
 				"worse: gone-circuit: Z in example.org/zk/b",
 			},
 			last: "gnarkspect: 3 worse, 0 better, 0 neither, 0 not comparable",
+		},
+		{
+			// Witnesses are in the order of their numbers, whatever order
+			// the documents have them in.
+			name: "the order of witnesses",
+			old:  cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(3, cmpHints()), docWitness(1, cmpHints()))))),
+			cur:  cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(4, cmpHints()), docWitness(2, cmpHints()))))),
+			code: 1,
+			want: []string{
+				"worse: gone-witness: X in example.org/zk: witness 1: not in the new document",
+				"better: new-witness: X in example.org/zk: witness 2: not in the old document",
+				"worse: gone-witness: X in example.org/zk: witness 3: not in the new document",
+				"better: new-witness: X in example.org/zk: witness 4: not in the old document",
+			},
+			last: "gnarkspect: 2 worse, 2 better, 0 neither, 0 not comparable",
 		},
 	}
 	for _, tc := range cases {
@@ -679,6 +901,13 @@ func TestCompareRefuses(t *testing.T) {
 		{"something after the document", good + "\nexit status 1\n", good, nil, "old.json is not a document of gnarkspect -json: something follows its JSON object"},
 		{"a finding without a key", cmpDoc(1, cmpPkg(cmpP, cmpCirc("X", cmpRan, `"findings": [{"check": "unconstrained-input", "name": "A"}]`))), good, nil, "old.json is not a document of gnarkspect -json: a finding of X in example.org/zk has no key"},
 		{"a finding of -mutate without a key", good, cmpDoc(1, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, `"findings": [{"check": "free-hint-output", "key": ""}]`))))), nil, "new.json is not a document of gnarkspect -json: a finding of X in example.org/zk has no key"},
+		{"a check without a name", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpChecks(`{"status": "ran"}`)))), nil, "new.json is not a document of gnarkspect -json: a check of X in example.org/zk has no name"},
+		{"a hint without a name", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(cmpHintOf("", 1, 2))))))), nil, "new.json is not a document of gnarkspect -json: a hint under witness 1 of X in example.org/zk has no name"},
+		{"a reason without a name", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(cmpHintOf("h", 1, 2, `{"calls": 1, "mutations": 0}`))))))), nil, "new.json is not a document of gnarkspect -json: a reason in not_checked of hint h under witness 1 of X in example.org/zk has no name"},
+		{"a check twice", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpChecks(cmpCheck(checkInput, statusNotRun, reasonCompile), cmpCheck(checkInput, statusRan, ""))))), nil, "new.json has check unconstrained-input of X in example.org/zk twice"},
+		{"a reason twice", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(cmpHintOf("h", 2, 4, cmpReason("mutate-runs", 1, 2), cmpReason("mutate-runs", 0, 0)))))))), nil, "new.json has reason mutate-runs twice in not_checked of hint h under witness 1 of X in example.org/zk"},
+		{"a hint without not_checked", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(`{"hint": "h", "calls": 1, "mutations": 2}`)))))), nil, "new.json is not a document of gnarkspect -json: hint h under witness 1 of X in example.org/zk has no not_checked"},
+		{"not_checked null", cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(`{"hint": "h", "calls": 1, "mutations": 2, "not_checked": null}`)))))), good, nil, "old.json is not a document of gnarkspect -json: hint h under witness 1 of X in example.org/zk has no not_checked"},
 		{"a circuit twice", cmpDoc(0, cmpPkg(cmpP, cmpCirc("X")), cmpPkg(cmpP, cmpCirc("X"))), good, nil, "old.json has circuit X in example.org/zk twice"},
 		{"a witness twice", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpMutations(docWitness(1), docWitnessError(1))))), nil, "new.json has witness 1 of X in example.org/zk twice"},
 		{"a hint twice", good, cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpMutations(docWitness(1, cmpHints(cmpHintOf("h", 1, 1), cmpHintOf("h", 1, 1))))))), nil, "new.json has hint h twice under witness 1 of X in example.org/zk"},

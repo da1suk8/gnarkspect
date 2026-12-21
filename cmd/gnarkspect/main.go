@@ -257,7 +257,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"-json, given as the two arguments, the old one first: say what is worse in\n"+
 		"the new one, what is better, and what could not be compared. With -json,\n"+
 		"print that as a JSON document. The exit status is 0 when nothing is worse,\n"+
-		"1 when something is, and 2 when a part could not be compared.")
+		"1 when something is, and 2 when the documents, or a part of them, could\n"+
+		"not be compared.")
 	fs.StringVar(&o.lib, "lib", "", "gnarkspect to check with: a directory or a version.\nDefault: the one this command was built from.")
 	fs.BoolVar(&o.verbose, "x", false, "print the go commands as they are run")
 	if err := fs.Parse(args); err != nil {

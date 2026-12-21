@@ -673,6 +673,11 @@ five outputs, no two of them are changed together
 ([`many-outputs`](hint-mutation.md#how-far-it-went-in-each-hint)).
 [What it prints](report.md#comparing-two-runs) has what each line says.
 
+- `-compare` is in the command from release v0.19.0 on. The documents can
+  be of any release from v0.5.0 on, the first to print `exit_status` and
+  the `key` of a finding. Releases before v0.16.0 print no `checks`, and
+  releases before v0.18.0 no `hints`: those parts are then
+  `not-comparable`.
 - The exit status is 0 when nothing is worse, 1 when something is, and 2
   when a part of the two documents could not be compared
   (`not-comparable`), whatever else changed.
@@ -680,10 +685,16 @@ five outputs, no two of them are changed together
   the run with exit status 2, the reason on standard error, and nothing on
   standard output. A document is one JSON object, alone in its file, with
   `exit_status` and `packages`, in which no circuit of a package is there
-  twice, no witness of a circuit and no hint of a witness, and each finding
-  has a `key`, as from v0.5.0 on. A field it does
-  not know is passed over, and one of another type than a document has, as
-  `"exit_status": "1"`, makes it no document.
+  twice, no check of a circuit, no witness of a circuit, no hint of a
+  witness and no reason in the `not_checked` of a hint; each finding has a
+  `key`, as from v0.5.0 on; each check, hint and reason of `not_checked`
+  has its name (`check`, `hint`, `reason`); and each hint has
+  `not_checked`, as every release that prints `hints` prints it. A field it does not know is passed
+  over, and one of another type than a document has, as
+  `"exit_status": "1"`, makes it no document. Another list that is not
+  there, or is `null`, is empty, but for `checks` and `hints`: without them
+  a part is `not-comparable`. A number that is not there is 0, and
+  `allowed` or `in_gnark` that is not there is false.
 - `-json` prints the difference as a JSON document:
   [JSON of the difference](#json-of-the-difference). No other flag goes with
   `-compare`, and the two files come after the flags.
@@ -691,19 +702,27 @@ five outputs, no two of them are changed together
   the same way, on the same packages. A run without `-mutate` has no
   witness: compared with one that has, its witnesses are gone and the
   checks of `-mutate` ran less. A run with `-gnark-hints` lists findings
-  about gnark's own hints that one without it does not, and a run with
-  another allow file has other findings accepted.
+  about gnark's own hints that one without it does not. It also replaces
+  what gnark's own hints return, which the run without it leaves as it is
+  (`no-gnark-hints`): from the run without it to the run with it,
+  `no-gnark-hints` going away is `hint-checked-more`, and each reason the
+  hint gains for some of its calls, as `many-outputs`, is
+  `hint-checked-less`, though more was checked. A run with another allow file has other findings accepted.
 
 ### What is compared
 
 A thing is compared by what names it in both documents: a circuit by its
 package and its name, a check by its `check`, a finding by its `key`, a
 witness by its number, a hint by its name, and a reason of `not_checked` by
-its word. Each change is one of these, with its verdict:
+its word. A check, the reason of a check, or a reason of `not_checked`,
+that this release does not know is compared like any other: of the words
+of a document, only a status of a check or an exit status that this
+release does not know is `not-comparable`. Each change is one of these,
+with its verdict:
 
 | `change` | Verdict | When |
 |---|---|---|
-| `exit-status` | `worse`, `better` | The `exit_status` of one document is 2 and that of the other is not: `worse` when the new one is 2. A status of 1 is the findings, which have lines of their own. |
+| `exit-status` | `worse`, `better`, `not-comparable` | The `exit_status` of one document is 2 and that of the other is not: `worse` when the new one is 2. A status of 1 is the findings, which have lines of their own. When both are 2 there is no line, and a reason for 2 that only the new run has, as a package that does not load, is said only by what it does to the circuits: a package that had circuits and no longer loads has each of them gone. It is `not-comparable` when the status of one document is not 0, 1 or 2, also when both documents have that status. |
 | `gone-circuit` | `worse` | A circuit of the old document is not in the new one. |
 | `new-circuit` | `neither` | A circuit of the new document is not in the old one. Its findings are each a `new-finding`. Its checks and its witnesses are not compared, as the old document has nothing to compare them with. |
 | `check-ran-less` | `worse` | A check of a circuit went from `ran` to `ran-in-part` or `not-run`, or from `ran-in-part` to `not-run`. |
@@ -719,8 +738,8 @@ its word. Each change is one of these, with its verdict:
 | `hint-checked-more` | `better` | A reason of `not_checked` holds for a smaller part of the calls of its hint, or of its mutations, and for a larger part of neither. |
 | `new-hint` | `neither` | The solver called a hint with a witness of the new document and not with that witness of the old. |
 | `gone-hint` | `neither` | The solver called a hint with a witness of the old document and not with that witness of the new. |
-| `checks` | `not-comparable` | One of the documents has no `checks` for a circuit both have, or no entry for one of its checks, or the status of one is a word this release does not know. Releases before v0.16.0 print no `checks`. |
-| `hints` | `not-comparable` | One of the documents has no `hints` for a witness both runs could use. Releases before v0.18.0 print no `hints`. |
+| `checks` | `not-comparable` | One of the documents has no `checks` for a circuit both have (releases before v0.16.0 print none). Or, of a check that either document has or a finding of the circuit names: one of them has no entry for it; its status in one of them is not `ran`, `ran-in-part` or `not-run`; or a document says it is `not-run` and has a finding of it. Each of these is `not-comparable` also when both documents say the same of the check. |
+| `hints` | `not-comparable` | One of the documents has no `hints` for a witness both runs could use (releases before v0.18.0 print none). Or a reason of `not_checked` holds, in one of the documents, for fewer than 0 calls or mutations, or for more than its hint has: also when both documents have the same numbers. |
 
 - A finding is counted when the last line of a report counts it: it is not
   [accepted](#accepting-a-finding), and it is not about a hint of gnark's
@@ -737,8 +756,8 @@ its word. Each change is one of these, with its verdict:
   check ran on the circuit, or ran in part, and, for a finding of
   `-mutate`, when each witness the old document has it under is one the
   new run could use. Where it did not look, a finding of the old document
-  has no line: the line about the check or the witness says what changed,
-  and so does `not-comparable` for a document without `checks`. That the
+  has no line: a line about the check, `check-ran-less` or
+  `not-comparable`, or `gone-witness`, says why. That the
   check ran does not say that every replacement was tried. A finding of
   `-mutate` can be gone because the run reached `-mutate-runs` before its
   replacement, or because that replacement is undecided now, and its hint
@@ -752,17 +771,20 @@ its word. Each change is one of these, with its verdict:
   `calls` of the hint, and its `mutations` out of the `mutations` of the
   hint, as whole numbers: 2 of 4 calls is as large a part as 4 of 8. A
   reason that a document does not have holds there for 0 calls and 0
-  mutations, and the part of the mutations of a hint that has none is 0.
-  So a reason that holds for every call of its hint in both documents has
-  no line, however many calls there are, and a reason that is new to a
-  hint is `hint-checked-less`, as one that is gone is
+  mutations, and the part of the calls of a hint that has none is 0, as
+  is the part of the mutations of a hint that has none.
+  So a reason that holds in both documents for every call of its hint, and
+  for the same part of its mutations, has no line, however many calls
+  there are; and a reason that is new to a hint, for some of its calls or
+  mutations, is `hint-checked-less`, as one that is gone is
   `hint-checked-more`.
 - Not compared: the numbers of a summary line and the gnark and the system
   of a circuit; where a finding is, its wire, its values and how many
   findings have its key; the numbers of a witness and of a hint but through
   the reasons; the text of `errors`; `stale_allow_entries`,
   `outputs_not_found` and `summary`. A stale entry or an output not found
-  makes the exit status of its run 2, and the exit status is compared.
+  makes the exit status of its run 2, which is compared as the table says:
+  not when the other run ends with 2 as well.
   `passed_over` names, in the `old` or `new` of a `gone-circuit` or a
   `new-circuit`, the reason the other document passes over a type of the
   circuit's name in its package, as when a type's `Define` moved to a test
@@ -865,8 +887,10 @@ and two more of its changes:
     package, when it does; of a circuit that is new, `old` with the reason
     the old document gives. There is nothing otherwise.
 - A part that is `not-comparable` because a document does not have it has
-  `missing_in`: `old`, `new` or `both`. One whose status is a word this
-  release does not know has `old` and `new`, as a check that changed has.
+  `missing_in`: `old`, `new` or `both`, and no `old` or `new`. Any other
+  `not-comparable` has `old` and `new` as a change of that part has them:
+  an exit status, a check, or a reason of `not_checked` with its hint's
+  numbers.
 
 ## A package that does not load
 

@@ -174,7 +174,9 @@ request, not what changed from its base: that a check which ran on the base
 does not run now, that a circuit is no longer checked, that `-mutate` goes
 less far in a hint, or that a finding is gone. `-compare` says what
 changed, from two documents of `-json`: one of the base, and one of the
-pull request. A step after the one that installs the command:
+pull request. It is in the command from release v0.19.0 on. A step of the
+same job, after the step `gnarkspect` in either of the forms above; it
+installs the command for itself:
 
 ```yaml
       - name: gnarkspect, against the base
@@ -182,6 +184,7 @@ pull request. A step after the one that installs the command:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.19.0
           gnarkspect -json -allow gnarkspect.allow > "$RUNNER_TEMP/new.json" || true
           git fetch --depth=1 origin "$BASE"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
@@ -198,6 +201,11 @@ pull request. A step after the one that installs the command:
   compared fails it, with a line that starts with `not-comparable: `; two
   documents of one release have none. The words are in
   [Comparing two runs](docs/command.md#comparing-two-runs).
+- When the run of the base already ends with 2, a new reason for 2 on the
+  pull request has no line of its own: a package that no longer loads is
+  seen only in the circuits it had, which are gone, and an allow entry
+  that matches nothing is not seen. The step `gnarkspect` itself fails on
+  both.
 - `|| true` keeps the step going when a run has findings: the comparison is
   what fails it. A run that ends before it has a document to print leaves
   an empty file, and the comparison fails on that file and says so.

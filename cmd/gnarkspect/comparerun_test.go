@@ -222,7 +222,7 @@ func TestRunCompare(t *testing.T) {
 				for _, h := range *c.Mutations[0].Hints {
 					if h.Hint == "example.org/target/cmp.copyAll" {
 						s := cmpReasonSide{HintCalls: h.Calls, HintMutations: h.Mutations}
-						for _, r := range h.NotChecked {
+						for _, r := range *h.NotChecked {
 							if r.Reason == "many-outputs" {
 								s.Calls, s.Mutations = r.Calls, r.Mutations
 							}

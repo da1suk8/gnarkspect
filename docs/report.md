@@ -390,8 +390,8 @@ A line is made of parts with `: ` between them:
   `not_checked`;
 - what each document has, where there is something to say:
   - `old ...`, `new ...`: the exit status, the status of a check with its
-    reason in brackets, or the calls and the mutations of its hint a reason
-    holds for;
+    reason in brackets (`no status` for a check that has none), or the
+    calls and the mutations of its hint a reason holds for;
   - of a witness, `not in the new document` or `could not be used in the
     new run`, and the same of the old;
   - of a finding that is new or gone and is not counted, `allowed` or `of
@@ -401,16 +401,21 @@ A line is made of parts with `: ` between them:
   - of a circuit that is new or gone, the reason the other document passes
     over a type of its name: `the new document passes over a type of this
     name: test-file`;
-  - of a part that is not comparable, which document does not have it:
-    `the old document has no checks`, `the new document has no such check`,
-    `neither document has hints`.
+  - of a part that is not comparable because a document does not have it,
+    which document that is: `the old document has no checks`, `the new
+    document has no such check`, `neither document has hints`. Another
+    part that is not comparable has `old ...`, `new ...`, as above.
 
 The line about the exit status comes first. Then the changes are in the
 order of the names of the packages, and in a package in that of the names
-of the circuits. Those of a circuit are: that it is new or gone, its
-checks, its findings in the order of their keys, then what changed of its
-witnesses, in the order of their numbers: that a witness is gone or new,
-or the hints of one that both runs could use, in the order of their names.
+of the circuits. Those of a circuit are: that it is new or gone; its
+checks, in the order the old document has them, then those only the new one
+has, then those that only a finding names, in the order of their names; its
+findings in the order of their keys; then what changed of its witnesses, in
+the order of their numbers: that a witness is gone or new, or the hints of
+one that both runs could use, in the order of their names, each with its
+reasons in the order the old document has them, then those only the new one
+has.
 
 The last line counts the changes of each verdict. It is there when nothing
 changed, with each count 0.

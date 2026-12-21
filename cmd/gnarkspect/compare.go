@@ -62,7 +62,9 @@ const (
 
 // What a document is read as. Only what is compared is read; a field a
 // release adds is passed over. A list that a release before the one that
-// added it does not have is read as a pointer, nil when it is not there.
+// added it does not have is read as a pointer, nil when it is not there;
+// another list that is not there, or null, is empty. A number that is not
+// there is 0, and a bool false.
 type (
 	cmpDocument struct {
 		ExitStatus *int          `json:"exit_status"`
@@ -90,10 +92,10 @@ type (
 	}
 
 	cmpHint struct {
-		Hint       string           `json:"hint"`
-		Calls      int              `json:"calls"`
-		Mutations  int              `json:"mutations"`
-		NotChecked []jsonNotChecked `json:"not_checked"`
+		Hint       string            `json:"hint"`
+		Calls      int               `json:"calls"`
+		Mutations  int               `json:"mutations"`
+		NotChecked *[]jsonNotChecked `json:"not_checked"`
 	}
 
 	cmpFinding struct {
@@ -225,9 +227,11 @@ func compareFiles(oldFile, newFile string, asJSON bool, stdout io.Writer) (int, 
 }
 
 // readDocument reads a document of -json. It is one when it has
-// exit_status and packages, names no circuit, witness or hint twice, and
-// each of its findings has a key, which releases before v0.5.0 did not
-// print.
+// exit_status and packages; names no circuit of a package, check of a
+// circuit, witness of a circuit, hint of a witness or reason of a hint
+// twice; each of its findings has a key, which releases before v0.5.0 did
+// not print; each check, hint and reason of not_checked has its name; and
+// each hint has not_checked, which every release that prints hints prints.
 func readDocument(file string) (*cmpDocument, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -260,6 +264,18 @@ func readDocument(file string) (*cmpDocument, error) {
 				return nil, fmt.Errorf("-compare: %s has circuit %s in %s twice", file, c.Circuit, p.Package)
 			}
 			seen[id] = true
+			if c.Checks != nil {
+				checks := map[string]bool{}
+				for _, e := range *c.Checks {
+					if e.Check == "" {
+						return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: a check of %s in %s has no name", file, c.Circuit, p.Package)
+					}
+					if checks[e.Check] {
+						return nil, fmt.Errorf("-compare: %s has check %s of %s in %s twice", file, e.Check, c.Circuit, p.Package)
+					}
+					checks[e.Check] = true
+				}
+			}
 			findings := c.Findings
 			for _, w := range c.Mutations {
 				findings = append(findings[:len(findings):len(findings)], w.Findings...)
@@ -280,10 +296,26 @@ func readDocument(file string) (*cmpDocument, error) {
 					continue
 				}
 				for _, h := range *w.Hints {
+					if h.Hint == "" {
+						return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: a hint under witness %d of %s in %s has no name", file, w.Witness, c.Circuit, p.Package)
+					}
 					if hints[h.Hint] {
 						return nil, fmt.Errorf("-compare: %s has hint %s twice under witness %d of %s in %s", file, h.Hint, w.Witness, c.Circuit, p.Package)
 					}
 					hints[h.Hint] = true
+					if h.NotChecked == nil {
+						return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: hint %s under witness %d of %s in %s has no not_checked", file, h.Hint, w.Witness, c.Circuit, p.Package)
+					}
+					reasons := map[string]bool{}
+					for _, r := range *h.NotChecked {
+						if r.Reason == "" {
+							return nil, fmt.Errorf("-compare: %s is not a document of gnarkspect -json: a reason in not_checked of hint %s under witness %d of %s in %s has no name", file, h.Hint, w.Witness, c.Circuit, p.Package)
+						}
+						if reasons[r.Reason] {
+							return nil, fmt.Errorf("-compare: %s has reason %s twice in not_checked of hint %s under witness %d of %s in %s", file, r.Reason, h.Hint, w.Witness, c.Circuit, p.Package)
+						}
+						reasons[r.Reason] = true
+					}
 				}
 			}
 		}
@@ -327,8 +359,15 @@ func compareDocuments(old, cur *cmpDocument) []jsonChange {
 	var out []jsonChange
 	// The exit status is said when one run could not check what it was
 	// asked to and the other could. The findings that make a 1 are said one
-	// by one below.
-	if o, n := *old.ExitStatus, *cur.ExitStatus; o != n && (o == exitError || n == exitError) {
+	// by one below. A status that is not one of the three is not
+	// comparable, even when both documents have it.
+	known := func(status int) bool {
+		return status == exitClean || status == exitFindings || status == exitError
+	}
+	switch o, n := *old.ExitStatus, *cur.ExitStatus; {
+	case !known(o) || !known(n):
+		out = append(out, jsonChange{Verdict: verdictNotComparable, Change: changeExitStatus, Old: cmpExitSide{o}, New: cmpExitSide{n}})
+	case o != n && (o == exitError || n == exitError):
 		v := verdictWorse
 		if o == exitError {
 			v = verdictBetter
@@ -382,7 +421,7 @@ func compareCircuit(at jsonChange, old, cur *cmpCircuit) []jsonChange {
 	if old == nil {
 		return compareFindings(at, &cmpCircuit{}, cur)
 	}
-	out := compareChecks(at, old.Checks, cur.Checks)
+	out := compareChecks(at, old, cur)
 	out = append(out, compareFindings(at, old, cur)...)
 	return append(out, compareWitnesses(at, old.Mutations, cur.Mutations)...)
 }
@@ -390,47 +429,89 @@ func compareCircuit(at jsonChange, old, cur *cmpCircuit) []jsonChange {
 // The status of a check, from the most of it that ran.
 var statusRank = map[string]int{statusRan: 2, statusInPart: 1, statusNotRun: 0}
 
-// compareChecks compares the checks of a circuit both documents have.
-func compareChecks(at jsonChange, old, cur *[]jsonCheck) []jsonChange {
-	notComparable := func(missing string) jsonChange {
+// compareChecks compares the checks of a circuit both documents have: those
+// of the old document in its order, then those only the new one has, then
+// those that a finding of the circuit names and neither has. A check is not
+// comparable, even when both documents say the same of it, when one of them
+// does not have it, when its status is a word this release does not know,
+// or when a document says it did not run and has a finding of it: lookedFor
+// cannot say of such a check whether a finding of the old document was
+// looked for, and no other line would say why the finding is gone.
+func compareChecks(at jsonChange, old, cur *cmpCircuit) []jsonChange {
+	notComparable := func(check, missing string) jsonChange {
 		c := at
-		c.Verdict, c.Change, c.MissingIn = verdictNotComparable, partChecks, missing
+		c.Verdict, c.Change, c.Check, c.MissingIn = verdictNotComparable, partChecks, check, missing
 		return c
 	}
 	switch {
-	case old == nil && cur == nil:
-		return []jsonChange{notComparable("both")}
-	case old == nil:
-		return []jsonChange{notComparable("old")}
-	case cur == nil:
-		return []jsonChange{notComparable("new")}
+	case old.Checks == nil && cur.Checks == nil:
+		return []jsonChange{notComparable("", "both")}
+	case old.Checks == nil:
+		return []jsonChange{notComparable("", "old")}
+	case cur.Checks == nil:
+		return []jsonChange{notComparable("", "new")}
 	}
-	byCheck := map[string]jsonCheck{}
-	for _, e := range *cur {
-		byCheck[e.Check] = e
+	var ids []string
+	olds := map[string]jsonCheck{}
+	for _, e := range *old.Checks {
+		olds[e.Check] = e
+		ids = append(ids, e.Check)
 	}
+	curs := map[string]jsonCheck{}
+	for _, e := range *cur.Checks {
+		if _, ok := olds[e.Check]; !ok {
+			ids = append(ids, e.Check)
+		}
+		curs[e.Check] = e
+	}
+	// The checks the findings of each document name.
+	checksOf := func(c *cmpCircuit) map[string]bool {
+		named := map[string]bool{}
+		byKey, keys := c.findings()
+		for _, key := range keys {
+			named[byKey[key].check] = true
+		}
+		return named
+	}
+	oldNamed, curNamed := checksOf(old), checksOf(cur)
+	var named []string
+	for _, of := range []map[string]bool{oldNamed, curNamed} {
+		for check := range of {
+			_, inOld := olds[check]
+			_, inNew := curs[check]
+			if !inOld && !inNew && !contains(named, check) {
+				named = append(named, check)
+			}
+		}
+	}
+	sort.Strings(named)
+	ids = append(ids, named...)
 	var out []jsonChange
-	seen := map[string]bool{}
-	for _, o := range *old {
-		seen[o.Check] = true
-		n, ok := byCheck[o.Check]
+	for _, id := range ids {
+		o, inOld := olds[id]
+		n, inNew := curs[id]
+		switch {
+		case !inOld && !inNew:
+			out = append(out, notComparable(id, "both"))
+			continue
+		case !inOld:
+			out = append(out, notComparable(id, "old"))
+			continue
+		case !inNew:
+			out = append(out, notComparable(id, "new"))
+			continue
+		}
 		c := at
-		c.Check = o.Check
-		if !ok {
-			c = notComparable("new")
-			c.Check = o.Check
-			out = append(out, c)
-			continue
-		}
-		if o == n {
-			continue
-		}
-		c.Old, c.New = o.side(), n.side()
+		c.Check, c.Old, c.New = id, o.side(), n.side()
 		ro, okOld := statusRank[o.Status]
 		rn, okNew := statusRank[n.Status]
 		switch {
-		case !okOld || !okNew:
+		case !okOld || !okNew,
+			o.Status == statusNotRun && oldNamed[id],
+			n.Status == statusNotRun && curNamed[id]:
 			c.Verdict, c.Change = verdictNotComparable, partChecks
+		case o == n:
+			continue
 		case rn < ro:
 			c.Verdict, c.Change = verdictWorse, changeCheckLess
 		case rn > ro:
@@ -440,14 +521,16 @@ func compareChecks(at jsonChange, old, cur *[]jsonCheck) []jsonChange {
 		}
 		out = append(out, c)
 	}
-	for _, n := range *cur {
-		if !seen[n.Check] {
-			c := notComparable("old")
-			c.Check = n.Check
-			out = append(out, c)
+	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, e := range list {
+		if e == s {
+			return true
 		}
 	}
-	return out
+	return false
 }
 
 // side is a check as Old or New has it: without its id, which the change
@@ -687,7 +770,7 @@ func compareHints(at jsonChange, old, cur *[]cmpHint) []jsonChange {
 }
 
 func (h *cmpHint) side() cmpHintSide {
-	s := cmpHintSide{Calls: h.Calls, Mutations: h.Mutations, NotChecked: h.NotChecked}
+	s := cmpHintSide{Calls: h.Calls, Mutations: h.Mutations, NotChecked: *h.NotChecked}
 	if s.NotChecked == nil {
 		s.NotChecked = []jsonNotChecked{}
 	}
@@ -698,16 +781,18 @@ func (h *cmpHint) side() cmpHintSide {
 // one document does not have holds there for no call and no mutation. It
 // is worse when it holds for a larger part of the hint's calls or of its
 // mutations, and better when for neither a larger part and for one a
-// smaller.
+// smaller. It is not comparable when, in either document, it holds for
+// fewer than none or for more than the hint has, even when both documents
+// have the same numbers: there is no part to compare.
 func compareReasons(at jsonChange, old, cur *cmpHint) []jsonChange {
 	var reasons []string
 	olds := map[string]jsonNotChecked{}
-	for _, r := range old.NotChecked {
+	for _, r := range *old.NotChecked {
 		olds[r.Reason] = r
 		reasons = append(reasons, r.Reason)
 	}
 	curs := map[string]jsonNotChecked{}
-	for _, r := range cur.NotChecked {
+	for _, r := range *cur.NotChecked {
 		if _, ok := olds[r.Reason]; !ok {
 			reasons = append(reasons, r.Reason)
 		}
@@ -722,6 +807,8 @@ func compareReasons(at jsonChange, old, cur *cmpHint) []jsonChange {
 		c := at
 		c.Reason, c.Old, c.New = reason, o, n
 		switch {
+		case !o.whole() || !n.whole():
+			c.Verdict, c.Change = verdictNotComparable, partHints
 		case calls > 0 || mutations > 0:
 			c.Verdict, c.Change = verdictWorse, changeHintLess
 		case calls < 0 || mutations < 0:
@@ -846,10 +933,20 @@ func (c jsonChange) said() string {
 }
 
 func (e cmpCheckSide) said() string {
-	if e.Reason == "" {
-		return e.Status
+	status := e.Status
+	if status == "" {
+		status = "no status"
 	}
-	return e.Status + " (" + e.Reason + ")"
+	if e.Reason == "" {
+		return status
+	}
+	return status + " (" + e.Reason + ")"
+}
+
+// whole says that the reason holds for a part of its hint: for none of its
+// calls and mutations or more, and for all of them or fewer.
+func (r cmpReasonSide) whole() bool {
+	return r.Calls >= 0 && r.Calls <= r.HintCalls && r.Mutations >= 0 && r.Mutations <= r.HintMutations
 }
 
 func (r cmpReasonSide) said() string {
