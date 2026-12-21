@@ -112,6 +112,11 @@ cli="$tmp/gnarkspect"
 # api.ToBinary is its business, so the lines are checked from the count of the
 # mutations on. The report of that run, handed back with -allow, has to be
 # accepted whole, and -json has to have the finding under its key.
+#
+# Each of these reports has to say what was not checked for: once for the run
+# what -mutate or -output would have looked for, and under a circuit what a
+# reason of its own kept from it. Three circuits of example/ have no witness,
+# and OneHintOutputUnused has no public input Quotient.
 check_cli() {
 	local want=$1 before after out each status nonce first second calls allow="$tmp/allow.txt" errors="$tmp/stderr.txt"
 	local counted='gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked'
@@ -136,6 +141,9 @@ check_cli() {
 		grep -q '^error: ' <<<"$out" ||
 		! grep -q '^unused-hint-output: output 1 of hint ".*\.divMod" is read by no constraint and no other hint' <<<"$out" ||
 		[ "$(grep -c "^note: hint \".*\.divMod\" is passed to NewHint at $calls; " <<<"$out")" -ne 1 ] ||
+		! grep -q '^gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)$' <<<"$out" ||
+		[ "$(grep -c '^gnarkspect: a circuit without a finding is not shown to be sound; ' <<<"$out")" -ne 1 ] ||
+		grep -q -e '^gnarkspect: not checked for ' -e '^gnarkspect: checked in part for ' <<<"$out" ||
 		! grep -q "^$counted\$" <<<"$out"; then
 		echo "cmd/gnarkspect: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
@@ -216,6 +224,10 @@ check_cli() {
 		[ "$(grep -c "^note: hint \".*\.divMod\" is passed to NewHint at $calls; " <<<"$out")" -ne 1 ] ||
 		! grep -q '^gnarkspect: witness 1 of 1: .* left as they are; 17 of 17 mutations tried: 0 accepted$' <<<"$out" ||
 		grep -q 'free-public-output' <<<"$out" ||
+		! grep -q '^gnarkspect: no circuit was checked for free public outputs: no-output (the run has no -output)$' <<<"$out" ||
+		[ "$(grep -c '^gnarkspect: not checked for free hint outputs or free public outputs: no-witness (' <<<"$out")" -ne 3 ] ||
+		[ "$(grep -c -e '^gnarkspect: not checked for ' -e '^gnarkspect: checked in part for ' <<<"$out")" -ne 3 ] ||
+		[ "$(grep -c '^gnarkspect: a circuit without a finding is not shown to be sound; ' <<<"$out")" -ne 1 ] ||
 		! grep -q "^$counted; 2 mutated: 1 with free hint outputs, 0 with free public outputs\$" <<<"$out"; then
 		echo "cmd/gnarkspect -mutate: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2
@@ -230,6 +242,11 @@ check_cli() {
 		! grep -q "^$dropped\$" <<<"$out" ||
 		! grep -q '^gnarkspect: witness 1 of 1: .* left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted$' <<<"$out" ||
 		! grep -q "^$quotient\$" <<<"$out" ||
+		grep -q '^gnarkspect: no circuit was checked for ' <<<"$out" ||
+		[ "$(grep -c '^gnarkspect: not checked for free hint outputs or free public outputs: no-witness (' <<<"$out")" -ne 3 ] ||
+		[ "$(grep -c '^gnarkspect: not checked for free public outputs: no-output (' <<<"$out")" -ne 1 ] ||
+		[ "$(grep -c -e '^gnarkspect: not checked for ' -e '^gnarkspect: checked in part for ' <<<"$out")" -ne 4 ] ||
+		[ "$(grep -c '^gnarkspect: a circuit without a finding is not shown to be sound; ' <<<"$out")" -ne 1 ] ||
 		! grep -q "^$counted; 2 mutated: 1 with free hint outputs, 1 with free public outputs\$" <<<"$out"; then
 		echo "cmd/gnarkspect -mutate -output Quotient: exit status $status (want 1), or its output or the module is not as expected:" >&2
 		echo "$out" >&2

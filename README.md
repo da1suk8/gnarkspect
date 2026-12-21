@@ -74,12 +74,16 @@ is after `type API = frontend.API`.
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
 circuit/transfer.go:12: unconstrained-input: public input "Amount" (wire 2) appears in no constraint
 circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 ```
 
 `#` names the package and `==` the circuit. The lines under them are described
 in [What it prints](docs/report.md); the line of an input starts with the file
 and the line the input is declared at, and a `note:` line under a finding
-about a hint lists where the source calls the hint. To check less than the
+about a hint lists where the source calls the hint. The last two lines are
+about the run: [which checks did not run](docs/report.md#checks-that-did-not-run),
+and that a circuit without a finding is not thereby sound. To check less than the
 whole module, name the packages, as for `go test`: `./circuit`, `./zk/...`.
 
 Not every type with a `Define` method has a zero value the command can
@@ -181,12 +185,13 @@ What each check leaves out is in [docs/checks.md](docs/checks.md), and what
 the command does not do yet in
 [docs/command.md](docs/command.md#what-the-command-does-not-do-yet).
 
-A report without a finding does not say that a circuit is sound, and it does
-not say which checks ran on it.
+A report without a finding does not say that a circuit is sound.
 [What no finding says](docs/checks.md#what-no-finding-says) has what each
-check has shown when it ran and found nothing. With `-json`, every circuit
-says [which checks ran](docs/command.md#which-checks-ran) on it, and why one
-did not: `-mutate` was not given, the package has no witness for the circuit,
+check has shown when it ran and found nothing. The report names
+[the checks that did not run](docs/report.md#checks-that-did-not-run), for the
+whole run or under a circuit, and with `-json` every circuit says
+[which checks ran](docs/command.md#which-checks-ran) on it, and why one did
+not: `-mutate` was not given, the package has no witness for the circuit,
 the hint calls the run saw are all of gnark's own hints.
 
 ## Documentation

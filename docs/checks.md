@@ -126,9 +126,10 @@ nothing has shown one thing, and a check that did not run has shown nothing.
 
 Which of the four ran on a circuit, and why one did not, is in the `checks`
 of the [`-json` document](command.md#which-checks-ran). A run without
-`-mutate` runs the first two alone. The text report does not say which
-checks ran: a circuit that `-mutate` did not solve looks there like one it
-solved and found nothing in, but for the line of each witness.
+`-mutate` runs the first two alone. The text report has a line for
+[each check that did not run](report.md#checks-that-did-not-run), after the
+packages when the reason is the run's and under a circuit when it is the
+circuit's, and ends its packages with a line that leads here.
 
 What the two checks of `-mutate` were measured to find and to miss is in
 [hint-mutation.md](hint-mutation.md#what-it-cannot-see).

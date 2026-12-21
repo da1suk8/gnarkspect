@@ -2008,7 +2008,7 @@ unconstrained-input: "Last_*"
 					last + `unconstrained-input: secret input "Last_0" (wire 27) appears in no constraint` + "\n" +
 					loop + "3 unused\n" +
 					"unused-hint-output: output 1 " + unread + "in 3 calls (first at wire 3)\n" + pair +
-					"gnarkspect: 2 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked\n"},
+					plainRun + "gnarkspect: 2 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked\n"},
 			},
 			{
 				// Nothing shares a line: not the inputs, and not the calls of a
@@ -2028,7 +2028,7 @@ unconstrained-input: "Last_*"
 						"unused-hint-output: output 1 " + unread + "(wire 3)\n" + pair +
 						"unused-hint-output: output 1 " + unread + "(wire 5)\n" +
 						"unused-hint-output: output 1 " + unread + "(wire 7)\n" +
-						"gnarkspect: 2 circuits in 1 package: ",
+						plainRun + "gnarkspect: 2 circuits in 1 package: ",
 				},
 				notStdouts: []string{"*", " inputs \"", " calls "},
 			},
@@ -3041,12 +3041,12 @@ func TestRunMutate(t *testing.T) {
 					"gnarkspect: witness 1 of 2: 3 hint calls, 2 of gnark's own left as they are; 17 of 17 mutations tried: 0 accepted\n" +
 					"gnarkspect: witness 2 of 2: 3 hint calls, 2 of gnark's own left as they are; 18 of 18 mutations tried: 0 accepted\n" +
 					// Idle has no witness and is checked as without -mutate.
-					"== Idle\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 0 secret inputs: 0 unconstrained; no hints\n== Shares\n",
+					"== Idle\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 0 secret inputs: 0 unconstrained; no hints\n" + saidNoWitness + "== Shares\n",
 				// The call with 17 and 5 is made twice, and the two are
 				// replaced together. The call with 23 and 5 is the other.
 				"gnarkspect: witness 1 of 1: 9 hint calls, 6 of gnark's own left as they are; 35 of 35 mutations tried: 2 accepted\n" +
 					freeShares + "; likewise in 1 other call\n" + called + "== Square\n",
-				"gnarkspect: witness 1 of 1: 0 hint calls; 0 of 0 mutations tried: 0 accepted\n" +
+				"gnarkspect: witness 1 of 1: 0 hint calls; 0 of 0 mutations tried: 0 accepted\n" + saidNoOutput + saidNotSound +
 					"gnarkspect: 4 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked" + noOutputs,
 			},
 			notStdouts: []string{"free-public-output", freeSharesNext},
@@ -3096,8 +3096,8 @@ func TestRunMutate(t *testing.T) {
 			stdout: []string{
 				"# example.org/target/bad\n" +
 					`error: GnarkspectWitnesses: "Gone" is not the name of a circuit of the package; a key is the name a circuit is reported under, after "== "` + "\n== Empty\n",
-				"error: GnarkspectWitnesses has the name of the circuit and no witness under it\n== Halved\n",
-				`error: witness 1 of 1: the solver has no function for hint "example.org/target/bad.half". Register it for the tests of the package, in a _test.go file: func init() { solver.RegisterHint(...) }` + "\n== Sum\n",
+				"error: GnarkspectWitnesses has the name of the circuit and no witness under it\n" + saidNoUsable + "== Halved\n",
+				`error: witness 1 of 1: the solver has no function for hint "example.org/target/bad.half". Register it for the tests of the package, in a _test.go file: func init() { solver.RegisterHint(...) }` + "\n" + saidNoUsable + "== Sum\n",
 				// The witnesses of a circuit are solved one by one, and one
 				// that fails does not hide the others.
 				"gnarkspect: witness 1 of 5: 0 hint calls; 0 of 0 mutations tried: 0 accepted\n" +
@@ -3123,6 +3123,7 @@ func TestRunMutate(t *testing.T) {
 			code: exitClean,
 			stdout: []string{
 				"# example.org/target/plain\n== Echo\ngnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n" +
+					saidNoWitness + saidNoOutput + saidNotSound +
 					"gnarkspect: 5 circuits in 2 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked" + noOutputs,
 			},
 		},

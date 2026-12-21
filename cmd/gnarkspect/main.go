@@ -323,6 +323,7 @@ type target struct {
 type tally struct {
 	packages int
 	circuits int // named in the report, the skipped ones included
+	checked  int // with a summary line: compiled, and read by the checks
 	inputs   int // with an unconstrained input
 	hints    int // with an unused output of a hint that is not gnark's own
 	errors   int // could not be checked
@@ -338,6 +339,7 @@ type tally struct {
 // add counts the circuits of one more package.
 func (n *tally) add(pkg tally) {
 	n.circuits += pkg.circuits
+	n.checked += pkg.checked
 	n.inputs += pkg.inputs
 	n.hints += pkg.hints
 	n.errors += pkg.errors
@@ -622,7 +624,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			unknown[t.pkg.ImportPath] = true
 		}
 		res.locate(src)
-		res.mutate = o.mutate
+		res.mutate, res.outputs = o.mutate, len(o.outputs)
 		if o.json {
 			doc.Packages = append(doc.Packages, res.json(t.pkg.ImportPath))
 		} else {
@@ -674,6 +676,16 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			for _, line := range passedLines(notAllowed(passed), src.shown) {
 				fmt.Fprintln(stdout, line)
 			}
+		}
+	}
+	// After them come the checks that ran on no circuit of the run, and what
+	// a circuit without a finding has not been shown to be: once in a run
+	// that has a circuit with a summary line, also when the run then ends
+	// with an error. A run without such a circuit has checked nothing, which
+	// its error lines and skipped lines say.
+	if total.checked > 0 && !o.json {
+		for _, line := range runLines(o.mutate, len(o.outputs)) {
+			fmt.Fprintln(stdout, line)
 		}
 	}
 	// finish prints the document of a -json run, which is whole or not there:

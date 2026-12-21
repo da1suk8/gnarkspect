@@ -119,6 +119,8 @@ circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) a
 # example.org/zkapp/merkle
 == Merkle
 gnarkspect: gnark v0.14.0, R1CS, 4 constraints, 1 public and 4 secret inputs: 0 unconstrained; no hints
+gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked
 ```
 
@@ -171,6 +173,8 @@ gnarkspect -allow gnarkspect.allow
 == Transfer
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 1 unconstrained, 1 allowed; no hints
 circuit/merkle.go:9: unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constraint
+gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 ```
 
 - An accepted finding is counted in the summary and no longer listed, and it
@@ -615,8 +619,11 @@ entry is what the witnesses that could be used make it: `ran-in-part` with
 `witness-error` if the check ran with them, and `not-run` with the reason it
 did not run with them otherwise.
 
-The text report has no line for this. There, a circuit that `-mutate` solved
-has a line for each witness, and one that it did not solve has none.
+The text report says the same with a line for each reason, and only of the
+checks that did not run or ran in part:
+[Checks that did not run](report.md#checks-that-did-not-run). A reason that
+every circuit of the run has, `no-mutate` or `no-output` for want of the
+flag, is said there once for the run and not under each circuit.
 
 ## A package that does not load
 
@@ -646,6 +653,8 @@ and the last line counts it:
 ```
 # example.org/zkapp/tool
 error: not checked: the go command could not load the package or one it imports: tool/gen.go:3:8: no required module provides package example.org/zkapp/gone; to add it: go get example.org/zkapp/gone
+gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 gnarkspect: 2 circuits in 3 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 1 could not be checked
 ```
 
