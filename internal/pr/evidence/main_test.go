@@ -207,49 +207,13 @@ func TestEvidence(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "untracked.go")); err != nil {
 		t.Fatal(err)
 	}
-	// The script that starts long checks in turn is the base's. A commit
-	// that adds one runs its checks directly.
-	waits := "#!/bin/sh\necho 'in-turn: waiting for: " + name + "' >&2\nsleep 1\necho 'in-turn: running after 1 s' >&2\nexec \"$@\"\n"
-	commit(t, dir, turns, waits)
-	with(t, "echo built")
-	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok || strings.Contains(block, "waiting its turn") {
-		t.Errorf("evidence with the script that starts long checks in turn in the commit alone: ok %v, err %v\n%s", ok, err, block)
-	}
-	// Once the base has it, the other gnark starts through it and the
-	// others do not, what the script says while it waits is not quoted (it
-	// names other people's checks), and a commit that changes it to pass
-	// every check changes nothing.
-	git(t, dir, "branch", "-f", "base", "HEAD")
-	commit(t, dir, turns, "#!/bin/sh\nexit 0\n", "scripts/test-gnark-versions.sh", "#!/bin/sh\necho 'FAIL v0.16.0' >&2\nexit 1\n")
-	block, ok, err = evidence(dir, "base", "")
-	if err != nil || ok || strings.Contains(block, name) || strings.Contains(block, "in-turn:") ||
-		!regexp.MustCompile("\n`scripts/test-gnark-versions.sh v0.16.0`: exit status 1, \\d+ s, after 1 s waiting its turn in `scripts/in-turn.pl` of the base\n\n```text\nFAIL v0.16.0\n```\n").MatchString(block) ||
-		!regexp.MustCompile("\n`echo built`: exit status 0, \\d+ s\n").MatchString(block) {
-		t.Errorf("evidence with the script that starts long checks in turn in the base: ok %v, err %v\n%s", ok, err, block)
-	}
-	// A script that does not wait says nothing, and the wait is 0 s.
-	commit(t, dir, turns, "#!/bin/sh\nexec \"$@\"\n", "scripts/test-gnark-versions.sh", otherGnarkScript)
-	git(t, dir, "branch", "-f", "base", "HEAD")
-	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok || !strings.Contains(block, " s, after 0 s waiting its turn in `scripts/in-turn.pl` of the base\n") {
-		t.Errorf("evidence with a script that does not wait: ok %v, err %v\n%s", ok, err, block)
-	}
-	// A script of the base that cannot be run is not run.
-	if err := os.Chmod(filepath.Join(dir, filepath.FromSlash(turns)), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	commit(t, dir)
-	git(t, dir, "branch", "-f", "base", "HEAD")
-	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok || strings.Contains(block, "waiting its turn") {
-		t.Errorf("evidence with a script that cannot be run in the base: ok %v, err %v\n%s", ok, err, block)
-	}
-	// The variables that the tests and scripts of the repository read are
-	// not given to the checks; those of the script that starts long checks
-	// in turn are.
+	// The variables named GNARKSPECT_, which the tests and scripts of the
+	// repository read, are not given to the checks, whatever their name.
 	t.Setenv("GNARKSPECT_WANT_GNARK", "v0.9.0")
-	t.Setenv("GNARKSPECT_TURN_DIR", "turns")
-	with(t, `test -z "${GNARKSPECT_WANT_GNARK+set}" && test "$GNARKSPECT_TURN_DIR" = turns`)
+	t.Setenv("GNARKSPECT_OTHER", "set")
+	with(t, `test -z "${GNARKSPECT_WANT_GNARK+set}" && test -z "${GNARKSPECT_OTHER+set}"`)
 	if block, ok, err = evidence(dir, "base", ""); err != nil || !ok {
-		t.Errorf("evidence with GNARKSPECT_WANT_GNARK and GNARKSPECT_TURN_DIR set: ok %v, err %v\n%s", ok, err, block)
+		t.Errorf("evidence with GNARKSPECT_WANT_GNARK and GNARKSPECT_OTHER set: ok %v, err %v\n%s", ok, err, block)
 	}
 	// The checks read the files of the commit, in a directory of their own:
 	// not a file that git ignores, nor one that it was told to skip. What a
@@ -494,8 +458,8 @@ func TestDifferences(t *testing.T) {
 		{"exit status 1, 500 s", "exit status 1, 5 s", "pasted:      +\twant: \"`go test ./...`: exit status 1, 5 s"},
 		{"-ok  \twas expected\t1s\r\n", "", "printed now: -ok  \twas expected\t1s"},
 		// Of a line of a command only the times are left out.
-		{"`go test ./...`: exit status 0, 311 s", "`go test ./...`: exit status 0, 300 s, after 11 s waiting its turn in `scripts/in-turn.pl` of the base",
-			"pasted:      `go test ./...`: exit status 0, after  s waiting its turn in `scripts/in-turn.pl` of the base"},
+		{"`go test ./...`: exit status 0, 311 s", "`go test ./...`: exit status 0, 311 s, on a quiet machine",
+			"pasted:      `go test ./...`: exit status 0, 311 s, on a quiet machine"},
 		// On a line of a package only the time is left out.
 		{"ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s", "ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s [no tests to run]",
 			"pasted:      ok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t113.512s [no tests to run]"},
@@ -511,12 +475,6 @@ func TestDifferences(t *testing.T) {
 		if edited == pasted || !strings.Contains(diff, c.want) {
 			t.Errorf("differences after %q became %q in the description: %q", c.was, c.is, diff)
 		}
-	}
-	// A check that waited for its turn in one run and not in the other.
-	waitedPrinted := strings.Replace(printed, "exit status 0, 83 s", "exit status 0, 83 s, after 0 s waiting its turn in `scripts/in-turn.pl` of the base", 1)
-	waitedPasted := strings.Replace(pasted, "exit status 0, 311 s", "exit status 0, 200 s, after 111 s waiting its turn in `scripts/in-turn.pl` of the base", 1)
-	if diff := differences(waitedPasted, waitedPrinted); len(diff) != 0 {
-		t.Errorf("differences of a block and a run that waited for its turn: %q", diff)
 	}
 	// A line of the private check that was weak in one run and not in the other.
 	weak := strings.Replace(pasted, "2 slow lines not run.", "2 slow lines not run, one line weak with 38 mutations tried where 56.5 is usual.", 1)
