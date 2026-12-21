@@ -32,8 +32,8 @@
 // SIGHUP and SIGINT, is back to its default action in the command
 // (os/signal says why). Nothing is printed when there is nothing to wait
 // for. While it waits, it says so on standard error, with the commands it
-// waits for, and again every minute; every line of its own starts with
-// "in-turn:".
+// waits for, and again every minute, or every GNARKSPECT_TURN_SAY_AGAIN
+// seconds; every line of its own starts with "in-turn:".
 //
 // Every run has a file of its own, with one line about it, in a directory
 // that every checkout of this user shares: $GNARKSPECT_TURN_DIR, or
@@ -42,9 +42,10 @@
 // directory the run is started in. The run holds a lock (flock) on its file
 // from when it asks until it has ended. The command and what it starts
 // inherit the lock, on a descriptor numbered 197 or more, or the first free
-// one from 10 when the limit of open files is below 198: shell scripts open
-// files of their own on 3 to 9. A command that closes that descriptor gives
-// up its turn. The system gives the lock up when the last of them is gone,
+// one from 10 when the hard limit of open files is below 198 (the Go runtime
+// raises the soft limit to the hard one, and the command gets the limits it
+// was started with): shell scripts open files of their own on 3 to 9. A
+// command that closes that descriptor gives up its turn. The system gives the lock up when the last of them is gone,
 // however they ended. A run that was killed therefore blocks nobody,
 // waiting or running, and a process it left behind still counts as running.
 // A file nobody holds is removed by the next run.
@@ -90,6 +91,7 @@ var (
 	kind    = "light"
 	start   = time.Now()
 	limit   = int64(30 * 60) // seconds to wait before running anyway
+	again   = int64(60)      // seconds between two lines that say it still waits
 	cwd     string           // the directory the run was started in
 	dir     string           // where the runs have their files
 	stamp   string           // <when it asked>-<pid>, the start of the name of this run's file
@@ -121,14 +123,8 @@ func main() {
 	}
 	command = args
 
-	if v := os.Getenv("GNARKSPECT_TURN_WAIT"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || strings.Trim(v, "0123456789") != "" {
-			say("GNARKSPECT_TURN_WAIT is not a number of seconds; waiting up to %d s", limit)
-		} else {
-			limit = n
-		}
-	}
+	secondsFromEnv("GNARKSPECT_TURN_WAIT", &limit, "waiting up to %d s")
+	secondsFromEnv("GNARKSPECT_TURN_SAY_AGAIN", &again, "saying it again every %d s")
 
 	cwd, _ = os.Getwd()
 	if cwd == "" {
@@ -213,7 +209,7 @@ func main() {
 		if said.IsZero() {
 			say("waiting for: %s", shown(way))
 			said = time.Now()
-		} else if time.Since(said) >= time.Minute {
+		} else if seconds(time.Since(said)) >= again {
 			say("still waiting after %d s for: %s", waited, shown(way))
 			said = time.Now()
 		}
@@ -233,6 +229,22 @@ func say(format string, a ...interface{}) {
 }
 
 func seconds(d time.Duration) int64 { return int64(d / time.Second) }
+
+// secondsFromEnv sets n to the number of seconds in the variable, when it
+// holds one. When it holds something else, that is said, with what goes on
+// instead.
+func secondsFromEnv(variable string, n *int64, instead string) {
+	v := os.Getenv(variable)
+	if v == "" {
+		return
+	}
+	m, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || strings.Trim(v, "0123456789") != "" {
+		say("%s is not a number of seconds; "+instead, variable, *n)
+		return
+	}
+	*n = m
+}
 
 // flat is s on one line of text, whatever it holds.
 func flat(s string) string {
@@ -417,8 +429,10 @@ func shown(way []string) string {
 // goes out of the way of the low numbers that shell scripts open files on (a
 // command that opens a file on the descriptor the lock is on closes it, and
 // the lock is gone with it): on the first free one from 197, or from 10
-// under a lower limit of open files. Where not even that can be had, it
-// goes on the first free one, and that is said.
+// when the limit of open files is lower. That limit is the hard one: the Go
+// runtime has raised the soft limit to it, and exec gives the command its
+// own back. Where not even 10 can be had, the copy goes on the first free
+// descriptor, and that is said.
 func keepLock() {
 	fd := int(mineFile.Fd())
 	var lim syscall.Rlimit

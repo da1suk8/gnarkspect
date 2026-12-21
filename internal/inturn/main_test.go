@@ -137,8 +137,9 @@ func (u *turns) start(name string, env []string, args ...string) *run {
 	return u.launch(name, u.command(env, args...))
 }
 
-// startUnderLimit is start, with the program and its command under this
-// limit of open files.
+// startUnderLimit is start, with the program and its command under the
+// limit of open files that `ulimit <limit>` sets in a shell: "-n 20" sets
+// both the soft and the hard one, "-S -n 100" the soft one.
 func (u *turns) startUnderLimit(name string, limit string, args ...string) *run {
 	u.t.Helper()
 	cmd := u.command(nil, args...)
@@ -147,7 +148,7 @@ func (u *turns) startUnderLimit(name string, limit string, args ...string) *run 
 		u.t.Fatal(err)
 	}
 	cmd.Path = sh
-	cmd.Args = append([]string{"sh", "-c", `ulimit -n "$0" && exec "$@"`, limit}, cmd.Args...)
+	cmd.Args = append([]string{"sh", "-c", `ulimit $0 && exec "$@"`, limit}, cmd.Args...)
 	return u.launch(name, cmd)
 }
 
@@ -411,23 +412,39 @@ func TestInTurnHeavyBehindEarlierHeavy(t *testing.T) {
 	u.untilStarted(fourth)
 }
 
-func TestInTurnSaysAgainEveryMinute(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for more than a minute")
-	}
+func TestInTurnSaysAgain(t *testing.T) {
 	u := newTurns(t)
 	holder := u.hold("holder", true)
 	u.untilStarted(holder)
-	waiting := u.hold("waiting", false)
+	waiting := u.hold("waiting", false, "GNARKSPECT_TURN_SAY_AGAIN=2")
 	u.untilWaiting(waiting, "heavy, pid ")
-	until(t, `waiting saying "still waiting after"`, func() bool {
-		return strings.Contains(waiting.stderr.String(), "\nin-turn: still waiting after ")
+	until(t, `waiting saying "still waiting after" twice`, func() bool {
+		return strings.Count(waiting.stderr.String(), "\nin-turn: still waiting after ") >= 2
 	}, waiting)
-	if got := strings.Count(waiting.stderr.String(), "in-turn: "); got != 2 {
-		t.Errorf("after a minute of waiting there are %d lines, want the first and one more:\n%s", got, waiting.stderr.String())
+	// The first line says that it waits. Each one after it says for how
+	// long, 2 s or more after the one before.
+	lines := strings.Split(strings.TrimSuffix(waiting.stderr.String(), "\n"), "\n")
+	before := int64(0)
+	for _, line := range lines[1:] {
+		var n int64
+		if _, err := fmt.Sscanf(line, "in-turn: still waiting after %d s for: ", &n); err != nil || !strings.Contains(line, " s for: heavy, pid ") {
+			t.Fatalf("line %q is not one that says it still waits for the heavy run:\n%s", line, waiting.stderr.String())
+		}
+		if n-before < 2 {
+			t.Errorf("said it still waits after %d s, and before that after %d s: less than GNARKSPECT_TURN_SAY_AGAIN=2 apart:\n%s", n, before, waiting.stderr.String())
+		}
+		before = n
+	}
+
+	// A time that is not a number is said, and is not the time.
+	patient := u.hold("patient", false, "GNARKSPECT_TURN_SAY_AGAIN=soon")
+	u.untilWaiting(patient, "heavy, pid ")
+	if s := patient.stderr.String(); !strings.Contains(s, "in-turn: GNARKSPECT_TURN_SAY_AGAIN is not a number of seconds; saying it again every 60 s\n") {
+		t.Errorf("patient did not say what it made of GNARKSPECT_TURN_SAY_AGAIN=soon:\n%s", s)
 	}
 	u.release("holder")
 	u.untilStarted(waiting)
+	u.untilStarted(patient)
 }
 
 // runFiles are the files of runs in the directory of the test.
@@ -687,7 +704,7 @@ func TestInTurnLockIsOnADescriptorFrom197(t *testing.T) {
 func TestInTurnCommandThatOpensLowDescriptorsUnderALowLimit(t *testing.T) {
 	// Not lower than 20: a shell under a lower limit cannot redirect a
 	// command's output once 10 is taken, and the command fails on its own.
-	for _, limit := range []string{"100", "20"} {
+	for _, limit := range []string{"-n 100", "-n 20"} {
 		limit := limit // the subtests run after the loop, in parallel
 		t.Run(limit, func(t *testing.T) {
 			u := newTurns(t)
@@ -708,7 +725,7 @@ func TestInTurnSaysWhereTheLockStaysUnderTheLowestLimit(t *testing.T) {
 	// Under a limit of 10 no descriptor from 10 up can be had, and the lock
 	// stays where it is. The command keeps the turn all the same. It makes
 	// its file with touch: a shell under that limit cannot redirect.
-	holder := u.startUnderLimit("holder", "10", "-heavy", "sh", "-c", `touch "$1.started"; `+untilFile, "sh", "holder")
+	holder := u.startUnderLimit("holder", "-n 10", "-heavy", "sh", "-c", `touch "$1.started"; `+untilFile, "sh", "holder")
 	u.untilStarted(holder)
 	light := u.hold("light", false)
 	u.untilWaiting(light, "heavy, pid ")
@@ -720,6 +737,42 @@ func TestInTurnSaysWhereTheLockStaysUnderTheLowestLimit(t *testing.T) {
 	if s := holder.stderr.String(); !strings.HasPrefix(s, "in-turn: no descriptor from 10 up is free; the lock stays on ") ||
 		!strings.HasSuffix(s, ", and a command that opens a file on it gives up its turn\n") || strings.Count(s, "\n") != 1 {
 		t.Errorf("holder did not say where the lock stays:\n%s", s)
+	}
+}
+
+func TestInTurnUnderALowSoftLimit(t *testing.T) {
+	u := newTurns(t)
+	// Only the soft limit is low. The command has it as it was, and the
+	// lock is on 197 wherever the hard limit allows that.
+	holder := u.startUnderLimit("holder", "-S -n 100", "-heavy", "sh", "-c",
+		`ulimit -n > "$1.limit"; ls /dev/fd > "$1.fds"; : > "$1.started"; `+untilFile, "sh", "holder")
+	u.untilStarted(holder)
+	light := u.hold("light", false)
+	u.untilWaiting(light, "heavy, pid ")
+	u.release("holder")
+	u.untilStarted(light)
+	holder.untilEnded()
+	holder.silent()
+	limit, err := os.ReadFile(filepath.Join(u.tmp, "holder.limit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(limit)); got != "100" {
+		t.Errorf("the command's soft limit of open files is %s, want the 100 it was started with", got)
+	}
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		t.Fatal(err)
+	}
+	if uint64(lim.Max) < 198 {
+		return
+	}
+	fds, err := os.ReadFile(filepath.Join(u.tmp, "holder.fds"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(" "+strings.Join(strings.Fields(string(fds)), " ")+" ", " 197 ") {
+		t.Errorf("descriptors of the command: %s; want 197 among them", strings.Join(strings.Fields(string(fds)), " "))
 	}
 }
 
@@ -907,6 +960,31 @@ func TestScriptBuildsTheProgramOnceAndBecomesTheCommand(t *testing.T) {
 	}
 	if !os.SameFile(programs[0], programs[1]) || !programs[0].ModTime().Equal(programs[1].ModTime()) {
 		t.Error("the second run built the program again")
+	}
+}
+
+func TestScriptBuildsForThisMachineWhateverTheGoSettings(t *testing.T) {
+	t.Parallel()
+	path, err := filepath.Abs(filepath.Join("..", "..", "scripts", "in-turn.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each of these makes the go command build for another system, or not
+	// build at all.
+	cmd := script(t, path, t.TempDir(), "sh", "-c", "echo ran; exit 3")
+	cmd.Env = append(cmd.Env, "GOOS=js", "GOARCH=wasm", "GOFLAGS=-mod=vendor", "GOWORK="+filepath.Join(t.TempDir(), "go.work"))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Errorf("the command exits with 3; got %v", err)
+	}
+	if got := stdout.String(); got != "ran\n" {
+		t.Errorf("standard output %q", got)
+	}
+	if got := stderr.String(); got != "" {
+		t.Errorf("standard error %q, want nothing: the program builds for this machine", got)
 	}
 }
 
