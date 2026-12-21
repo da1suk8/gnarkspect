@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -350,6 +351,24 @@ func TestInTurnOwnExitStatus(t *testing.T) {
 		if got := r.stderr.String(); got != c.stderr {
 			t.Errorf("%s: standard error %q, want %q", c.name, got, c.stderr)
 		}
+	}
+}
+
+func TestInTurnFileWithoutAFirstLine(t *testing.T) {
+	u := newTurns(t)
+	file := filepath.Join(u.tmp, "no-first-line")
+	if err := os.WriteFile(file, []byte("echo \"ran as $0 with $1\"; exit 4\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := u.start("r", nil, file, "an argument")
+	if got := r.status(); got != 4 {
+		t.Errorf("exit status %d, want the file's 4", got)
+	}
+	if got, want := r.stdout.String(), "ran as "+file+" with an argument\n"; got != want {
+		t.Errorf("standard output %q, want %q: a shell runs such a file with sh", got, want)
+	}
+	if got := r.stderr.String(); got != "" {
+		t.Errorf("standard error %q", got)
 	}
 }
 
@@ -969,85 +988,113 @@ func TestScriptBuildsForThisMachineWhateverTheGoSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := "linux"
+	if runtime.GOOS == "linux" {
+		other = "darwin"
+	}
+	goenv := filepath.Join(t.TempDir(), "goenv")
+	settings := "GOOS=" + other + "\nGOFLAGS=-mod=vendor\nGOWORK=" + filepath.Join(t.TempDir(), "go.work") + "\n"
+	if err := os.WriteFile(goenv, []byte(settings), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// Each of these makes the go command build for another system, or not
-	// build at all.
-	cmd := script(t, path, t.TempDir(), "sh", "-c", "echo ran; exit 3")
-	cmd.Env = append(cmd.Env, "GOOS=js", "GOARCH=wasm", "GOFLAGS=-mod=vendor", "GOWORK="+filepath.Join(t.TempDir(), "go.work"))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
-		t.Errorf("the command exits with 3; got %v", err)
-	}
-	if got := stdout.String(); got != "ran\n" {
-		t.Errorf("standard output %q", got)
-	}
-	if got := stderr.String(); got != "" {
-		t.Errorf("standard error %q, want nothing: the program builds for this machine", got)
+	// build at all: in the environment, and in the go env file (what
+	// `go env -w` writes).
+	for _, env := range [][]string{
+		{"GOOS=js", "GOARCH=wasm", "GOFLAGS=-mod=vendor", "GOWORK=" + filepath.Join(t.TempDir(), "go.work")},
+		{"GOENV=" + goenv},
+	} {
+		cmd := script(t, path, t.TempDir(), "sh", "-c", "echo ran; exit 3")
+		cmd.Env = append(cmd.Env, env...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err = cmd.Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+			t.Errorf("%q: the command exits with 3; got %v", env, err)
+		}
+		if got := stdout.String(); got != "ran\n" {
+			t.Errorf("%q: standard output %q", env, got)
+		}
+		if got := stderr.String(); got != "" {
+			t.Errorf("%q: standard error %q, want nothing: the program builds for this machine", env, got)
+		}
 	}
 }
 
 func TestScriptWhenTheProgramDoesNotBuild(t *testing.T) {
 	t.Parallel()
-	// A copy of the script in a module whose program does not build.
-	root := t.TempDir()
 	body, err := os.ReadFile(filepath.Join("..", "..", "scripts", "in-turn.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, text := range map[string]string{
-		"go.mod":                   "module example.invalid/broken\n\ngo 1.19\n",
-		"internal/inturn/main.go":  "package main\n\nfunc main() {\n",
-		"scripts/in-turn.sh":       string(body),
-		"internal/inturn/notes.md": "not Go\n",
-	} {
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path := filepath.Join(root, "scripts", "in-turn.sh")
-	cache := t.TempDir()
-	for _, c := range []struct {
-		args   []string
-		status int
-		stdout string
-		last   string
+	const usage = "usage: scripts/in-turn.sh [-heavy] <command> [<argument>...]\n"
+	const without = "in-turn: cannot build internal/inturn into a program that runs here; running without waiting\n"
+	// A copy of the script in a module whose program does not build, and in
+	// one whose program builds and does not answer with its usage and exit
+	// status 2 when it is given nothing to run.
+	for _, m := range []struct {
+		name     string
+		main     string
+		goErrors bool // whether the go command says something
 	}{
-		{[]string{"-heavy", "sh", "-c", "echo ran; exit 5"}, 5, "ran\n", "in-turn: cannot build internal/inturn; running without waiting\n"},
-		{[]string{"--", "sh", "-c", "exit 3"}, 3, "", "in-turn: cannot build internal/inturn; running without waiting\n"},
-		{[]string{"-heavy"}, 2, "", "usage: scripts/in-turn.sh [-heavy] <command> [<argument>...]\n"},
-		{[]string{"-alone", "true"}, 2, "", "in-turn: unknown option -alone\nusage: scripts/in-turn.sh [-heavy] <command> [<argument>...]\n"},
+		{"does not build", "package main\n\nfunc main() {\n", true},
+		{"does not answer", "package main\n\nfunc main() {}\n", false},
 	} {
-		cmd := script(t, path, cache, c.args...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err := cmd.Run()
-		status := 0
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			status = exit.ExitCode()
-		} else if err != nil {
-			t.Fatal(err)
+		root := t.TempDir()
+		for name, text := range map[string]string{
+			"go.mod":                   "module example.invalid/broken\n\ngo 1.19\n",
+			"internal/inturn/main.go":  m.main,
+			"scripts/in-turn.sh":       string(body),
+			"internal/inturn/notes.md": "not Go\n",
+		} {
+			path := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if status != c.status {
-			t.Errorf("%q: exit status %d, want %d", c.args, status, c.status)
+		path := filepath.Join(root, "scripts", "in-turn.sh")
+		cache := t.TempDir()
+		for _, c := range []struct {
+			args   []string
+			status int
+			stdout string
+			last   string
+		}{
+			{[]string{"-heavy", "sh", "-c", "echo ran; exit 5"}, 5, "ran\n", without},
+			{[]string{"--", "sh", "-c", "exit 3"}, 3, "", without},
+			{[]string{"-heavy"}, 2, "", without + usage},
+			{[]string{"-alone", "true"}, 2, "", without + "in-turn: unknown option -alone\n" + usage},
+		} {
+			cmd := script(t, path, cache, c.args...)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			status := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				status = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != c.status {
+				t.Errorf("%s, %q: exit status %d, want %d", m.name, c.args, status, c.status)
+			}
+			if got := stdout.String(); got != c.stdout {
+				t.Errorf("%s, %q: standard output %q, want %q", m.name, c.args, got, c.stdout)
+			}
+			// The go command says what does not build, then the script says
+			// what it does.
+			s := stderr.String()
+			if before := strings.TrimSuffix(s, c.last); before == s || strings.Contains(before, "main.go") != m.goErrors {
+				t.Errorf("%s, %q: standard error does not end with %q, or has errors of the go command where it should not or none where it should:\n%s", m.name, c.args, c.last, s)
+			}
 		}
-		if got := stdout.String(); got != c.stdout {
-			t.Errorf("%q: standard output %q, want %q", c.args, got, c.stdout)
+		if entries, err := os.ReadDir(filepath.Join(cache, "gnarkspect-in-turn")); err != nil || len(entries) != 0 {
+			t.Errorf("%s: the cache has %d files (%v), want none", m.name, len(entries), err)
 		}
-		// The go command says what does not build, then the script says
-		// what it does.
-		s := stderr.String()
-		if !strings.Contains(s, "main.go") || !strings.HasSuffix(s, c.last) {
-			t.Errorf("%q: standard error has no error of the go command, or does not end with %q:\n%s", c.args, c.last, s)
-		}
-	}
-	if entries, err := os.ReadDir(filepath.Join(cache, "gnarkspect-in-turn")); err != nil || len(entries) != 0 {
-		t.Errorf("the cache has %d files (%v), want none", len(entries), err)
 	}
 }

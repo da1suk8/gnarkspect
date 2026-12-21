@@ -62,6 +62,9 @@
 // same time. GNARKSPECT_TURN_WAIT=<seconds> sets another time than 30
 // minutes.
 //
+// A command that is a file without "#!" and that the system cannot run is
+// run by /bin/sh, as a shell runs it.
+//
 // Exit status: the command's. 2 when no command is given or an option is
 // not known, 127 when the command is not found, 126 when it cannot be run.
 package main
@@ -287,6 +290,9 @@ func run() {
 	}
 	if err == nil {
 		err = syscall.Exec(path, command, os.Environ())
+	}
+	if errors.Is(err, syscall.ENOEXEC) {
+		err = syscall.Exec("/bin/sh", append([]string{"sh", path}, command[1:]...), os.Environ())
 	}
 	status := 126
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {

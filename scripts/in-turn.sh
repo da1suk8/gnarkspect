@@ -15,9 +15,12 @@
 # output and error are the command's own. A version that is not used any
 # more stays there; removing the directory is safe when no check is starting.
 #
-# When the program cannot be built, the go command's errors are printed, then
-# a line that says so, and the command runs at once, without waiting, as the
-# program itself does when it cannot keep the turns.
+# It is built for this machine, whatever the caller's go settings say, in the
+# environment or in the go env file. A program is kept only once it has run
+# here and answered as this one does when it is given nothing to run. When
+# it cannot be built, or does not answer so, the go command's errors are
+# printed, then a line that says so, and the command runs at once, without
+# waiting, as the program itself does when it cannot keep the turns.
 
 usage='usage: scripts/in-turn.sh [-heavy] <command> [<argument>...]'
 
@@ -53,11 +56,12 @@ key=$(cat "$root"/internal/inturn/*.go | $sum) && key=${key%% *} && [ -n "$key" 
 program=$cache/$key-$(uname -s)-$(uname -m)
 
 if [ ! -x "$program" ]; then
-	# Built for this machine whatever the caller's go settings say, under a
-	# name of its own until it is whole.
+	# Under a name of its own until it is whole and has answered with its
+	# usage and exit status 2.
 	mkdir -p "$cache" &&
-		(cd "$root" && GOOS= GOARCH= GOFLAGS= GOWORK=off go build -o "$program.$$" ./internal/inturn) &&
+		(cd "$root" && GOENV=off GOOS= GOARCH= GOFLAGS= GOWORK=off go build -o "$program.$$" ./internal/inturn) &&
+		{ "$program.$$" 2>/dev/null; [ $? -eq 2 ]; } &&
 		mv -f "$program.$$" "$program" ||
-		{ rm -f "$program.$$"; without "cannot build internal/inturn" "$@"; }
+		{ rm -f "$program.$$"; without "cannot build internal/inturn into a program that runs here" "$@"; }
 fi
 exec "$program" "$@"
