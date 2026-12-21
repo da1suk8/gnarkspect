@@ -1,0 +1,169 @@
+// This file is not part of gnarkspect. internal/comparerelease writes it into
+// a copy of a release, next to cmd/gnarkspect/main.go, whose run it has
+// renamed runInRelease. Each call the release's tests make to run comes here:
+// the release answers it as before, and the command named by
+// GNARKSPECT_COMPARE_BIN answers it too, in the same directory, with the same
+// arguments and environment, before the test can change anything.
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"sync"
+)
+
+// The output is kept as bytes, which JSON writes in base64, so that a byte
+// that is not UTF-8 is compared as it is.
+type compareResult struct {
+	Code   int    `json:"code"`
+	Stdout []byte `json:"stdout"`
+	Stderr []byte `json:"stderr"`
+}
+
+type compareRecord struct {
+	Call     int           `json:"call"`
+	Args     []string      `json:"args"`
+	Release  compareResult `json:"release"`
+	Checkout compareResult `json:"checkout"`
+	Changed  []string      `json:"changed,omitempty"`
+	Error    string        `json:"error,omitempty"`
+}
+
+var (
+	compareMu    sync.Mutex
+	compareCalls int
+)
+
+func run(args []string, stdout, stderr io.Writer) int {
+	var releaseOut, releaseErr bytes.Buffer
+	code := runInRelease(args, io.MultiWriter(stdout, &releaseOut), io.MultiWriter(stderr, &releaseErr))
+	// Calls from parallel tests are numbered and recorded one at a time.
+	compareMu.Lock()
+	defer compareMu.Unlock()
+	compareCalls++
+	rec := compareRecord{Call: compareCalls, Args: args,
+		Release: compareResult{Code: code, Stdout: releaseOut.Bytes(), Stderr: releaseErr.Bytes()}}
+	if err := compareCheckout(&rec); err != nil {
+		rec.Error = err.Error()
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		panic(err)
+	}
+	f, err := os.OpenFile(os.Getenv("GNARKSPECT_COMPARE_OUT"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		panic(err)
+	}
+	if err := f.Close(); err != nil {
+		panic(err)
+	}
+	// go test -json gives this line the name of the test that made the call.
+	// It goes to stderr, which go test reads together with stdout, so that a
+	// test that reads stdout, as an example does, does not see it.
+	fmt.Fprintf(os.Stderr, "gnarkspect-compare-call %d\n", rec.Call)
+	return code
+}
+
+// compareCheckout runs the other command on rec.Args and fills in what it
+// did, and which files under the working directory it changed.
+func compareCheckout(rec *compareRecord) error {
+	bin := os.Getenv("GNARKSPECT_COMPARE_BIN")
+	if bin == "" {
+		return errors.New("GNARKSPECT_COMPARE_BIN is not set")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	// Getwd gives PWD when it names the directory, and PWD can be a link,
+	// which compareSnapshot would not walk into.
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return err
+	}
+	before, err := compareSnapshot(dir)
+	if err != nil {
+		return err
+	}
+	var out, errs bytes.Buffer
+	cmd := exec.Command(bin, rec.Args...)
+	// Stdin is left nil: the command reads an empty standard input.
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	runErr := cmd.Run()
+	rec.Checkout = compareResult{Stdout: out.Bytes(), Stderr: errs.Bytes()}
+	var exit *exec.ExitError
+	switch {
+	case runErr == nil:
+	case errors.As(runErr, &exit) && exit.ExitCode() >= 0:
+		rec.Checkout.Code = exit.ExitCode()
+	default:
+		return fmt.Errorf("%s: %v", bin, runErr)
+	}
+	after, err := compareSnapshot(dir)
+	if err != nil {
+		return err
+	}
+	for name, sum := range after {
+		if before[name] != sum {
+			rec.Changed = append(rec.Changed, name)
+		}
+	}
+	for name := range before {
+		if _, ok := after[name]; !ok {
+			rec.Changed = append(rec.Changed, name)
+		}
+	}
+	sort.Strings(rec.Changed)
+	return nil
+}
+
+// compareSnapshot maps each file and directory under dir to its type and
+// mode, and for a file the hash of its content, for a link its target.
+func compareSnapshot(dir string) (map[string]string, error) {
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			files[rel] = info.Mode().String()
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			files[rel] = "link to " + target
+		case !d.Type().IsRegular():
+			files[rel] = d.Type().String()
+		default:
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			files[rel] = fmt.Sprintf("%v %x", info.Mode(), sha256.Sum256(data))
+		}
+		return nil
+	})
+	return files, err
+}
