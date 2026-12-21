@@ -71,7 +71,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		panic(err)
 	}
 	// go test -json gives this line the name of the test that made the call.
-	fmt.Printf("gnarkspect-compare-call %d\n", rec.Call)
+	// It goes to stderr, which go test reads together with stdout, so that a
+	// test that reads stdout, as an example does, does not see it.
+	fmt.Fprintf(os.Stderr, "gnarkspect-compare-call %d\n", rec.Call)
 	return code
 }
 

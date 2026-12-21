@@ -63,7 +63,7 @@ that line and not `$?`. `go run` exits with 1 for every failure of the
 program it ran, so the shell sees 1 for status 2 (could not check) as well.
 
 `go run ./internal/comparerelease` runs the tests of `cmd/gnarkspect` of the
-newest tag reachable from `HEAD`, in a copy of that tag, and has each call
+newest tag `vX.Y.Z` reachable from `HEAD`, in a copy of that tag, and has each call
 they make to the command answered twice: by the release, as its tests
 expect, and right after by the command built from the working tree, in the
 same directory with the same arguments and environment. It prints each call

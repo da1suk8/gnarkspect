@@ -72,6 +72,7 @@ const releasedTest = `package main
 
 import (
 	"io"
+	"os"
 	"testing"
 )
 
@@ -99,6 +100,12 @@ func TestParallel(t *testing.T) {
 }
 
 func TestNone(t *testing.T) {}
+
+func Example_run() {
+	run([]string{"example"}, os.Stdout, io.Discard)
+	// Output:
+	// release [example]
+}
 `
 
 func res(code int, stdout, stderr string) result {
@@ -223,8 +230,8 @@ func TestCallsFile(t *testing.T) {
 			Checkout: res(1, "release [chmod]\n", ""),
 			Changed:  []string{"go.mod"}},
 	}
-	if len(recs) != 10 {
-		t.Fatalf("%d records, want 10:\n%+v", len(recs), textRecords(recs))
+	if len(recs) != 11 {
+		t.Fatalf("%d records, want 11:\n%+v", len(recs), textRecords(recs))
 	}
 	if got := textRecords(recs[:6]); !reflect.DeepEqual(got, textRecords(want)) {
 		t.Errorf("records\n%+v\nwant\n%+v", got, textRecords(want))
@@ -238,7 +245,7 @@ func TestCallsFile(t *testing.T) {
 	// a call is named after is not checked: go test -json gives a line of
 	// output to the test it saw last.
 	parallel := map[string]bool{}
-	for i, rec := range recs[6:] {
+	for i, rec := range recs[6:10] {
 		p := textRecords([]record{rec})[0]
 		if p.Call != i+7 || len(p.Args) != 2 || p.Args[0] != "parallel" || p.Release != p.Checkout || p.Release.Code != 2 {
 			t.Errorf("a call of TestParallel: %+v", p)
@@ -250,6 +257,14 @@ func TestCallsFile(t *testing.T) {
 	}
 	if len(parallel) != 4 {
 		t.Errorf("the calls of TestParallel are %v, want one for each of its four subtests", parallel)
+	}
+	if got, want := textRecords(recs[10:]), textRecords([]record{{Call: 11, Args: []string{"example"},
+		Release:  res(1, "release [example]\n", ""),
+		Checkout: res(1, "release [example]\n", "")}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the call of Example_run: %+v, want %+v", got, want)
+	}
+	if got := tested.tests[11]; got != "Example_run" {
+		t.Errorf("call 11 was made by %q, want Example_run", got)
 	}
 
 	var stdout, stderr strings.Builder
@@ -266,7 +281,7 @@ DIFFERS TestCalls/bytes: gnarkspect bytes
     files the working tree's command changed: made
 DIFFERS TestCalls/chmod: gnarkspect chmod
     files the working tree's command changed: go.mod
-5 of 10 calls the same, made by 2 tests of v1.0.0
+6 of 11 calls the same, made by 3 tests of v1.0.0
 `
 	if stdout.String() != wantOut || stderr.String() != "" {
 		t.Errorf("report printed\n%s\non stderr\n%s\nwant\n%s", stdout.String(), stderr.String(), wantOut)
@@ -309,7 +324,7 @@ func TestReport(t *testing.T) {
 				"1 of 2 calls the same, made by 2 tests of v1\n", ""},
 		{"the tests failed", []record{same}, false, 2,
 			"1 of 1 calls the same, made by 1 test of v1\n",
-			"comparerelease: the tests of v1 failed in their own tree, so the calls cannot be trusted to be theirs\n"},
+			"comparerelease: the tests of v1 failed with the tool's test file added, so the calls cannot be trusted to be theirs\n"},
 		{"the tests failed after files changed", []record{same, changed}, false, 1,
 			"DIFFERS TestC/x: gnarkspect y\n" +
 				"    files the working tree's command changed: go.mod\n" +
@@ -550,8 +565,12 @@ func TestNewestTag(t *testing.T) {
 	}
 	git("init", "-q")
 	git("commit", "-q", "--allow-empty", "-m", "1")
-	if _, err := c.newestTag(dir); err == nil || !strings.Contains(err.Error(), "no tag is reachable") {
+	if _, err := c.newestTag(dir); err == nil || !strings.Contains(err.Error(), "no tag vX.Y.Z is reachable") {
 		t.Errorf("no tag: %v", err)
+	}
+	git("tag", "vnext")
+	if _, err := c.newestTag(dir); err == nil || !strings.Contains(err.Error(), "no tag vX.Y.Z is reachable") {
+		t.Errorf("only a tag that names no release: %v", err)
 	}
 	git("tag", "v1.0.0")
 	git("tag", "v1.1.0-rc.1")
@@ -565,6 +584,12 @@ func TestNewestTag(t *testing.T) {
 	git("tag", "v1.10.0")
 	if tag, err := c.newestTag(dir); err != nil || tag != "v1.10.0" {
 		t.Errorf("newest tag %q, %v; want v1.10.0", tag, err)
+	}
+	git("tag", "verified")
+	git("tag", "v2")
+	git("tag", "v2.0.0.1")
+	if tag, err := c.newestTag(dir); err != nil || tag != "v1.10.0" {
+		t.Errorf("with tags that name no release: newest tag %q, %v; want v1.10.0", tag, err)
 	}
 }
 

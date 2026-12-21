@@ -169,7 +169,7 @@ func report(stdout, stderr io.Writer, base string, recs []record, t testRun) int
 		if changed {
 			fmt.Fprintf(stderr, "comparerelease: the tests of %s failed after the working tree's command changed files\n", base)
 		} else {
-			fmt.Fprintf(stderr, "comparerelease: the tests of %s failed in their own tree, so the calls cannot be trusted to be theirs\n", base)
+			fmt.Fprintf(stderr, "comparerelease: the tests of %s failed with the tool's test file added, so the calls cannot be trusted to be theirs\n", base)
 			code = 2
 		}
 	}

@@ -12,8 +12,8 @@
 // command leaves the files and directories under that directory as they
 // were: none added or removed, and each with the same mode, and a file with
 // the same content. Each call for which that does not hold is printed. <tag>
-// is the newest tag reachable from HEAD when none is given, by version, with
-// a prerelease such as v1.1.0-rc.1 before v1.1.0.
+// is the newest tag vX.Y.Z reachable from HEAD when none is given, by
+// version, with a prerelease such as v1.1.0-rc.1 before v1.1.0.
 //
 // How: it unpacks <tag> with git archive, copies the working tree as it is on
 // disk (the files git lists, tracked or not ignored) and builds cmd/gnarkspect
@@ -51,6 +51,9 @@
 //   - what a call reads on standard input: the working tree's command gets an
 //     empty one, where the release's run reads what the test gave the
 //     process;
+//   - tests of <tag> that read what the process writes on standard error: the
+//     test file writes a line there for each call, which can fail them, and
+//     then the tool exits with 2;
 //   - which test made a call, when the tests that call run are parallel: each
 //     call is still compared, but go test -json gives the line that names it
 //     to the test it saw last;
@@ -58,8 +61,8 @@
 //
 // It exits with 0 when every call got the same answers and with 1 when a call
 // did not. It exits with 2 when it could not compare: it could not make the
-// link, unpack, copy or build, the tests of <tag> failed in their own tree
-// (unless the working tree's command changed files, which can be why), no
+// link, unpack, copy or build, the tests of <tag> failed with its test file
+// added (unless the working tree's command changed files, which can be why), no
 // call was made, the working tree's command could not be run on a call, it
 // could not write what it found, or an interrupt, a terminate, a hang-up or a
 // broken pipe stopped it. It removes its files, and what the commands it ran
@@ -79,6 +82,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -265,22 +269,26 @@ func (c *comparison) fail(format string, args ...interface{}) int {
 	return 2
 }
 
-// output runs a command in dir and returns what it printed on stdout. Its
-// error has the command and what it printed on stderr.
-// newestTag is the newest tag v* reachable from HEAD, by version: a
-// prerelease such as v1.1.0-rc.1 comes before v1.1.0.
+// version is a tag that names a release: vX.Y.Z, and a prerelease of one.
+var version = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+
+// newestTag is the newest tag reachable from HEAD that names a release, by
+// version: a prerelease such as v1.1.0-rc.1 comes before v1.1.0.
 func (c *comparison) newestTag(root string) (string, error) {
 	tags, err := c.output(root, "git", "-c", "versionsort.suffix=-", "tag", "--merged", "HEAD", "--sort=-v:refname", "--list", "v*")
 	if err != nil {
 		return "", err
 	}
-	tag := strings.TrimSpace(strings.SplitN(tags, "\n", 2)[0])
-	if tag == "" {
-		return "", errors.New("no tag is reachable from HEAD; name a tag or a commit")
+	for _, tag := range strings.Split(tags, "\n") {
+		if version.MatchString(tag) {
+			return tag, nil
+		}
 	}
-	return tag, nil
+	return "", errors.New("no tag vX.Y.Z is reachable from HEAD; name a tag or a commit")
 }
 
+// output runs a command in dir and returns what it printed on stdout. Its
+// error has the command and what it printed on stderr.
 func (c *comparison) output(dir, name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
