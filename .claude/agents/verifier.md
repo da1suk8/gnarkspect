@@ -33,7 +33,9 @@ the one you are given whatever its kind.
 3. Try to break it. Use inputs the author did not: a circuit with no hints,
    one with many, a package that does not compile, an empty allow list, the
    oldest and the newest supported gnark. Write throwaway circuits outside
-   the repository and remove them afterwards.
+   the repository and remove them afterwards. When the pull request only
+   adds tests, also follow, for each new test or case, the steps it shows
+   for breaking the rule that test checks, and see the test fail.
 4. Check the change against "What must not change" in `CLAUDE.md`, one line
    at a time:
    - a name, path or finding from another project anywhere in the diff, the
@@ -80,12 +82,14 @@ the one you are given whatever its kind.
 
 For each finding: the command you ran, what it printed, what you expected and
 why. First the findings that stop the merge, as step 3 of "From a goal to
-`main`" lists them; every line the program of step 2 reports, and a
-description without the block, is one of them. Then, in a list named "does
-not stop the merge", the rest: how the description is worded, and anything
-smaller. The author corrects or lists those without another pass. A
-suspicion you could not turn into a command and its output goes in a third
-list named "not reproduced", and the author may leave it.
+`main`" lists them; every line the program of step 2 reports, a
+description without the block, and a new test or case of step 3 that still
+passes with its rule broken or whose steps do not run, is one of them.
+Then, in a list named "does not stop the merge", the rest: how the
+description is worded, and anything smaller. The author corrects or lists
+those without another pass. A suspicion you could not turn into a command
+and its output goes in a third list named "not reproduced", and the author
+may leave it.
 
 End with two lines. The first is about step 5: `who merges: ` and the line
 of the status, and after a line that lets the author merge

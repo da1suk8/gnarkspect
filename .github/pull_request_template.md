@@ -1,7 +1,9 @@
 ## What changes
 
 <!-- What a user of gnarkspect sees differently, and why. One change only.
-     For a goal the agent chose itself: why it was the next one. -->
+     For a goal the agent chose itself: why it was the next one. For a pull
+     request opened in place of one whose second verifier pass still had a
+     finding that stops the merge: the pull request it replaces. -->
 
 <!-- Replace this comment and the two headings under it with what
      `go run ./internal/pr/evidence` printed on the last commit, as printed:
