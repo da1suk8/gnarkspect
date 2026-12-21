@@ -90,17 +90,59 @@ its author.
    "Evidence" and "Existing tests" sections are what
    `go run ./internal/pr/evidence` printed on the last commit, pasted as
    printed: no line of them is typed or edited.
-3. **Someone who did not write it tries to break it.** The `verifier` agent
-   (`.claude/agents/verifier.md`) gets the pull request and nothing of the
-   conversation that produced it. What it can reproduce is fixed before
-   merging; what it cannot reproduce is not a finding.
+3. **Someone who did not write it tries to break it, when the kind of
+   change asks for it.** The `verifier` agent (`.claude/agents/verifier.md`)
+   gets the pull request and nothing of the conversation that produced it.
+   The files a pull request changes give its kind, but the pull request of
+   a release is kind 5. A file that fits none of the first four makes it
+   kind 5, and a pull request with files of several kinds is of the one that
+   comes last here:
+   1. Only instructions for agents: a file named `CLAUDE.md`, `AGENTS.md`,
+      `GEMINI.md` or `.cursorrules`, a `.md` file under `.claude/`, or
+      `.github/pull_request_template.md`. No verifier; the owner merges
+      these.
+   2. Only what a user reads: `README.md` and files under `docs/`. The
+      verifier when a sentence about behaviour changed (what is printed, a
+      key, the exit status, a flag), and none otherwise. The files do not
+      tell which: the pull request says which, from a reading of what the
+      changed sentences say.
+   3. Only tests added: `*_test.go` files and files of `internal/circuits/`,
+      of a `testdata/` or of `example/`, with no line of the base removed or
+      changed. The verifier. Under a heading of its own after the block, the
+      pull request shows for each new test or case the change to the code
+      that breaks the rule it checks, and what the test printed with it.
+   4. Programs that judge: `internal/pr/`, `internal/comparerelease/`,
+      `scripts/` and the rest of `.github/`. The verifier; the owner merges.
+   5. Behaviour a user sees (a `feat` or a `fix`), a key, the exit status,
+      and a release, whose verifier "Releasing" gives the range of commits.
+      The verifier.
+
+   A pull request gets at most two passes: the first, and a second after
+   the commits that answer the first, only when the first had a finding
+   that stops the merge. A finding stops the merge when the verifier
+   reproduced it and it is about the change itself: behaviour that is
+   wrong, a key or the exit status changed, an existing test that asks for
+   less, a sentence of `README.md` or `docs/` that is false, something about
+   other people's code, or anything else under "What must not change". An
+   evidence block that is false or not as printed stops it too, and so does,
+   in kind 3, a new test or case that still passes with the rule it checks
+   broken, or whose steps in the pull request do not run. A finding about
+   how the description is worded is corrected by the author, and anything
+   smaller is fixed or listed in the pull request; neither asks for another
+   pass. What the verifier cannot reproduce is not a finding. When the
+   second pass still has a finding that stops the merge, there is no third:
+   the author closes the pull request and opens one that claims less, or
+   one for each part of it, each naming in its description the pull request
+   it replaces and getting passes of its own; or it leaves the pull request
+   for the owner, with those findings listed in its description.
 4. **The author merges its own pull request**, as a squash whose subject is
    the pull request's title and whose body is written as "Writing" below
    says, not the list of the branch's commits, once all of these hold for
    the last commit:
    every CI job passed; the status `who merges` says `author may merge`;
    the private check passed, when `CLAUDE.local.md` is present and names one
-   for the files changed; the verifier has nothing left. A red job is fixed
+   for the files changed; and, for a kind of change that gets the verifier,
+   its latest pass found nothing that stops the merge. A red job is fixed
    in the change, never by rerunning until it passes and never by changing
    the job. The status `who merges` is not a job: red, it says that the
    pull request is the owner's and why.
@@ -153,7 +195,8 @@ for the owner as well:
 - anything else that makes the `verify` skill, the `verifier` or the pull
   request template ask for less, such as a change to another program that
   one of them runs;
-- a change the verifier and the author still disagree on.
+- a finding that stops the merge and that the author disputes rather than
+  answers, or that the last pass still has (step 3).
 
 An existing test is everything of it that is on `main`: its cases, what each
 case runs on (a circuit, a source, the arguments, a witness, whether that is

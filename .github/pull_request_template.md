@@ -1,7 +1,9 @@
 ## What changes
 
 <!-- What a user of gnarkspect sees differently, and why. One change only.
-     For a goal the agent chose itself: why it was the next one. -->
+     For a goal the agent chose itself: why it was the next one. For a pull
+     request opened in place of one whose second verifier pass still had a
+     finding that stops the merge: the pull request it replaces. -->
 
 <!-- Replace this comment and the two headings under it with what
      `go run ./internal/pr/evidence` printed on the last commit, as printed:
@@ -34,6 +36,8 @@
 
 ## Written and judged by
 
-<!-- Who wrote the change (for an agent, the model) and who judged it: the
-     verifier agent, the owner, or nobody yet. Name the commits the judge
-     did not read. -->
+<!-- Who wrote the change (for an agent, the model), its kind (`CLAUDE.md`,
+     step 3 of "From a goal to `main`") and who judged it: the verifier
+     agent and in how many passes, the owner, or nobody yet. Name the
+     commits the judge did not read, and list the findings that stop the
+     merge if the last pass left any. -->
