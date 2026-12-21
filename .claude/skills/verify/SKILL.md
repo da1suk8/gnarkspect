@@ -40,14 +40,13 @@ anything is run: the checks judge the tree, not the diff.
 | against the last release | `go run ./internal/comparerelease` | about 4 min | the library or the command changed: before asking for the verifier, and before a release |
 
 The time of `go test ./...` is that of the machine these sessions share, with
-other sessions working: 119 to 168 s on 21 December 2026, nearly all of it
-the tests of `cmd/gnarkspect` that run the command, one after another. In the
-`check` job of CI that package took 59 to 88 s. The other times are those of a
-machine that runs nothing else. Checks that run side by side slow each other:
-`go test ./...` has taken 200 to 370 s next to one other session's checks,
-and 142 s, within the range above, next to `go run ./internal/comparerelease`.
-The go command stops the tests of a package after 10 minutes; on a machine
-that busy, that failure says nothing about the change.
+other sessions working, in December 2026. Nearly all of it is the tests of
+`cmd/gnarkspect` that run the command, one after another; the `check` job of
+CI runs that package in about one to one and a half minutes. The other times are those
+of a machine that runs nothing else. Checks that run side by side slow each
+other: `go test ./...` has taken up to about 6 minutes next to the checks of
+other sessions. The go command stops the tests of a package after 10
+minutes; on a machine that busy, that failure says nothing about the change.
 
 The format check leaves out `.claude/`, where other sessions keep their
 worktrees: `gofmt -l .` reads them and `go vet` and `go test` do not. CI runs
