@@ -124,7 +124,9 @@ follows from it.
   what that finds ([gnark's own hints](#gnarks-own-hints)).
 - `-mutate-runs` is how many replacements are tried for one witness at most.
   The default is the library's, 1000. A run that stops short says so in the
-  line of the witness: `40 of 87 mutations tried`.
+  line of the witness: `40 of 87 mutations tried`. The replacements that
+  move a public input named with `-output` are tried after the others, so a
+  run that stops short may have tried none of them.
 - Findings about the same outputs of one hint, in calls that were given other
   inputs, share a line, which ends with `; likewise in 2 other calls`. A
   circuit that calls a hint in a loop has one for every turn. `-each` prints
@@ -260,6 +262,11 @@ the run above:
   `with_free_public_outputs`.
 - A name given with `-output` that no circuit with a witness has is listed in
   `outputs_not_found`, and printed on standard error as without `-json`.
+- Whether the two checks ran on a circuit is in its `checks`, for a circuit
+  without a witness too, which has no `mutations`: `not-run` with the reason
+  `no-witness`. A circuit that was solved and had nothing replaced, because
+  the hint calls the run saw are all of gnark's own hints, has `not-run` as
+  well, with `no-gnark-hints`. See [Which checks ran](command.md#which-checks-ran).
 
 ### From a test
 
@@ -269,7 +276,10 @@ aside the findings with the keys it is given and returns the keys that
 matched nothing, and `MutationReport.Lines` are the lines as the report puts
 them together. A hint the solver has no function for comes back as a
 `*MissingHintError` with the names. `PublicInputs` lists the names
-`MutateOptions.Outputs` takes.
+`MutateOptions.Outputs` takes. `MutationReport.NbPublicMutations`,
+`NbPublicTried` and `NbPublicUndecided` count, among the mutations, the ones
+that move a public input named in `Outputs`: a run that `MaxRuns` cut short
+may have tried none of them.
 
 ## Changing one output is not enough
 

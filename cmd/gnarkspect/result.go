@@ -48,6 +48,14 @@ type packageResult struct {
 	GivenGeneric []string
 	GivenOf      []givenType
 	Asked        bool
+
+	// WitnessesFailed says that the package's GnarkspectWitnesses did not
+	// return, so that no circuit of the package was solved. Errors has why.
+	WitnessesFailed bool
+
+	// mutate says that the run has -mutate. The command sets it; the test
+	// does not hand it back.
+	mutate bool
 }
 
 // givenType names a type by the import path of its package.
@@ -61,6 +69,10 @@ type circuitResult struct {
 	Reason  string // of a circuit left out, as the allow file gives it
 	Errors  []string
 	Report  *reportResult
+
+	// Stopped is the step a circuit with Errors stopped at, as the reason
+	// that goes with a check that did not run; see checks.go.
+	Stopped string
 
 	// Mutations holds what -mutate found, one for each witness the package
 	// gives for the circuit. It is empty for a circuit that has none.
@@ -88,6 +100,10 @@ type mutationResult struct {
 	GnarkHints                                      bool
 	Outputs                                         []string
 	Mutations, Tried, Accepted, Rejected, Undecided int
+
+	// Of Mutations, Tried and Undecided, the ones that move a public input
+	// named with -output. They are tried after the others.
+	PublicMutations, PublicTried, PublicUndecided int
 
 	// Findings holds what was found, the accepted findings included, in the
 	// order of the lines.
@@ -463,10 +479,13 @@ type (
 	}
 
 	jsonCircuit struct {
-		Circuit string   `json:"circuit"`
-		Skipped bool     `json:"skipped,omitempty"`
-		Reason  string   `json:"reason,omitempty"`
-		Errors  []string `json:"errors,omitempty"`
+		Circuit string `json:"circuit"`
+		// Checks says of each check whether it ran on the circuit; see
+		// checks.go.
+		Checks  []jsonCheck `json:"checks"`
+		Skipped bool        `json:"skipped,omitempty"`
+		Reason  string      `json:"reason,omitempty"`
+		Errors  []string    `json:"errors,omitempty"`
 		*jsonChecked
 		// Mutations is there for a circuit -mutate had a witness for.
 		Mutations []jsonMutation `json:"mutations,omitempty"`
@@ -561,7 +580,7 @@ type (
 func (r *packageResult) json(importPath string) jsonPackage {
 	p := jsonPackage{Package: importPath, Errors: r.Errors, Circuits: []jsonCircuit{}}
 	for _, c := range r.Circuits {
-		jc := jsonCircuit{Circuit: c.Label, Skipped: c.Skipped, Reason: c.Reason, Errors: c.Errors}
+		jc := jsonCircuit{Circuit: c.Label, Checks: c.checks(r.mutate, r.WitnessesFailed), Skipped: c.Skipped, Reason: c.Reason, Errors: c.Errors}
 		if rep := c.Report; rep != nil {
 			jc.jsonChecked = &jsonChecked{
 				Gnark:         rep.Gnark,

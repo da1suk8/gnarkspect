@@ -126,7 +126,9 @@ The rest of the command is in [docs/command.md](docs/command.md):
   [leaving a circuit out](docs/command.md#leaving-a-circuit-out) and
   [saying that a type is not there to be checked](docs/command.md#a-type-that-is-not-there-to-be-checked),
   with a file named by `-allow`.
-- [JSON output](docs/command.md#json-output), for a program to read.
+- [JSON output](docs/command.md#json-output), for a program to read. It says
+  of every circuit [which checks ran](docs/command.md#which-checks-ran) on
+  it, and why one did not.
 
 ### In CI
 
@@ -178,6 +180,14 @@ was measured to find and not to find.
 What each check leaves out is in [docs/checks.md](docs/checks.md), and what
 the command does not do yet in
 [docs/command.md](docs/command.md#what-the-command-does-not-do-yet).
+
+A report without a finding does not say that a circuit is sound, and it does
+not say which checks ran on it.
+[What no finding says](docs/checks.md#what-no-finding-says) has what each
+check has shown when it ran and found nothing. With `-json`, every circuit
+says [which checks ran](docs/command.md#which-checks-ran) on it, and why one
+did not: `-mutate` was not given, the package has no witness for the circuit,
+the hint calls the run saw are all of gnark's own hints.
 
 ## Documentation
 

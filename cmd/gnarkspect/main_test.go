@@ -2198,6 +2198,26 @@ skipped: nothing to see
 					"circuits": [
 						{
 							"circuit": "Dropper",
+							"checks": [
+								{
+									"check": "unconstrained-input",
+									"status": "ran"
+								},
+								{
+									"check": "unused-hint-output",
+									"status": "ran"
+								},
+								{
+									"check": "free-hint-output",
+									"status": "not-run",
+									"reason": "no-mutate"
+								},
+								{
+									"check": "free-public-output",
+									"status": "not-run",
+									"reason": "no-mutate"
+								}
+							],
 							"gnark": "v0.9.0",
 							"system": "R1CS",
 							"constraints": 3,
@@ -2254,6 +2274,26 @@ skipped: nothing to see
 					"circuits": [
 						{
 							"circuit": "Fine",
+							"checks": [
+								{
+									"check": "unconstrained-input",
+									"status": "ran"
+								},
+								{
+									"check": "unused-hint-output",
+									"status": "ran"
+								},
+								{
+									"check": "free-hint-output",
+									"status": "not-run",
+									"reason": "no-mutate"
+								},
+								{
+									"check": "free-public-output",
+									"status": "not-run",
+									"reason": "no-mutate"
+								}
+							],
 							"gnark": "v0.9.0",
 							"system": "R1CS",
 							"constraints": 1,
@@ -2266,6 +2306,28 @@ skipped: nothing to see
 						},
 						{
 							"circuit": "Nothing",
+							"checks": [
+								{
+									"check": "unconstrained-input",
+									"status": "not-run",
+									"reason": "no-circuit"
+								},
+								{
+									"check": "unused-hint-output",
+									"status": "not-run",
+									"reason": "no-circuit"
+								},
+								{
+									"check": "free-hint-output",
+									"status": "not-run",
+									"reason": "no-circuit"
+								},
+								{
+									"check": "free-public-output",
+									"status": "not-run",
+									"reason": "no-circuit"
+								}
+							],
 							"errors": [
 								"the circuit is nil"
 							]
@@ -2277,6 +2339,26 @@ skipped: nothing to see
 					"circuits": [
 						{
 							"circuit": "Sum",
+							"checks": [
+								{
+									"check": "unconstrained-input",
+									"status": "ran"
+								},
+								{
+									"check": "unused-hint-output",
+									"status": "ran"
+								},
+								{
+									"check": "free-hint-output",
+									"status": "not-run",
+									"reason": "no-mutate"
+								},
+								{
+									"check": "free-public-output",
+									"status": "not-run",
+									"reason": "no-mutate"
+								}
+							],
 							"gnark": "v0.9.0",
 							"system": "R1CS",
 							"constraints": 1,
@@ -2308,6 +2390,28 @@ skipped: nothing to see
 					"circuits": [
 						{
 							"circuit": "Echo",
+							"checks": [
+								{
+									"check": "unconstrained-input",
+									"status": "not-run",
+									"reason": "skipped"
+								},
+								{
+									"check": "unused-hint-output",
+									"status": "not-run",
+									"reason": "skipped"
+								},
+								{
+									"check": "free-hint-output",
+									"status": "not-run",
+									"reason": "skipped"
+								},
+								{
+									"check": "free-public-output",
+									"status": "not-run",
+									"reason": "skipped"
+								}
+							],
 							"skipped": true,
 							"reason": "nothing to see"
 						}

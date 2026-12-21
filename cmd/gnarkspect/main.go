@@ -622,6 +622,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			unknown[t.pkg.ImportPath] = true
 		}
 		res.locate(src)
+		res.mutate = o.mutate
 		if o.json {
 			doc.Packages = append(doc.Packages, res.json(t.pkg.ImportPath))
 		} else {
@@ -1590,6 +1591,7 @@ type (
 		GivenGeneric []string
 		GivenOf      []gnarkspectGivenType
 		Asked        bool
+		WitnessesFailed bool
 	}
 	gnarkspectGivenType     struct{ Package, Name string }
 	gnarkspectCircuitResult struct {
@@ -1597,6 +1599,7 @@ type (
 		Skipped   bool
 		Reason    string
 		Errors    []string
+		Stopped   string
 		Report    *gnarkspectReport
 		Mutations []*gnarkspectMutation
 	}
@@ -1633,6 +1636,7 @@ type (
 		GnarkHints                                      bool
 		Outputs                                         []string
 		Mutations, Tried, Accepted, Rejected, Undecided int
+		PublicMutations, PublicTried, PublicUndecided   int
 		Findings                                        []gnarkspectFree
 	}
 	gnarkspectFree struct {
@@ -1667,6 +1671,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	witnesses, err := gnarkspectWitnessed()
 	if err != nil {
 		result.Errors = append(result.Errors, err.Error())
+		result.WitnessesFailed = true
 		// Nothing is solved, which says nothing about the allow file.
 		allowedFree = nil
 	}
@@ -1680,9 +1685,13 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			res.Skipped, res.Reason = true, s.reason
 			return
 		}
+		// stage is what the circuit is stopped at if what comes next fails. The
+		// command reads it as the reason no check ran; see checks.go.
+		stage := "` + reasonNoCircuit + `"
 		// failed says why the circuit could not be checked.
 		failed := func(format string, args ...interface{}) {
 			res.Errors = append(res.Errors, gnarkspectFmt.Sprintf(format, args...))
+			res.Stopped = stage
 		}
 		var c frontend.Circuit
 		// unsized adds, for a circuit that did not compile, that it has an
@@ -1702,6 +1711,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			failed("the circuit is nil")
 			return
 		}
+		stage = "` + reasonCompile + `"
 		// IgnoreUnconstrainedInputs is for a gnark that checks for unconstrained
 		// inputs itself. There Compile would return that error and no system,
 		// and the report is made from the system. On a gnark without the
@@ -1717,8 +1727,10 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		// it sizes itself.
 		if empty := gnarkspectEmptyErrors(c, "gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. "+sizing); len(empty) > 0 {
 			res.Errors = append(res.Errors, empty...)
+			res.Stopped = "` + reasonEmptySlice + `"
 			return
 		}
+		stage = "` + reasonNotAnalyzed + `"
 		report, err := gnarkspectLib.Analyze(ccs)
 		if err != nil {
 			failed("%v", err)
@@ -1752,6 +1764,8 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		}
 		found, unusable := map[string]bool{}, false
 {{if .Mutate}}		if assignments, given := witnesses[label]; given {
+			// The report is made. What fails from here on is the solving.
+			stage = "` + reasonWitnessError + `"
 			res.Mutations, unusable = gnarkspectMutate(c, ccs, assignments, freeKeys, found, moved)
 		}
 {{end}}		// A witness that could not be used says nothing about the entries.
@@ -2262,6 +2276,7 @@ func gnarkspectMutationOf(m *gnarkspectMutation, report *gnarkspectLib.MutationR
 	m.GnarkHints, m.Outputs = report.GnarkHints, report.Outputs
 	m.Mutations, m.Tried = report.NbMutations, report.NbTried
 	m.Accepted, m.Rejected, m.Undecided = report.NbAccepted, report.NbRejected, report.NbUndecided
+	m.PublicMutations, m.PublicTried, m.PublicUndecided = report.NbPublicMutations, report.NbPublicTried, report.NbPublicUndecided
 
 	decimal := func(values []*gnarkspectBig.Int) []string {
 		out := make([]string, len(values))

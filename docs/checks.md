@@ -111,3 +111,24 @@ What this check does not cover:
   solver computes without a constraint of their own (lookup tables, and batch
   inversion from v0.15.0). Their outputs are not checked, and a hint
   output that only they read would be reported as unread.
+
+## What no finding says
+
+A circuit with no finding is not thereby sound. A check that ran and found
+nothing has shown one thing, and a check that did not run has shown nothing.
+
+| Check | What it has shown when it ran and found nothing | What it has not shown |
+|---|---|---|
+| `unconstrained-input` | Every input the circuit declares is mentioned by a constraint, by the rules of [What counts as constrained](#what-counts-as-constrained). | That the constraints which mention an input pin it to one value. |
+| `unused-hint-output` | Every output of a hint made with `NewHint` is read by a constraint, a commitment or another hint. | That what reads an output constrains it enough. Nothing about lookup tables or batch inversion. |
+| `free-hint-output` | With the witnesses given, none of the replacements that were tried for what a hint call returned satisfied every constraint. The replacements are [the ones the library has](hint-mutation.md#changing-one-output-is-not-enough). | Anything about another value, a relation the replacements have no entry for, a branch no witness takes, a hint of gnark's own without `-gnark-hints`, or a replacement the run did not get to. |
+| `free-public-output` | The same, for the replacements that move a public input named with `-output` together with what a hint call returned. | The same, and anything about a result that was not named. |
+
+Which of the four ran on a circuit, and why one did not, is in the `checks`
+of the [`-json` document](command.md#which-checks-ran). A run without
+`-mutate` runs the first two alone. The text report does not say which
+checks ran: a circuit that `-mutate` did not solve looks there like one it
+solved and found nothing in, but for the line of each witness.
+
+What the two checks of `-mutate` were measured to find and to miss is in
+[hint-mutation.md](hint-mutation.md#what-it-cannot-see).
