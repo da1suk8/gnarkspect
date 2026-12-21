@@ -283,14 +283,13 @@ func TestRunSaysHowFarEachHintWent(t *testing.T) {
 		}
 		// gnark v0.9.0, which go.mod pins, makes a commitment with a hint
 		// it registers under an id of its own: the run does not see the
-		// call, and nothing of it is tried.
+		// call, and nothing of it is tried. The call is under the name of
+		// the function registered under that id.
 		committed := got["Committed"]
-		if len(committed) != 1 || committed[0].Unseen != 1 || len(committed[0].Hints) != 1 {
-			t.Fatalf("Committed: %+v, want one witness, one call not seen and one hint", committed)
-		}
-		if h := committed[0].Hints[0]; h.Hint == "" || h.Calls != 1 || h.CallsTried != 0 || h.Mutations != 0 ||
-			!reflect.DeepEqual(h.NotChecked, []jsonNotChecked{{Reason: "calls-not-seen", Calls: 1}}) {
-			t.Errorf("Committed: %+v", h)
+		if len(committed) != 1 || committed[0].Unseen != 1 || !reflect.DeepEqual(committed[0].Hints, []jsonHint{{
+			Hint: "github.com/consensys/gnark/frontend/cs.Bsb22CommitmentComputePlaceholder", InGnark: true, Calls: 1, Outputs: 1,
+			NotChecked: []jsonNotChecked{{Reason: "calls-not-seen", Calls: 1}}}}) {
+			t.Errorf("Committed: %+v, want one witness and the one call of the commitment, not seen", committed)
 		}
 	})
 

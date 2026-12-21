@@ -519,7 +519,8 @@ func TestMutateHintsSaysWhichHintsOfGnarkWereLeftAlone(t *testing.T) {
 
 // calledByID makes a call that the solver makes without MutateHints seeing
 // it, the way gnark v0.9 calls the hint of a commitment. Its entry has the
-// name the system records, the id, and says why nothing of it was tried.
+// name of the function registered under the id, and says why nothing of it
+// was tried.
 func TestMutateHintsNamesTheCallsItDidNotSee(t *testing.T) {
 	if solver.GetRegisteredHint(byIDHintID) == nil {
 		solver.RegisterNamedHint(byIDHint, byIDHintID)
@@ -531,7 +532,7 @@ func TestMutateHintsNamesTheCallsItDidNotSee(t *testing.T) {
 		t.Errorf("%d calls seen and %d not, %d mutations; want 0, 1 and 0", r.NbCalls, r.NbUnseen, r.NbMutations)
 	}
 	want := []gnarkspect.MutatedHint{{
-		Hint:       strconv.FormatUint(uint64(byIDHintID), 10),
+		Hint:       solver.GetHintName(byIDHint),
 		NbCalls:    1,
 		NbOutputs:  1,
 		NotChecked: []gnarkspect.NotChecked{{Reason: gnarkspect.NotCheckedNotSeen, NbCalls: 1}},

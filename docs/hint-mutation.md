@@ -335,8 +335,9 @@ were left as they are, and all 71 replacements of the one call of `divMod`
 were tried.
 
 - `hint` is the name of the hint function, and `in_gnark` is there for one
-  of gnark's own. Calls the run did not see have the name the compiled
-  system records, which for a hint called by its id is the id.
+  of gnark's own. Calls the run did not see are under the name of the
+  function registered under the id they call, which is the one the solver
+  ran.
 - `calls` counts the calls the solver made of the hint, the ones the run did
   not see among them, and `hint_outputs` the values those calls returned.
   `calls_tried` and `hint_outputs_tried` count the ones that a replacement
@@ -525,8 +526,9 @@ What follows from it:
   the commitment placeholder that way (`solver.RegisterNamedHint`), so a
   circuit with a commitment reports `1 not seen` there. The count comes from
   comparing the calls the wrappers saw with the hint instructions of the
-  system, id by id, and `MutationReport.Hints` gives each id the name the
-  system records for it.
+  system, id by id. `MutationReport.Hints` puts those calls under the name
+  of the function registered under the id:
+  `frontend/cs.Bsb22CommitmentComputePlaceholder` on v0.9.0.
 
 ## gnark's own hints
 

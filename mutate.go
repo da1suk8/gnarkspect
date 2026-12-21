@@ -272,9 +272,8 @@ type MutationReport struct {
 // no constraint was asked about, and why.
 type MutatedHint struct {
 	// Hint is the name of the hint function, as solver.GetHintName gives it.
-	// For calls that were made without MutateHints seeing them it is the
-	// name the system records, which is a number for a hint called by its
-	// id.
+	// Calls made without MutateHints seeing them are under the name of the
+	// function registered under the id they call, the one the solver ran.
 	Hint string
 	// NbCalls counts the calls of the hint the solver made, seen or not, and
 	// NbOutputs the values those calls returned. NbCallsTried and
@@ -827,10 +826,7 @@ func mutatedHints(groups []*hintGroup, gnarkHints bool, sys *constraint.System, 
 			if unseen <= 0 {
 				continue
 			}
-			name := sys.MHintsDependencies[id]
-			if name == "" {
-				name = strconv.FormatUint(uint64(id), 10)
-			}
+			name := unseenName(sys, id)
 			h := hint(name)
 			h.NbCalls += unseen
 			h.NbOutputs += madeOutputs[id] - seenOutputs[id]
@@ -851,6 +847,19 @@ func mutatedHints(groups []*hintGroup, gnarkHints bool, sys *constraint.System, 
 		out[i] = *h
 	}
 	return out
+}
+
+// unseenName names the hint of calls made by id without MutateHints seeing
+// them: the function gnark has registered under the id, which is the one the
+// solver ran, else the name the system records, else the id.
+func unseenName(sys *constraint.System, id solver.HintID) string {
+	if fn := solver.GetRegisteredHint(id); fn != nil {
+		return solver.GetHintName(fn)
+	}
+	if name := sys.MHintsDependencies[id]; name != "" {
+		return name
+	}
+	return strconv.FormatUint(uint64(id), 10)
 }
 
 // A MissingHintError is the error of MutateHints when the system calls a hint
