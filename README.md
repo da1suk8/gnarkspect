@@ -187,7 +187,7 @@ not say which checks ran on it.
 check has shown when it ran and found nothing. With `-json`, every circuit
 says [which checks ran](docs/command.md#which-checks-ran) on it, and why one
 did not: `-mutate` was not given, the package has no witness for the circuit,
-every hint the circuit calls is one of gnark's own.
+the hint calls the run saw are all of gnark's own hints.
 
 ## Documentation
 

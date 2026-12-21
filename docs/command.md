@@ -605,7 +605,7 @@ The two checks of `-mutate` have these, looked at in this order:
 | `no-output` | Of `free-public-output` alone: no name given with `-output` is a public input of the circuit. A run without `-output` has it for every circuit that was solved. |
 | `hints-not-read` | The solver made no hint call that the run saw, and the hints of the system could not be read, so whether it has one is not known. |
 | `undecided` | Replacements were tried, and under every one a hint failed, so that no constraint was asked. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. |
-| `no-gnark-hints` | Every hint call of the circuit is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
+| `no-gnark-hints` | Every hint call the run saw is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
 | `calls-not-seen` | Every hint call of the circuit was made without the run seeing it; `hint_calls_not_seen` counts them. |
 | `mutate-runs` | Of `free-public-output` alone: the run reached `-mutate-runs` before the first replacement that moves a public input. Those are tried after the ones that keep the witness as it is. |
 | `nothing-to-try` | The library had no replacement for what the hints of the circuit returned. No circuit is known to end here. |

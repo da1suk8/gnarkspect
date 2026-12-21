@@ -50,7 +50,7 @@ const (
 
 	// The circuit was solved, it calls hints, and no replacement was put to
 	// the constraints.
-	reasonNoGnarkHints = "no-gnark-hints" // every hint call is of gnark's own hints, left as they are without -gnark-hints
+	reasonNoGnarkHints = "no-gnark-hints" // every hint call the run saw is of gnark's own hints, left as they are without -gnark-hints
 	reasonCallsNotSeen = "calls-not-seen" // every hint call was made without the run seeing it
 	reasonUndecided    = "undecided"      // under every replacement a hint failed, so no constraint was asked
 	reasonMutateRuns   = "mutate-runs"    // -mutate-runs was reached before a replacement that moves a public input

@@ -265,8 +265,8 @@ the run above:
 - Whether the two checks ran on a circuit is in its `checks`, for a circuit
   without a witness too, which has no `mutations`: `not-run` with the reason
   `no-witness`. A circuit that was solved and had nothing replaced, because
-  its hint calls are all of gnark's own hints, has `not-run` as well, with
-  `no-gnark-hints`. See [Which checks ran](command.md#which-checks-ran).
+  the hint calls the run saw are all of gnark's own hints, has `not-run` as
+  well, with `no-gnark-hints`. See [Which checks ran](command.md#which-checks-ran).
 
 ### From a test
 
