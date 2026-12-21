@@ -249,6 +249,12 @@ type MutationReport struct {
 	NbPublicMutations int
 	NbPublicTried     int
 	NbPublicUndecided int
+	// Hints says, for each hint function the solver called, how far the
+	// mutations went in its calls, and what of them no constraint was asked
+	// about and why. They are ordered by the name of the hint. The numbers
+	// add up to the ones above: the calls of all of them are NbCalls and
+	// NbUnseen, their mutations NbMutations, and so on.
+	Hints []MutatedHint
 	// Findings holds what the accepted mutations changed, one finding for
 	// each set of outputs of each call, and for each public input moved with
 	// them, ordered by the name of the hint and then by the inputs of the
@@ -258,6 +264,92 @@ type MutationReport struct {
 	// Allowed holds the findings Allow has set aside, in the same order. They
 	// are counted in the summary line and otherwise left out.
 	Allowed []FreeHintOutput
+}
+
+// A MutatedHint is what MutateHints did with the calls of one hint function:
+// how many there were, which of them and how many of their outputs a mutation
+// that was tried was about, what came of the mutations, and what of the calls
+// no constraint was asked about, and why.
+type MutatedHint struct {
+	// Hint is the name of the hint function, as solver.GetHintName gives it.
+	// Calls made without MutateHints seeing them are under the name of the
+	// function registered under the id they call, the one the solver ran.
+	Hint string
+	// NbCalls counts the calls of the hint the solver made, seen or not, and
+	// NbOutputs the values those calls returned. NbCallsTried and
+	// NbOutputsTried count the calls, and the values, that a mutation which
+	// was tried was about, decided or not. Calls that cannot be told apart
+	// are replaced together, and each of them is counted.
+	NbCalls, NbOutputs           int
+	NbCallsTried, NbOutputsTried int
+	// The mutations of the calls, counted as MutationReport counts all of
+	// them.
+	NbMutations, NbTried, NbAccepted, NbRejected, NbUndecided int
+	NbPublicMutations, NbPublicTried, NbPublicUndecided       int
+	// NotChecked has an entry for each reason that left calls of the hint,
+	// or mutations of them, without a constraint asked about them, in the
+	// order the reasons are declared in. It is empty, not nil, when no reason
+	// holds.
+	NotChecked []NotChecked
+}
+
+// InGnark reports whether the hint is one of gnark's own. See
+// Finding.InGnark.
+func (h MutatedHint) InGnark() bool {
+	return strings.HasPrefix(h.Hint, gnarkPackages)
+}
+
+// A NotChecked is one reason why calls of a hint, or mutations of them, were
+// not put to the constraints. NbCalls is how many calls it holds for.
+// NbMutations is how many mutations it is about, for a reason about
+// mutations that were made, and 0 for a reason about calls: the mutations
+// those leave out were never made, and nothing counts them.
+type NotChecked struct {
+	Reason      string
+	NbCalls     int
+	NbMutations int
+}
+
+// The reasons of a NotChecked, in the order MutatedHint.NotChecked has them.
+// The words are those of the -json document of the command, which runs
+// MutateHints with -mutate and sets MaxRuns with -mutate-runs. The first five
+// are about calls, the last three about mutations.
+const (
+	// The hint is one of gnark's own and MutateOptions.GnarkHints is not set,
+	// so its calls return what the hint computed.
+	NotCheckedGnarkHints = "no-gnark-hints"
+	// The solver made the calls without MutateHints seeing them, so nothing
+	// they returned was replaced; see MutationReport.NbUnseen.
+	NotCheckedNotSeen = "calls-not-seen"
+	// The calls return more than 4 values. Each is replaced on its own, and
+	// no two of them together.
+	NotCheckedManyOutputs = "many-outputs"
+	// The calls return 2 to 4 values and have no input that is not 0. One
+	// output of a pair is moved by an input of the call, so no two are
+	// changed together.
+	NotCheckedNoStep = "no-nonzero-input"
+	// The calls return 2 to 4 values and have more than 4 different inputs
+	// that are not 0. A pair is moved by the first 4 of them alone.
+	NotCheckedManyInputs = "many-inputs"
+	// MaxRuns, or DefaultMaxRuns when it is 0, was reached before these
+	// mutations were tried.
+	NotCheckedMaxRuns = "mutate-runs"
+	// Under these mutations a hint returned an error or panicked. The solve
+	// failed in the hint, which does not say whether the constraints hold.
+	// They are undecided.
+	NotCheckedHintFailed = "hint-failed"
+	// Under these mutations the solver made no call with the inputs they are
+	// about, so nothing was replaced: a public input was moved that is an
+	// input of the call, or a hint before it does not return the same values
+	// twice. They are undecided.
+	NotCheckedCallNotMade = "call-not-made"
+)
+
+// notCheckedOrder is the order of the reasons.
+var notCheckedOrder = []string{
+	NotCheckedGnarkHints, NotCheckedNotSeen,
+	NotCheckedManyOutputs, NotCheckedNoStep, NotCheckedManyInputs,
+	NotCheckedMaxRuns, NotCheckedHintFailed, NotCheckedCallNotMade,
 }
 
 // A MutationLine is one line of a MutationReport under its summary line, with
@@ -461,6 +553,9 @@ func quotedList(names []string) string {
 // does not say which call it is making. Calls of one hint with equal inputs
 // are therefore changed together and reported as one.
 //
+// MutationReport.Hints says, hint by hint, how many calls and outputs the
+// mutations reached, and what they left out and why.
+//
 // While it runs, gnark's logger is turned off, for the whole process: the
 // solver logs every solve that fails as an error, and here nearly all of them
 // fail by design. It is put back before MutateHints returns.
@@ -518,8 +613,11 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 	// The solver has just run every instruction of the system, so every hint
 	// call there is has been made. One that did not come through a wrapper
 	// was made with a function MutateHints does not know under that id.
-	if sys := coreSystem(cs); sys != nil {
-		if n := len(hintCalls(sys, newMarker(0))); n > r.NbCalls {
+	sys := coreSystem(cs)
+	var calls []hintCall
+	if sys != nil {
+		calls = hintCalls(sys, newMarker(0))
+		if n := len(calls); n > r.NbCalls {
 			r.NbUnseen = n - r.NbCalls
 		}
 	}
@@ -560,6 +658,14 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 	}
 	r.NbMutations = len(mutations)
 
+	for i := range mutations {
+		t := &mutations[i].group.tally
+		t.mutations++
+		if mutations[i].public != nil {
+			t.publicMutations++
+		}
+	}
+
 	var accepted []mutation
 	for i := range mutations {
 		if r.NbTried == maxRuns {
@@ -567,9 +673,18 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 		}
 		r.NbTried++
 		m := &mutations[i]
+		t := &m.group.tally
+		t.tried++
+		if t.outputs == nil {
+			t.outputs = map[int]bool{}
+		}
+		for _, o := range m.outputs {
+			t.outputs[o] = true
+		}
 		solved := w
 		if m.public != nil {
 			r.NbPublicTried++
+			t.publicTried++
 			var err error
 			if solved, err = values.with(m.public.index, m.publicTo); err != nil {
 				return nil, fmt.Errorf("gnarkspect: building a witness with %s set to %s: %w", m.public.name, m.publicTo, err)
@@ -584,18 +699,171 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 			// that is a hint that does not return the same thing twice, or a
 			// public input that is an input of the call and was moved.
 			r.NbUndecided++
+			if run.hintFailed {
+				t.hintFailed++
+			} else {
+				t.notMade++
+			}
 			if m.public != nil {
 				r.NbPublicUndecided++
+				t.publicUndecided++
 			}
 		case err == nil:
 			r.NbAccepted++
+			t.accepted++
 			accepted = append(accepted, *m)
 		default:
 			r.NbRejected++
+			t.rejected++
 		}
 	}
+	r.Hints = mutatedHints(groups, opts.GnarkHints, sys, calls)
 	r.Findings = findings(accepted)
 	return r, nil
+}
+
+// A groupTally counts what MutateHints did with the mutations of one group of
+// calls; MutatedHint adds them up for a hint.
+type groupTally struct {
+	mutations, tried, accepted, rejected int
+	hintFailed, notMade                  int // the undecided, by why
+	publicMutations, publicTried         int
+	publicUndecided                      int
+	outputs                              map[int]bool // the outputs a mutation that was tried was about
+}
+
+// mutatedHints puts together, for each hint the solver called, what
+// MutateHints did with its calls: the groups of calls it saw, with what was
+// tried of each, and the calls of the system that it did not see. calls are
+// the hint calls of sys, which is nil when the system is not laid out the way
+// gnark lays one out; then only the calls that were seen are known.
+func mutatedHints(groups []*hintGroup, gnarkHints bool, sys *constraint.System, calls []hintCall) []MutatedHint {
+	type reasonCount struct{ calls, mutations int }
+	var (
+		order   []string
+		byName  = map[string]*MutatedHint{}
+		reasons = map[string]map[string]*reasonCount{}
+	)
+	hint := func(name string) *MutatedHint {
+		h := byName[name]
+		if h == nil {
+			h = &MutatedHint{Hint: name}
+			byName[name] = h
+			reasons[name] = map[string]*reasonCount{}
+			order = append(order, name)
+		}
+		return h
+	}
+	note := func(name, reason string, calls, mutations int) {
+		c := reasons[name][reason]
+		if c == nil {
+			c = &reasonCount{}
+			reasons[name][reason] = c
+		}
+		c.calls += calls
+		c.mutations += mutations
+	}
+
+	seenCalls := map[solver.HintID]int{}
+	seenOutputs := map[solver.HintID]int{}
+	for _, g := range groups {
+		name := g.hint.name
+		h := hint(name)
+		outputs := g.calls * len(g.outputs)
+		h.NbCalls += g.calls
+		h.NbOutputs += outputs
+		seenCalls[g.hint.id] += g.calls
+		seenOutputs[g.hint.id] += outputs
+		if g.inGnark() && !gnarkHints {
+			note(name, NotCheckedGnarkHints, g.calls, 0)
+			continue
+		}
+		t := &g.tally
+		h.NbMutations += t.mutations
+		h.NbTried += t.tried
+		h.NbAccepted += t.accepted
+		h.NbRejected += t.rejected
+		h.NbUndecided += t.hintFailed + t.notMade
+		h.NbPublicMutations += t.publicMutations
+		h.NbPublicTried += t.publicTried
+		h.NbPublicUndecided += t.publicUndecided
+		if t.tried > 0 {
+			h.NbCallsTried += g.calls
+		}
+		h.NbOutputsTried += g.calls * len(t.outputs)
+		switch n := len(g.outputs); {
+		case n > maxPairOutputs:
+			note(name, NotCheckedManyOutputs, g.calls, 0)
+		case n >= 2:
+			switch steps, more := g.pairSteps(); {
+			case len(steps) == 0:
+				note(name, NotCheckedNoStep, g.calls, 0)
+			case more:
+				note(name, NotCheckedManyInputs, g.calls, 0)
+			}
+		}
+		if left := t.mutations - t.tried; left > 0 {
+			note(name, NotCheckedMaxRuns, g.calls, left)
+		}
+		if t.hintFailed > 0 {
+			note(name, NotCheckedHintFailed, g.calls, t.hintFailed)
+		}
+		if t.notMade > 0 {
+			note(name, NotCheckedCallNotMade, g.calls, t.notMade)
+		}
+	}
+
+	// The calls of the system that no wrapper saw, by the id they call.
+	if sys != nil {
+		made := map[solver.HintID]int{}
+		madeOutputs := map[solver.HintID]int{}
+		var ids []solver.HintID
+		for _, c := range calls {
+			if _, ok := made[c.id]; !ok {
+				ids = append(ids, c.id)
+			}
+			made[c.id]++
+			madeOutputs[c.id] += int(c.end - c.start)
+		}
+		for _, id := range ids {
+			unseen := made[id] - seenCalls[id]
+			if unseen <= 0 {
+				continue
+			}
+			name := unseenName(sys, id)
+			h := hint(name)
+			h.NbCalls += unseen
+			h.NbOutputs += madeOutputs[id] - seenOutputs[id]
+			note(name, NotCheckedNotSeen, unseen, 0)
+		}
+	}
+
+	sort.Strings(order)
+	out := make([]MutatedHint, len(order))
+	for i, name := range order {
+		h := byName[name]
+		h.NotChecked = []NotChecked{}
+		for _, reason := range notCheckedOrder {
+			if c := reasons[name][reason]; c != nil {
+				h.NotChecked = append(h.NotChecked, NotChecked{Reason: reason, NbCalls: c.calls, NbMutations: c.mutations})
+			}
+		}
+		out[i] = *h
+	}
+	return out
+}
+
+// unseenName names the hint of calls made by id without MutateHints seeing
+// them: the function gnark has registered under the id, which is the one the
+// solver ran, else the name the system records, else the id.
+func unseenName(sys *constraint.System, id solver.HintID) string {
+	if fn := solver.GetRegisteredHint(id); fn != nil {
+		return solver.GetHintName(fn)
+	}
+	if name := sys.MHintsDependencies[id]; name != "" {
+		return name
+	}
+	return strconv.FormatUint(uint64(id), 10)
 }
 
 // A MissingHintError is the error of MutateHints when the system calls a hint
@@ -839,6 +1107,7 @@ type hintGroup struct {
 	outputs []*big.Int // reduced modulo field
 	calls   int
 	order   int // position among the groups of the solve, as groups sorts them
+	tally   groupTally
 }
 
 func (g *hintGroup) inGnark() bool {
@@ -902,19 +1171,7 @@ func (g *hintGroup) pairMutations() []mutation {
 	if len(g.outputs) < 2 || len(g.outputs) > maxPairOutputs {
 		return nil
 	}
-	var steps []*big.Int
-	for _, in := range g.inputs {
-		if len(steps) == maxPairInputs {
-			break
-		}
-		known := in.Sign() == 0
-		for _, s := range steps {
-			known = known || s.Cmp(in) == 0
-		}
-		if !known {
-			steps = append(steps, in)
-		}
-	}
+	steps, _ := g.pairSteps()
 	var (
 		out      []mutation
 		one      = big.NewInt(1)
@@ -935,6 +1192,26 @@ func (g *hintGroup) pairMutations() []mutation {
 		}
 	}
 	return out
+}
+
+// pairSteps returns what pairMutations moves an output by: the first few
+// distinct inputs of the call that are not zero. more says that the call has
+// other such inputs, which no pair is moved by.
+func (g *hintGroup) pairSteps() (steps []*big.Int, more bool) {
+	for _, in := range g.inputs {
+		known := in.Sign() == 0
+		for _, s := range steps {
+			known = known || s.Cmp(in) == 0
+		}
+		if known {
+			continue
+		}
+		if len(steps) == maxPairInputs {
+			return steps, true
+		}
+		steps = append(steps, in)
+	}
+	return steps, false
 }
 
 // outputMutations returns, by kind, the mutations that move one of the public

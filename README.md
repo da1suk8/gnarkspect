@@ -193,7 +193,10 @@ summary line for, the report says
 the run or under the circuit, and with `-json` every circuit says
 [which checks ran](docs/command.md#which-checks-ran) on it, and why one did
 not: `-mutate` was not given, the package has no witness for the circuit,
-the hint calls the run saw are all of gnark's own hints.
+the hint calls the run saw are all of gnark's own hints. With `-mutate` the
+document also says for each witness,
+[hint by hint](docs/hint-mutation.md#how-far-it-went-in-each-hint), how far
+the replacements went, what they left out, and why.
 
 ## Documentation
 

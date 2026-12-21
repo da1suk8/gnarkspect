@@ -496,6 +496,8 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   printed on standard error as well, as without `-json`.
 - With `-mutate`, a circuit that has a witness has `mutations` as well, and
   `summary` has `mutation`; see [hint-mutation.md](hint-mutation.md#json).
+  Each witness that could be used says there, hint by hint, how many calls
+  and outputs the replacements reached and what they left out, and why.
 - `passed_over` lists the types that were passed over, which have a
   `Define` method and no circuit in the run; see
   [Types that were passed over](report.md#types-that-were-passed-over). Each
@@ -572,8 +574,10 @@ public input named `Quotient`:
 - For the two checks of `-mutate`, `ran` says that at least one replacement
   of that check was tried and that the constraints accepted or rejected it.
   It does not say how many were tried, of which hints, with which of the
-  witnesses or for which of the inputs named with `-output`: the numbers of
-  each witness are in [`mutations`](hint-mutation.md#json). A circuit that calls no hint has
+  witnesses or for which of the inputs named with `-output`. The numbers of
+  each witness are in [`mutations`](hint-mutation.md#json), and those of
+  each hint under it, with what was not tried of the hint and why, in
+  [`hints`](hint-mutation.md#how-far-it-went-in-each-hint). A circuit that calls no hint has
   `ran` too, once it was solved with a witness: there is nothing to replace
   in it, as it has no hint output for nothing to read.
 - `ran-in-part` is of the two checks of `-mutate`: the check ran with one
@@ -609,7 +613,7 @@ The two checks of `-mutate` have these, looked at in this order:
 | `witness-error` | No witness of the circuit could be used, or the function has the circuit's name with no witness under it. The text is the `error` of each witness in `mutations`. With `ran-in-part`: one witness could be used and another not. |
 | `no-output` | Of `free-public-output` alone: no name given with `-output` is a public input of the circuit. A run without `-output` has it for every circuit that was solved. |
 | `hints-not-read` | The solver made no hint call that the run saw, and the hints of the system could not be read, so whether it has one is not known. |
-| `undecided` | Replacements were tried, and under every one a hint failed, so that no constraint was asked. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. |
+| `undecided` | Replacements were tried, and under every one a hint failed or the solver made no call with the inputs it is about, so that the constraints did not decide it. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. `hints` in `mutations` says which of the two it was, hint by hint ([`hint-failed`, `call-not-made`](hint-mutation.md#how-far-it-went-in-each-hint)). |
 | `no-gnark-hints` | Every hint call the run saw is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
 | `calls-not-seen` | Every hint call of the circuit was made without the run seeing it; `hint_calls_not_seen` counts them. |
 | `mutate-runs` | Of `free-public-output` alone: the run reached `-mutate-runs` before the first replacement that moves a public input. Those are tried after the ones that keep the witness as it is. |

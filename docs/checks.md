@@ -133,5 +133,13 @@ packages when the reason is the run's, and under a circuit when it is the
 circuit's. A report with such a circuit also has, after the packages, a line
 that leads here.
 
+For the two checks of `-mutate`, part of the last column is said of each
+circuit in the document as well. For each witness, its
+[`hints`](hint-mutation.md#how-far-it-went-in-each-hint) say, hint by hint,
+how many calls and outputs the replacements reached, which calls were left
+as they are as gnark's own or were not seen, which replacements the run did
+not get to or could not decide, and for which calls the library made no
+replacement of two outputs together.
+
 What the two checks of `-mutate` were measured to find and to miss is in
 [hint-mutation.md](hint-mutation.md#what-it-cannot-see).
