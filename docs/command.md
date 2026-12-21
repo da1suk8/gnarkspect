@@ -184,7 +184,8 @@ gnarkspect: a circuit without a finding is not shown to be sound; what each chec
   out; the rest of the line is not read either. Both move when the circuit
   changes, the wire ids with every edit. A reason can go after the name, or on
   a line of its own that starts with `//`. A whole report can be saved as the
-  file: its summary, note and error lines are not read.
+  file: its summary, note and error lines are not read, and neither is any
+  other line of it that starts with `gnarkspect: `.
 - A line about several inputs is copied like any other:
 
   ```
@@ -619,11 +620,13 @@ entry is what the witnesses that could be used make it: `ran-in-part` with
 `witness-error` if the check ran with them, and `not-run` with the reason it
 did not run with them otherwise.
 
-The text report says the same with a line for each reason, and only of the
-checks that did not run or ran in part:
+The text report says this of the circuits that have a summary line, with a
+line for each reason and only of the checks that did not run or ran in part:
 [Checks that did not run](report.md#checks-that-did-not-run). A reason that
-every circuit of the run has, `no-mutate` or `no-output` for want of the
-flag, is said there once for the run and not under each circuit.
+comes from how the command was run, `no-mutate` or `no-output` for want of
+the flag, is said there once for the run and not under each circuit. A
+circuit without a summary line has its `skipped` line or its `error:` lines
+there, and no line about checks.
 
 ## A package that does not load
 

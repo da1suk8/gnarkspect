@@ -82,7 +82,7 @@ gnarkspect: a circuit without a finding is not shown to be sound; what each chec
 in [What it prints](docs/report.md); the line of an input starts with the file
 and the line the input is declared at, and a `note:` line under a finding
 about a hint lists where the source calls the hint. The last two lines are
-about the run: [which checks did not run](docs/report.md#checks-that-did-not-run),
+about the run: [what no circuit was checked for](docs/report.md#checks-that-did-not-run),
 and that a circuit without a finding is not thereby sound. To check less than the
 whole module, name the packages, as for `go test`: `./circuit`, `./zk/...`.
 
@@ -187,9 +187,10 @@ the command does not do yet in
 
 A report without a finding does not say that a circuit is sound.
 [What no finding says](docs/checks.md#what-no-finding-says) has what each
-check has shown when it ran and found nothing. The report names
-[the checks that did not run](docs/report.md#checks-that-did-not-run), for the
-whole run or under a circuit, and with `-json` every circuit says
+check has shown when it ran and found nothing. For the circuits it has a
+summary line for, the report says
+[what was not checked for](docs/report.md#checks-that-did-not-run), once for
+the run or under the circuit, and with `-json` every circuit says
 [which checks ran](docs/command.md#which-checks-ran) on it, and why one did
 not: `-mutate` was not given, the package has no witness for the circuit,
 the hint calls the run saw are all of gnark's own hints.

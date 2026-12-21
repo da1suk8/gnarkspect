@@ -33,7 +33,10 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
   the inputs were still checked.
 - `, 1 allowed` after either count is a finding that was
   [accepted](command.md#accepting-a-finding). It is counted and not listed.
-- A circuit with nothing to report prints the summary line alone.
+- A circuit with no finding prints the summary line and no line of a
+  finding. The command may print lines of its own under it: one for each
+  witness in a run with [`-mutate`](hint-mutation.md#from-the-command), and
+  what the circuit was [not checked for](#checks-that-did-not-run).
 - Inputs whose names differ only in an index share a line: the elements of an
   array, or one field of each element. The line gives their name with a `*`
   where the index is, and says how many they are:
@@ -107,8 +110,8 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - After the last package, the command names the types it
   [passed over](#types-that-were-passed-over): the ones that have a `Define`
   method and that it made no circuit of.
-- After those, a run in which a circuit was checked says which checks ran
-  on no circuit of the run, and that a circuit without a finding is not
+- After those, a run in which a circuit has a summary line says what no
+  circuit was checked for, and that a circuit without a finding is not
   shown to be sound; see [Checks that did not run](#checks-that-did-not-run).
 - A run of the command on more than one circuit, or in which
   [a package did not load](command.md#a-package-that-does-not-load), ends
@@ -137,9 +140,10 @@ The lines name a check by what it finds, in the words of the line that
 counts the circuits: `unconstrained inputs`, `unused hint outputs`,
 `free hint outputs` and `free public outputs` are the checks
 `unconstrained-input`, `unused-hint-output`, `free-hint-output` and
-`free-public-output` of [checks.md](checks.md#what-no-finding-says). The id
-of a check is printed in a finding of it and in no other line of the report,
-so a line that has `free-hint-output` in it is a finding.
+`free-public-output` of [checks.md](checks.md#what-no-finding-says). They do
+not have the id of a check, so that a program which looks for an id in the
+report, to find the findings of that check, does not take one of these lines
+for a finding.
 
 A reason that holds for every circuit of the run is said once, after the
 packages. This is the end of a run on [`example/`](../example) without
@@ -156,21 +160,22 @@ gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused 
   [`-mutate`](hint-mutation.md#from-the-command) in a run without it, and
   `no-output` for free public outputs in a run with `-mutate` and no
   `-output`. A run with both has no such line.
-- The second line is there once in every run in which a circuit was checked,
-  with findings or without. It leads to
+- The second line is there once in every run in which a circuit has a
+  summary line, with findings or without. It leads to
   [What no finding says](checks.md#what-no-finding-says), which has what each
   check has shown when it ran and found nothing.
 - Both come after the types that were passed over and before the line that
-  counts the circuits. A run on one circuit has no line that counts, and
-  ends with them. So does a run that stops because a generated test did not
-  run (`error: the generated test did not run`).
-- A run in which no circuit has a summary line has neither: every circuit of
-  it was left out or could not be checked, no check ran, and the `skipped`
-  and `error:` lines say so.
+  counts the circuits. Where the report has no such line, they are its last
+  lines: in a run on one circuit in which every package loaded, and in a run
+  that stops because a generated test did not run
+  (`error: the generated test did not run`).
+- A run in which no circuit has a summary line has neither. Each circuit of
+  it was left out or did not get as far as the checks, and its `skipped`
+  line or its `error:` lines say so.
 
 A circuit has a line of its own for a check that did not run on it for
-another reason. It is the last line under the `== ` line of the circuit. This
-is a circuit of `example/` in a run with `-mutate -output Quotient`:
+another reason. Such lines are the last under the `== ` line of the circuit.
+This is a circuit of `example/` in a run with `-mutate -output Quotient`:
 
 ```
 == AllInputsUsed
@@ -184,15 +189,17 @@ gnarkspect: not checked for free hint outputs or free public outputs: no-witness
   program can match and which that section explains, then in brackets what
   it says.
 - Checks that did not run for different reasons have a line each.
-- `checked in part for` in place of `not checked for` is of the two checks of
-  `-mutate`: the check ran with one witness of the circuit, and another
-  witness could not be used.
+- `checked in part for` in place of `not checked for` is of the checks of
+  `-mutate`: the check ran with a witness of the circuit, and another witness
+  of it could not be used.
 - A reason of the run is not said again under a circuit. A circuit can have
   another reason for the same check: in a run with `-mutate` and no
   `-output`, a circuit without a witness has `no-witness` for both checks.
-- A circuit that was [left out](command.md#leaving-a-circuit-out), or that
-  could not be checked, has no such line. No check ran on it, and its
-  `skipped` line or its `error:` lines say why.
+- A circuit without a summary line has no such line. It was
+  [left out](command.md#leaving-a-circuit-out), or it did not get as far as
+  the checks, and its `skipped` line or its `error:` lines say why. A circuit
+  that has a summary line and `error:` lines as well, because a witness of
+  it could not be used, has such a line under them.
 - These lines start with `gnarkspect: `, like a summary line, so a report
   that is saved as an allow file still reads as one. They are not findings
   and not errors: the exit status is what it is without them.

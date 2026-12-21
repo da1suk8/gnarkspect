@@ -62,7 +62,8 @@ func init() {
   with. A finding is about the witness it was found with, so a circuit with
   branches wants a witness for each.
 - A circuit that is not named is checked as without `-mutate`, and so is a
-  package without the function. A key that is the name of no circuit is an
+  package without the function; the report says so under each such circuit
+  that has a summary line. A key that is the name of no circuit is an
   error, and so is `-mutate` when no package of the run has the function.
 - The solver needs the function of every hint a circuit calls. gnark registers
   its own. A hint of the module that is handed to the prover with
@@ -115,8 +116,9 @@ follows from it.
   many replacements were tried and accepted. Its findings follow. The last
   line of the report counts the circuits that were solved with a witness, and
   those with a finding of each kind.
-- A circuit on which one of the two checks did not run says so in the last
-  line under its name, with the reason:
+- A circuit on which one of the two checks did not run, for a reason that is
+  its own and not the run's, says so in the last lines under its summary,
+  with the reason:
   [Checks that did not run](report.md#checks-that-did-not-run). Three
   circuits of the example have no witness, and `OneHintOutputUnused` has no
   public input named `Quotient`, so nothing of it was moved.

@@ -24,9 +24,9 @@ const (
 	saidNoUsable  = "gnarkspect: not checked for free hint outputs or free public outputs: witness-error (no witness of it could be used)\n"
 )
 
-// noIDs fails the test for each of the lines that has the id of a check: on
-// standard output an id is printed in a finding of the check, and a line
-// about a check that did not run names it in words.
+// noIDs fails the test for each of the lines that has the id of a check: a
+// line about a check that did not run names it in words, so that a program
+// which looks for the id finds the findings of the check and not that line.
 func noIDs(t *testing.T, lines []string) {
 	t.Helper()
 	for _, line := range lines {

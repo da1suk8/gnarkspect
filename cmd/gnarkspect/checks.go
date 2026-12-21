@@ -196,14 +196,14 @@ func (c *circuitResult) mutated(mutate, witnessesFailed, public bool) (status, r
 // a check that no line names ran on every circuit that has a summary line. A
 // reason that holds for every circuit of the run is said once, after the
 // packages. A circuit has a line of its own for any other reason. A circuit
-// without a summary line was left out or could not be checked, which its own
-// lines say: no check ran on it, and it has no line here. A run in which no
-// circuit has a summary line has none of these lines.
+// without a summary line was left out or did not get as far as the checks,
+// which its own lines say: no check ran on it, and it has no line here. A
+// run in which no circuit has a summary line has none of these lines.
 //
 // The lines name a check by what it finds, in the words of the line that
-// counts the circuits, and not by its id. On standard output an id is
-// printed in a finding of the check and nowhere else, so that a line that
-// has one is a finding.
+// counts the circuits, and not by its id: a program that looks for an id on
+// standard output, to find the findings of the check, must not take one of
+// these lines for a finding.
 
 // checkSaid is what a check finds, as the line that counts the circuits
 // names it.
