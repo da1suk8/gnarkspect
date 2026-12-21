@@ -53,9 +53,10 @@ type packageResult struct {
 	// return, so that no circuit of the package was solved. Errors has why.
 	WitnessesFailed bool
 
-	// mutate says that the run has -mutate. The command sets it; the test
-	// does not hand it back.
-	mutate bool
+	// mutate says that the run has -mutate, and outputs how many names
+	// -output gave. The command sets them; the test does not hand them back.
+	mutate  bool
+	outputs int
 }
 
 // givenType names a type by the import path of its package.
@@ -286,6 +287,9 @@ func (r *packageResult) tally() tally {
 		if c.Report == nil {
 			continue
 		}
+		if !c.Skipped {
+			n.checked++
+		}
 		var input, hint bool
 		for _, f := range c.Report.Findings {
 			if f.Allowed || f.InGnark {
@@ -305,11 +309,13 @@ func (r *packageResult) tally() tally {
 }
 
 // writeText prints the result as the report of a package: its error lines,
-// then each circuit under a "== " line.
+// then each circuit under a "== " line. A circuit ends with the checks that
+// did not run on it for a reason of its own; see checkLines.
 func (r *packageResult) writeText(w io.Writer) {
 	for _, e := range r.Errors {
 		fmt.Fprintf(w, "error: %s\n", e)
 	}
+	run := runChecks(r.mutate, r.outputs)
 	for _, c := range r.Circuits {
 		fmt.Fprintf(w, "== %s\n", c.Label)
 		// A circuit that was left out gets the line the allow file has, so
@@ -350,6 +356,9 @@ func (r *packageResult) writeText(w io.Writer) {
 				}
 				writeLines(w, m.Lines, places, noted)
 			}
+		}
+		for _, line := range c.checkLines(r.mutate, r.WitnessesFailed, run) {
+			fmt.Fprintln(w, line)
 		}
 	}
 }

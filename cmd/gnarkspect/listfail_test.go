@@ -122,7 +122,7 @@ func TestRunListFails(t *testing.T) {
 			// plain loaded and has no circuit, so the report has no word of it.
 			name:   "every package below the current directory",
 			code:   exitError,
-			stdout: broken + report + "gnarkspect: 1 circuits in 4 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 3 could not be checked\n",
+			stdout: broken + report + plainRun + "gnarkspect: 1 circuits in 4 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 3 could not be checked\n",
 			first:  "gnarkspect: go list ./...: exit status 1\n",
 			stderr: []string{"other/other.go:3:8: ", "example.org/target/lost", "tool/tool.go:3:8: ", "example.org/target/gone"},
 			last:   three,
@@ -142,7 +142,7 @@ func TestRunListFails(t *testing.T) {
 			name:   "with entries of the allow file about packages that did not load",
 			args:   []string{"-allow", allow},
 			code:   exitError,
-			stdout: broken + report + "gnarkspect: 1 circuits in 4 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 3 could not be checked\n",
+			stdout: broken + report + plainRun + "gnarkspect: 1 circuits in 4 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 3 could not be checked\n",
 			first:  "gnarkspect: go list ./...: exit status 1\n",
 			stderr: []string{allow + ":8: example.org/target/zk has no circuit Missing; delete the line\n"},
 			last:   three,
@@ -152,7 +152,7 @@ func TestRunListFails(t *testing.T) {
 			name:   "the packages that loaded",
 			args:   []string{"example.org/target/plain", "example.org/target/zk"},
 			code:   exitClean,
-			stdout: report,
+			stdout: report + plainRun,
 		},
 		{
 			// Leaving out the package the go command's error names is not
@@ -160,7 +160,7 @@ func TestRunListFails(t *testing.T) {
 			name: "a package that imports the one that does not load",
 			args: []string{"./zk", "./uses"},
 			code: exitError,
-			stdout: report + "# example.org/target/uses\n" + notChecked + gone + "\n" +
+			stdout: report + "# example.org/target/uses\n" + notChecked + gone + "\n" + plainRun +
 				"gnarkspect: 1 circuits in 2 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 1 could not be checked\n",
 			first:  "gnarkspect: go list ./zk ./uses: exit status 1\n",
 			stderr: []string{"tool/tool.go:3:8: "},

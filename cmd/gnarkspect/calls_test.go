@@ -420,7 +420,7 @@ func TestRunHintCalls(t *testing.T) {
 		indirect = "== Indirect\ngnarkspect: gnark v0.9.0" + one
 		kept     = "== Kept\ngnarkspect: gnark v0.9.0" + one
 		twice    = "== Twice\ngnarkspect: gnark v0.9.0, R1CS, 2 constraints, 1 public and 0 secret inputs: 0 unconstrained; 4 hint outputs: 2 unused\n"
-		counted  = "gnarkspect: 3 circuits in 1 package: "
+		counted  = plainRun + "gnarkspect: 3 circuits in 1 package: "
 	)
 	runCasesIn(t, dir, []runCase{
 		{

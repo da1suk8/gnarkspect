@@ -772,7 +772,7 @@ func TestRunPassedOver(t *testing.T) {
 				`unconstrained-input: public input "Nonce"`,
 				// After the last circuit, and before the line that counts
 				// them, which is the last one.
-				whole + "gnarkspect: 5 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n",
+				whole + plainRun + "gnarkspect: 5 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n",
 			},
 			once: []string{"passed over"},
 			// The package with a circuit in its tests alone has no report,
@@ -979,7 +979,7 @@ func TestRunPassedOver(t *testing.T) {
 				"note: example.org/target/shadow: Define is in a _test.go file: circuits (" + at("shadow/shadow_test.go", passedShadowTest, "type circuits ") + "), err (",
 				"), t (", "), listed (", "), given (", "), labels (", "), allowed (", "), skipped (", "), checked (", "), moved (",
 				"), witnesses (" + at("shadow/shadow_test.go", passedShadowTest, "type witnesses ") + ")\n" +
-					"gnarkspect: 2 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n",
+					plainRun + "gnarkspect: 2 circuits in 1 package: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n",
 			},
 			notStdouts: []string{"result (", "error:"},
 		},

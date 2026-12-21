@@ -185,7 +185,7 @@ func TestRunAllowPassed(t *testing.T) {
 	}
 	const (
 		todo  = " To have one checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.\n"
-		count = "gnarkspect: 5 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n"
+		count = plainRun + "gnarkspect: 5 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n"
 	)
 	inTestLine := "note: example.org/target/mix: Define is in a _test.go file: inTest (" + at("mix/mix_test.go", passedMixTest, "type inTest ") + ")\n"
 	outerLine := "note: example.org/target/mix: generic, so a circuit of it needs type arguments: Outer (" + at("mix/mix.go", passedMix, "type Outer[") + ")\n"
@@ -311,7 +311,7 @@ skipped
 			name:       "the saved report of a run that named no type",
 			args:       []string{"-allow", saved},
 			code:       exitClean,
-			stdout:     []string{"0 unconstrained, 1 allowed", whole + "gnarkspect: 5 circuits in 2 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n"},
+			stdout:     []string{"0 unconstrained, 1 allowed", whole + plainRun + "gnarkspect: 5 circuits in 2 packages: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n"},
 			notStdouts: []string{"unconstrained-input:"},
 			notStderrs: []string{"saved.txt"},
 		},

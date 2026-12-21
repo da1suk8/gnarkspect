@@ -62,7 +62,8 @@ func init() {
   with. A finding is about the witness it was found with, so a circuit with
   branches wants a witness for each.
 - A circuit that is not named is checked as without `-mutate`, and so is a
-  package without the function. A key that is the name of no circuit is an
+  package without the function; the report says so under each such circuit
+  that has a summary line. A key that is the name of no circuit is an
   error, and so is `-mutate` when no package of the run has the function.
 - The solver needs the function of every hint a circuit calls. gnark registers
   its own. A hint of the module that is handed to the prover with
@@ -81,15 +82,18 @@ gnarkspect -mutate -output Quotient
 # github.com/da1suk8/gnarkspect/example
 == AllInputsUsed
 gnarkspect: gnark v0.10.0, R1CS, 3 constraints, 2 public and 1 secret inputs: 0 unconstrained; no hints
+gnarkspect: not checked for free hint outputs or free public outputs: no-witness (the package gives no witness for it)
 == OneHintOutputUnused
 gnarkspect: gnark v0.10.0, R1CS, 2 constraints, 2 public and 0 secret inputs: 0 unconstrained; 2 hint outputs: 1 unused
 unused-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" is read by no constraint and no other hint (wire 4)
 note: hint "github.com/da1suk8/gnarkspect/example.divMod" is passed to NewHint at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about, and it may be one that is not listed
 gnarkspect: witness 1 of 1: 1 hint call; 15 of 15 mutations tried: 2 accepted
 free-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod" can be 1 in place of 0 with every constraint still satisfied (inputs 15, 5)
+gnarkspect: not checked for free public outputs: no-output (no name given with -output is a public input of it)
 == OneInputUnused
 gnarkspect: gnark v0.10.0, R1CS, 2 constraints, 2 public and 1 secret inputs: 1 unconstrained; no hints
 circuit.go:37: unconstrained-input: public input "Nonce" (wire 2) appears in no constraint
+gnarkspect: not checked for free hint outputs or free public outputs: no-witness (the package gives no witness for it)
 == RemainderNotBounded
 gnarkspect: gnark v0.10.0, R1CS, 21 constraints, 3 public and 0 secret inputs: 0 unconstrained; 18 hint outputs: 0 unused
 gnarkspect: witness 1 of 1: 3 hint calls, 2 of gnark's own left as they are, "Quotient" named as an output; 71 of 71 mutations tried: 1 accepted
@@ -97,6 +101,8 @@ free-public-output: public input "Quotient" can be 2 in place of 3 for the same 
 note: hint "github.com/da1suk8/gnarkspect/example.divMod" is passed to NewHint at circuit.go:67 and circuit.go:94; a compiled system does not record which call a finding is about, and it may be one that is not listed
 == SliceOfInputs
 gnarkspect: gnark v0.10.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 unconstrained; no hints
+gnarkspect: not checked for free hint outputs or free public outputs: no-witness (the package gives no witness for it)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused hint outputs, 0 could not be checked; 2 mutated: 1 with free hint outputs, 1 with free public outputs
 ```
 
@@ -110,6 +116,12 @@ follows from it.
   many replacements were tried and accepted. Its findings follow. The last
   line of the report counts the circuits that were solved with a witness, and
   those with a finding of each kind.
+- A circuit on which one of the two checks did not run, for a reason that is
+  its own and not the run's, says so in the last lines under its summary,
+  with the reason:
+  [Checks that did not run](report.md#checks-that-did-not-run). Three
+  circuits of the example have no witness, and `OneHintOutputUnused` has no
+  public input named `Quotient`, so nothing of it was moved.
 - A `note:` line under the first finding of a circuit lists where the source
   passes the hint to `NewHint`. `divMod` is called in two places, one in each
   circuit, and both are listed under each: which call a finding is about is

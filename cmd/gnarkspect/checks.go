@@ -1,5 +1,10 @@
 package main
 
+import (
+	"fmt"
+	"strings"
+)
+
 // Which checks ran on a circuit, which did not, and why.
 //
 // A circuit of the document has one entry for each check a finding can be of,
@@ -183,4 +188,135 @@ func (c *circuitResult) mutated(mutate, witnessesFailed, public bool) (status, r
 		return statusNotRun, reasonMutateRuns
 	}
 	return statusNotRun, reasonNothingToTry
+}
+
+// What the text report says of the checks.
+//
+// The report has a line only about a check that did not run, or ran in part:
+// a check that no line names ran on every circuit that has a summary line. A
+// reason that holds for every circuit of the run is said once, after the
+// packages. A circuit has a line of its own for any other reason. A circuit
+// without a summary line was left out or did not get as far as the checks,
+// which its own lines say: no check ran on it, and it has no line here. A
+// run in which no circuit has a summary line has none of these lines.
+//
+// The lines name a check by what it finds, in the words of the line that
+// counts the circuits, and not by its id: a program that looks for an id on
+// standard output, to find the findings of the check, must not take one of
+// these lines for a finding.
+
+// checkSaid is what a check finds, as the line that counts the circuits
+// names it.
+var checkSaid = map[string]string{
+	checkInput:      "unconstrained inputs",
+	checkHint:       "unused hint outputs",
+	checkFreeHint:   "free hint outputs",
+	checkFreePublic: "free public outputs",
+}
+
+// notSound is the line a report ends its packages with. It is there once in
+// a run, so that what the report does not say is said where it is read.
+const notSound = "gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: " +
+	"https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says"
+
+// reasonSaid is a reason of a circuit as a reader is given it, after the word
+// the document has for it.
+var reasonSaid = map[string]string{
+	reasonHintsNotRead:    "the hints of the system could not be read",
+	reasonWitnessesFailed: "GnarkspectWitnesses of the package failed",
+	reasonNoWitness:       "the package gives no witness for it",
+	reasonWitnessError:    "no witness of it could be used",
+	reasonNoOutput:        "no name given with -output is a public input of it",
+	reasonNoGnarkHints:    "the run saw only calls of gnark's own hints, which -gnark-hints replaces",
+	reasonCallsNotSeen:    "its hint calls were made without the run seeing them",
+	reasonUndecided:       "a hint failed under every replacement",
+	reasonMutateRuns:      "-mutate-runs was reached before a replacement that moves a public input",
+	reasonNothingToTry:    "the library had no replacement to try",
+}
+
+// runSaid is a reason of the run, said the same way.
+var runSaid = map[string]string{
+	reasonNoMutate: "the run has no -mutate",
+	reasonNoOutput: "the run has no -output",
+}
+
+// runChecks are the checks that ran on no circuit of the run for a reason
+// that is the run's: without -mutate its two checks, and with -mutate and no
+// -output the one that moves a public input. outputs is how many names
+// -output gave.
+func runChecks(mutate bool, outputs int) []jsonCheck {
+	switch {
+	case !mutate:
+		return []jsonCheck{
+			{Check: checkFreeHint, Status: statusNotRun, Reason: reasonNoMutate},
+			{Check: checkFreePublic, Status: statusNotRun, Reason: reasonNoMutate},
+		}
+	case outputs == 0:
+		return []jsonCheck{{Check: checkFreePublic, Status: statusNotRun, Reason: reasonNoOutput}}
+	}
+	return nil
+}
+
+// checkLines are the lines about the entries that are not statusRan: one for
+// each status and reason, in the order of the first check that has them,
+// naming every check that does. notRun and inPart are how such a line starts,
+// up to what the checks find, and said gives the words of a reason. A check
+// that ran in part did so for one reason, which has words of its own.
+func checkLines(entries []jsonCheck, notRun, inPart string, said map[string]string) []string {
+	type key struct{ status, reason string }
+	var order []key
+	names := map[key][]string{}
+	for _, e := range entries {
+		if e.Status == statusRan {
+			continue
+		}
+		k := key{e.Status, e.Reason}
+		if names[k] == nil {
+			order = append(order, k)
+		}
+		names[k] = append(names[k], checkSaid[e.Check])
+	}
+	var lines []string
+	for _, k := range order {
+		start, words := notRun, said[k.reason]
+		if k.status == statusInPart {
+			start, words = inPart, "another witness of it could not be used"
+		}
+		found := names[k]
+		if n := len(found); n > 1 {
+			found = []string{strings.Join(found[:n-1], ", ") + " or " + found[n-1]}
+		}
+		line := fmt.Sprintf("gnarkspect: %s %s: %s", start, found[0], k.reason)
+		if words != "" {
+			line += " (" + words + ")"
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// checkLines are the lines of a circuit about the checks that did not run on
+// it, or ran in part, for a reason that is not the run's. run is what
+// runChecks gave.
+func (c *circuitResult) checkLines(mutate, witnessesFailed bool, run []jsonCheck) []string {
+	if c.Skipped || c.Report == nil {
+		return nil
+	}
+	ofRun := map[jsonCheck]bool{}
+	for _, e := range run {
+		ofRun[e] = true
+	}
+	var own []jsonCheck
+	for _, e := range c.checks(mutate, witnessesFailed) {
+		if !ofRun[e] {
+			own = append(own, e)
+		}
+	}
+	return checkLines(own, "not checked for", "checked in part for", reasonSaid)
+}
+
+// runLines are the lines a report has once, after its packages: the checks
+// that ran on no circuit for a reason of the run, then notSound.
+func runLines(mutate bool, outputs int) []string {
+	return append(checkLines(runChecks(mutate, outputs), "no circuit was checked for", "", runSaid), notSound)
 }
