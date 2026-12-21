@@ -68,7 +68,8 @@ as well, and it cannot be force-pushed or deleted. That is a repository
 setting and the owner's to change; it names the CI jobs one by one, so a job
 added to the workflow is not required until the owner adds it there. What
 the setting does not hold is held by this file: the verifier, the private
-check, and who merges what.
+check, and that an agent merges only what the status `who merges` leaves to
+its author.
 
 1. **One change, one branch, one pull request.** Nothing is pushed to `main`.
    A pull request is small enough to be reverted alone; a goal that needs
@@ -89,66 +90,93 @@ check, and who merges what.
    the pull request's title and whose body is written as "Writing" below
    says, not the list of the branch's commits, once all of these hold for
    the last commit:
-   every CI job passed; the private check passed, when `CLAUDE.local.md` is
-   present and names one for the files changed; the verifier has nothing
-   left. A red job is fixed in the change, never by rerunning until it
-   passes and never by changing the job.
+   every CI job passed; the status `who merges` says `author may merge`;
+   the private check passed, when `CLAUDE.local.md` is present and names one
+   for the files changed; the verifier has nothing left. A red job is fixed
+   in the change, never by rerunning until it passes and never by changing
+   the job. The status `who merges` is not a job: red, it says that the
+   pull request is the owner's and why.
 
 An agent that coordinates several changes writes none of them. It splits the
 goal, hands each piece to its own session and reads what comes back.
 
-Opened and left for the owner, never merged by an agent:
+Who merges a pull request is said by a check, not worked out from this
+file. The workflow `merge` runs `go run ./internal/pr/merge`, the program as
+it is on `main`, on what the pull request changes against its base, and
+publishes the line it prints as the status `who merges` of the last commit.
+A line that starts with `owner: ` gives the reasons, and the pull request is
+opened and left for the owner, never merged by an agent. The line is the
+rule. A pull request is not argued out of it: it is changed until the
+program prints another line, or it is left.
+
+The line starts with `owner: ` when the pull request
+
+- removes or changes a line of an existing test or of what one runs on: a
+  `*_test.go` file, or a file of `internal/circuits/`, of a `testdata/` or
+  of `example/`, that is on the base. Deleting such a file, moving it and
+  changing its mode count, and so does one that is not text. Names are
+  compared without case, which a file system may not tell apart;
+- touches what judges a change: `.github/`, `.claude/`, `scripts/`,
+  `internal/pr/` or `internal/comparerelease/`, which the verifier runs for
+  the keys and the exit status; a `.claude/` directory, or a file named
+  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`
+  or `.mcp.json`, in any directory; or, outside a `testdata/`, a `go.mod`,
+  `go.sum`, `go.work`, `go.work.sum` or `vendor/`, which decide what the
+  tests build with and which packages `go test ./...` runs. Names are
+  compared without case here too;
+- cannot be read by the program.
+
+`author may merge` says that the program found none of these. It does not
+read what follows, which the verifier judges and which leaves a pull request
+for the owner as well:
 
 - a change to a finding's key or to the exit status;
-- a change that makes an existing test ask for less, as defined below this
-  list;
-- a change to what judges a change: `.github/workflows/`,
-  `scripts/test-gnark-versions.sh`, `internal/pr/`,
-  the section "What must not change" above, this section, "Releasing" below,
-  and anything that makes the `verify` skill, the `verifier` or the pull
-  request template ask for less;
+- anything that makes an existing test ask for less without removing or
+  changing a line of it: lines added to it or to what it runs on, a new
+  test file, or code outside the tests that skips or stops them, such as an
+  `init` that ends the process. The line of the status counts the lines
+  added to tests and to what they run on, and names each file of Go
+  outside the tests whose added lines are in an `init` function or in the
+  value of a variable of the package that calls a function, or name
+  `os.Exit`, `syscall.Exit` or `runtime.Goexit` by whatever name the file
+  imports their package, and each such file that does not parse:
+  `author may merge if they ask for no less: ...`. Code can stop the tests
+  in other ways, and the verifier reads it;
+- anything else that makes the `verify` skill, the `verifier` or the pull
+  request template ask for less, such as a change to another program that
+  one of them runs;
 - a change the verifier and the author still disagree on.
 
-A change to behaviour changes what existing tests expect, and that alone
-does not send it to the owner. An existing test is everything of it that is
-on `main`: its cases, what each case runs on (a circuit, a source, the
-arguments, a witness, whether that is in the test file, in
-`internal/circuits/`, in a `testdata/` or in `example/`), how what the code
-returned is compared, and what is expected.
+An existing test is everything of it that is on `main`: its cases, what each
+case runs on (a circuit, a source, the arguments, a witness, whether that is
+in the test file, in `internal/circuits/`, in a `testdata/` or in
+`example/`), how what the code returned is compared, and what is expected.
+Lines that are only added leave it asking for no less when they are one of
+these:
 
-A change leaves an existing test asking for no less when nothing happened to
-it but these:
-
-- it checks something further: a case, an expected text, a text that must
-  not appear or a check was added, or a comparison was made stricter, and
-  nothing that was there changed. A value a case leaves out is there too: it
-  is expected as what the test takes its absence to mean, no error or no
+- they check something further: a case, an expected text, a text that must
+  not appear or a check. A value a case leaves out is there too: it is
+  expected as what the test takes its absence to mean, no error or no
   finding, and giving it a value changes it;
-- a text it expects gained lines or fields for output the pull request adds.
-  Every line and field expected before is still expected, unchanged and in
-  the same order. Each one gained is output that `README.md` or `docs/` now
-  say is printed there, and no sentence of theirs on `main` says otherwise,
-  changed by the pull request or not. An exact text also says what is not
-  printed, so a line gained where the docs have none takes a check away.
-  What counts is what their sentences say: an example of output they quote
-  says nothing of a line it does not show. The comma a JSON field gains because
-  another now follows it, and a line number that moved because lines were
-  added above the line it names, are not changes.
+- they are lines or fields that a text it expects gained for output the
+  pull request adds. Each one gained is output that `README.md` or `docs/`
+  now say is printed there, and no sentence of theirs on `main` says
+  otherwise, changed by the pull request or not. An exact text also says
+  what is not printed, so a line gained where the docs have none takes a
+  check away. What counts is what their sentences say: an example of output
+  they quote says nothing of a line it does not show.
 
-Anything else makes the test ask for less. That includes: a test or a case
-deleted or skipped; what a case runs on changed; what the code returned
-filtered or rewritten before it is compared; an expected line or field taken
-out, reworded or moved; an exact text replaced by a pattern or by a part of
-it; a text that must not appear narrowed or dropped; a number allowed to be
-more than the one it had to be.
+Any other added line makes the test ask for less. That includes a line that
+skips a test or a case or ends it early; a line or a file added to what a
+case already there runs on; a line that filters or rewrites what the code
+returned before it is compared; and a new test file that changes how the
+tests already in its package run, with a `TestMain` or an `init`.
 
-The block that `go run ./internal/pr/evidence` prints lists every hunk of
-the diff of an existing test or of what one runs on, as it was and as it is,
-and the files that are new there. Under it the pull request says of each
-which of the above it is. The verifier reads
-the diff of the tests and of what they run on against that. What the pull
-request does not place, and what the verifier cannot place, count as asking
-for less.
+The block that `go run ./internal/pr/evidence` prints shows the lines a
+pull request adds to existing tests and to what they run on, and names the
+files it adds there. Under it the pull request says of them which of these
+they are. What it does not place,
+and what the verifier cannot place, count as asking for less.
 
 Only the owner's: repository settings, and anything sent to the maintainers
 of another project.

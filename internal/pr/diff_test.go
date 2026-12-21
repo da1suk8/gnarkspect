@@ -179,6 +179,12 @@ func TestTestInput(t *testing.T) {
 		"mytestdata/a.txt":                         false,
 		"examples.go":                              false,
 		"a_test.go.txt":                            false,
+		// A file system may not tell names apart by case.
+		"pkg/Testdata/case/b.go": true,
+		"Example/circuit.go":     true,
+		"Internal/Circuits/c.go": true,
+		"a_Test.go":              true,
+		"Go.mod":                 true,
 	} {
 		if got := TestInput(path); got != want {
 			t.Errorf("TestInput(%q) = %v, want %v", path, got, want)

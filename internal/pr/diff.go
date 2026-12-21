@@ -18,6 +18,7 @@ type File struct {
 	Mode    bool // the file mode on the base is not the one on the head
 	Added   int  // lines added
 	Removed int  // lines removed or changed; -1 for a binary file
+	Stops   bool // set by MarkStops
 }
 
 // Hunk is one hunk of a file's diff. Lines[0] is its @@ line.
@@ -149,8 +150,10 @@ func Hunks(dir, base, head, path string) ([]Hunk, error) {
 
 // TestInput says whether path is a test or something tests run on: a
 // *_test.go file, a file of internal/circuits/, of a testdata/ or of
-// example/, or the go.mod that pins the gnark the tests run with.
+// example/, or the go.mod that pins the gnark the tests run with. Names are
+// compared without case, which a file system may not tell apart.
 func TestInput(path string) bool {
+	path = strings.ToLower(path)
 	return strings.HasSuffix(path, "_test.go") || path == "go.mod" ||
 		strings.HasPrefix(path, "internal/circuits/") || strings.HasPrefix(path, "example/") ||
 		strings.HasPrefix(path, "testdata/") || strings.Contains(path, "/testdata/")

@@ -428,6 +428,10 @@ func existing(root, base, head string, files []pr.File) (string, error) {
 	if len(created) > 0 {
 		b.WriteString("\nNew files: " + strings.Join(created, ", ") + ".\n")
 	}
+	if err := pr.MarkStops(root, base, head, files); err != nil {
+		return "", err
+	}
+	b.WriteString("\nWho merges, as `go run ./internal/pr/merge` says of this commit: " + pr.Line(files, nil) + "\n")
 	return b.String(), nil
 }
 

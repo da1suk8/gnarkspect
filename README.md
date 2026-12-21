@@ -214,13 +214,24 @@ in [docs/gnark-versions.md](docs/gnark-versions.md).
 go test ./...                      # against the gnark in go.mod, the oldest supported
 scripts/test-gnark-versions.sh     # the same tests and the command against every supported gnark, plus example/
 go run ./internal/comparerelease   # each call the last release's tests of the command make, answered by it and by this checkout
+go run ./internal/pr/evidence      # the "Evidence" and "Existing tests" sections of a pull request's description
+go run ./internal/pr/merge         # who merges a pull request: its author, or the owner and why
 ```
 
 CI runs the first two on every push, with one job for each gnark release. A
 second workflow runs the version script against gnark's `master` once a week
 (`scripts/test-gnark-versions.sh master`), so that a change there shows before
 it is in a release. The third is run by whoever writes or judges a change;
-its package comment says what it compares and what it does not.
+its package comment says what it compares and what it does not. The fourth
+runs the checks on the last commit and prints what a pull request pastes:
+each command with its exit status and closing lines, every hunk of an
+existing test that changed, and last, before the comment that ends the
+block, the line ``Who merges, as `go run ./internal/pr/merge` says of this
+commit: `` with what the fifth prints, `author may merge`,
+`author may merge if they ask for no less: ` and what to read, or `owner: `
+and the reasons. The workflow
+`merge` publishes that line as the status `who merges` of the commit.
+`CLAUDE.md` says what each of them is for.
 
 ## License
 
