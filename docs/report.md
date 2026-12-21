@@ -360,3 +360,61 @@ these: one for each witness, which starts with `gnarkspect: witness 1 of 2:`,
 and under it the lines of what solving the circuit with other values found.
 The last line of the report then counts those circuits too. They are in
 [hint-mutation.md](hint-mutation.md#from-the-command).
+
+## Comparing two runs
+
+`gnarkspect -compare old.json new.json` prints no report. It prints a line
+for each change from one document of `-json` to the other, then a line that
+counts them. [Comparing two runs](command.md#comparing-two-runs) has where
+this comes from, the words, and when each is said:
+
+```
+worse: check-ran-less: Bits in example.org/zkapp/circuit: free-hint-output: old ran, new not-run (no-witness)
+neither: check-reason: Bits in example.org/zkapp/circuit: free-public-output: old not-run (no-output), new not-run (no-witness)
+worse: gone-witness: Bits in example.org/zkapp/circuit: witness 1: not in the new document
+worse: gone-circuit: Legacy in example.org/zkapp/circuit
+worse: hint-checked-less: Limbs in example.org/zkapp/circuit: witness 1: hint example.org/zkapp/circuit.toLimbs: many-outputs: old 0 of 1 calls and 0 of 44 mutations, new 1 of 1 calls and 0 of 25 mutations
+worse: new-finding: Transfer in example.org/zkapp/circuit: unconstrained-input:Amount
+gnarkspect: 5 worse, 0 better, 1 neither, 0 not comparable
+```
+
+A line is made of parts with `: ` between them:
+
+- the verdict, `worse`, `better`, `neither` or `not-comparable`, and the
+  change, so that a program can match the start of a line;
+- where the change is: the circuit and its package (`Bits in
+  example.org/zkapp/circuit`), then for what `-mutate` did the witness
+  (`witness 1`) and the hint (`hint example.org/zkapp/circuit.toLimbs`). A
+  line about the exit status has none of these;
+- what changed there: the check, the key of the finding, or the reason of
+  `not_checked`;
+- what each document has, where there is something to say:
+  - `old ...`, `new ...`: the exit status, the status of a check with its
+    reason in brackets, or the calls and the mutations of its hint a reason
+    holds for;
+  - of a witness, `not in the new document` or `could not be used in the
+    new run`, and the same of the old;
+  - of a finding that is new or gone and is not counted, `allowed` or `of
+    gnark's own hint`;
+  - of a hint that is new or gone, `not checked: ` and the reasons of its
+    `not_checked`, when it has one;
+  - of a circuit that is new or gone, the reason the other document passes
+    over a type of its name: `the new document passes over a type of this
+    name: test-file`;
+  - of a part that is not comparable because a document does not have it,
+    which document that is: `the old document has no checks`, `the new
+    document has no such check`, `neither document has hints`. Another
+    part that is not comparable has `old ...`, `new ...`, as above.
+
+The line about the exit status comes first. Then the changes are in the
+order of the names of the packages, and in a package in that of the names
+of the circuits. Those of a circuit are: that it is new or gone; its
+checks, in the order the old document has them, then those only the new one
+has; its findings in the order of their keys; then what changed of its
+witnesses, in the order of their numbers: that a witness is gone or new, or
+the hints of one that both runs could use, in the order of their names,
+each with its reasons in the order the old document has them, then those
+only the new one has.
+
+The last line counts the changes of each verdict. It is there when nothing
+changed, with each count 0.

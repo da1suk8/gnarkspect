@@ -87,6 +87,13 @@
 // circuit or an -output names nothing. A value of a hint that is free on its
 // own is reported and does not change the status, like an output that nothing
 // reads.
+//
+// gnarkspect -compare old.json new.json checks nothing. It reads two
+// documents that earlier runs printed with -json and says what changed from
+// the first to the second, and whether each change is worse, better or
+// neither; -json prints that as a JSON document. Its exit status is 0 when
+// nothing is worse, 1 when something is, and 2 when the documents, or a part
+// of them, could not be compared. See compare.go.
 package main
 
 import (
@@ -153,6 +160,10 @@ type options struct {
 	mutate     bool     // solve the circuits that have a witness, with what their hints return replaced
 	outputs    []string // public inputs to move with what the hints return
 	mutateRuns int      // how many replacements to try with one witness; 0 is the library's number
+
+	// compare says that the two arguments are documents of -json, the old
+	// one first, to say what changed between; see compare.go.
+	compare bool
 }
 
 func parseFlags(args []string, stderr io.Writer) (*options, error) {
@@ -160,7 +171,8 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 	fs := flag.NewFlagSet("gnarkspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, "usage: gnarkspect [flags] [packages]\n\n"+
+		fmt.Fprint(stderr, "usage: gnarkspect [flags] [packages]\n"+
+			"       gnarkspect -compare [-json] old.json new.json\n\n"+
 			"Checks the circuits of the packages named; by default ./..., every package\n"+
 			"below the current directory. The module they are in is not modified.\n\n"+
 			"A circuit is a type with a Define(frontend.API) error method, compiled from\n"+
@@ -241,10 +253,33 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"leave the same outputs unused.")
 	fs.BoolVar(&o.json, "json", false, "print one JSON document in place of the report: every package and circuit,\n"+
 		"with the numbers of its summary line, its findings and the exit status.")
+	fs.BoolVar(&o.compare, "compare", false, "check nothing, and compare two documents that earlier runs printed with\n"+
+		"-json, given as the two arguments, the old one first: say what is worse in\n"+
+		"the new one, what is better, and what could not be compared. With -json,\n"+
+		"print that as a JSON document. The exit status is 0 when nothing is worse,\n"+
+		"1 when something is, and 2 when the documents, or a part of them, could\n"+
+		"not be compared.")
 	fs.StringVar(&o.lib, "lib", "", "gnarkspect to check with: a directory or a version.\nDefault: the one this command was built from.")
 	fs.BoolVar(&o.verbose, "x", false, "print the go commands as they are run")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	if o.compare {
+		// Nothing is checked, so no flag of a check goes with it.
+		var other string
+		fs.Visit(func(f *flag.Flag) {
+			if other == "" && f.Name != "compare" && f.Name != "json" {
+				other = f.Name
+			}
+		})
+		if other != "" {
+			return nil, fmt.Errorf("-compare reads two documents and checks nothing, so -%s does not go with it", other)
+		}
+		if fs.NArg() != 2 {
+			return nil, fmt.Errorf("-compare takes two files, the document of the old run and that of the new one, and was given %d", fs.NArg())
+		}
+		o.patterns = fs.Args()
+		return o, nil
 	}
 	o.patterns = fs.Args()
 	if len(o.patterns) == 0 {
@@ -281,6 +316,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "gnarkspect: %v\n", err)
 		}
 		return exitError
+	}
+	if o.compare {
+		code, err := compareFiles(o.patterns[0], o.patterns[1], o.json, stdout)
+		if err != nil {
+			fmt.Fprintf(stderr, "gnarkspect: %v\n", err)
+			return exitError
+		}
+		return code
 	}
 	code, err := check(o, stdout, stderr)
 	if err != nil {

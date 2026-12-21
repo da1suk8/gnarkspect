@@ -133,6 +133,9 @@ The rest of the command is in [docs/command.md](docs/command.md):
 - [JSON output](docs/command.md#json-output), for a program to read. It says
   of every circuit [which checks ran](docs/command.md#which-checks-ran) on
   it, and why one did not.
+- [Comparing two runs](docs/command.md#comparing-two-runs): what changed
+  between two documents of `-json`, what is worse and what is better, for
+  a pull request against its base.
 
 ### In CI
 
@@ -165,6 +168,50 @@ and set up Go:
   Leave `-allow` out as long as there are none.
 - For a module that is not at the root of the repository, give the step a
   `working-directory`. The file names in the report start from there.
+
+On a pull request, the report says what was checked and found on the pull
+request, not what changed from its base: that a check which ran on the base
+does not run now, that a circuit is no longer checked, that `-mutate` goes
+less far in a hint, or that a finding is gone. `-compare` says what
+changed, from two documents of `-json`: one of the base, and one of the
+pull request. It is in the command from release v0.19.0 on. A step of the
+same job, after the step `gnarkspect` in either of the forms above; it
+installs the command for itself:
+
+```yaml
+      - name: gnarkspect, against the base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.19.0
+          gnarkspect -json -allow gnarkspect.allow > "$RUNNER_TEMP/new.json" || true
+          git fetch --depth=1 origin "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          (cd "$RUNNER_TEMP/base" && gnarkspect -json -allow gnarkspect.allow > "$RUNNER_TEMP/old.json") || true
+          gnarkspect -compare "$RUNNER_TEMP/old.json" "$RUNNER_TEMP/new.json"
+```
+
+- The step fails when something is worse on the pull request than on its
+  base: a finding that is new, a check that ran less, a circuit or a
+  witness that is gone, a hint that `-mutate` went less far in, or an exit
+  status of 2 that the run of the base did not have. Each is a line that
+  starts with `worse: `. What is better, and what is neither, has a line
+  too, and does not fail the step. A part of the documents that cannot be
+  compared fails it, with a line that starts with `not-comparable: `; two
+  documents of one release from v0.18.0 on have none. The words are in
+  [Comparing two runs](docs/command.md#comparing-two-runs).
+- When the run of the base already ends with 2, a new reason for 2 on the
+  pull request has no line of its own: a package that no longer loads is
+  seen only in the circuits it had, which are gone, and an allow entry
+  that matches nothing is not seen. The step `gnarkspect` itself fails on
+  both.
+- `|| true` keeps the step going when a run has findings: the comparison is
+  what fails it. A run that ends before it has a document to print leaves
+  an empty file, and the comparison fails on that file and says so.
+- Give the two runs the same flags. Each reads the allow file of its own
+  checkout. For a module that is not at the root, `cd` into the same
+  directory under `$RUNNER_TEMP/base`.
 
 ## What it does not check
 
@@ -201,7 +248,7 @@ the replacements went, what they left out, and why.
 ## Documentation
 
 - [docs/command.md](docs/command.md) — the command: circuits that have to be
-  set up, flags, accepted findings, JSON output.
+  set up, flags, accepted findings, JSON output, comparing two runs.
 - [docs/test-file.md](docs/test-file.md) — the same check as a test file kept
   in the module, and the library calls it makes.
 - [docs/report.md](docs/report.md) — what the report prints, line by line.
