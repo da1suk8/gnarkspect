@@ -12,7 +12,7 @@ import (
 // to merge. Names are compared without case, which a file system may not
 // tell apart.
 var (
-	Judges      = []string{".github/", ".claude/", "scripts/", "internal/pr/"}
+	Judges      = []string{".github/", ".claude/", "scripts/", "internal/pr/", "internal/comparerelease/"}
 	instructing = map[string]bool{"claude.md": true, "claude.local.md": true, "agents.md": true, "gemini.md": true, ".cursorrules": true, ".mcp.json": true}
 	// building are the names of the files that decide what the tests
 	// build with and which packages `go test ./...` runs: a go.mod takes

@@ -63,7 +63,9 @@ func TestVerdict(t *testing.T) {
 			{Path: "x/TestData/go.mod", Status: 'A', Added: 1}, {Path: "Vendor/a.go", Status: 'A', Added: 1},
 			{Path: "cmd/.claude/settings.json", Status: 'A', Added: 1}, {Path: "GEMINI.md", Status: 'A', Added: 1}, {Path: ".cursorrules", Status: 'A', Added: 1},
 			{Path: "Scripts/a.sh", Status: 'A', Added: 1}, {Path: ".GitHub/workflows/x.yml", Status: 'A', Added: 1}, {Path: "Internal/PR/x.go", Status: 'A', Added: 1, Stops: true},
-		}, owner: []string{"touches what judges a change (.claude/agents/verifier.md, .claude/skills/new/SKILL.md, .github/workflows/test.yml and 31 more)"}},
+			// The comparison the verifier runs for keys and the exit status.
+			{Path: "internal/comparerelease/report.go", Status: 'M', Added: 1, Removed: 1}, {Path: "internal/comparerelease/main_test.go", Status: 'M', Removed: 3},
+		}, owner: []string{"touches what judges a change (.claude/agents/verifier.md, .claude/skills/new/SKILL.md, .github/workflows/test.yml and 33 more)"}},
 		// Code outside the tests that can skip or stop them: the verifier
 		// reads it. What tests run on counts as lines added already.
 		{name: "an init or an exit outside the tests", files: []File{
@@ -77,6 +79,7 @@ func TestVerdict(t *testing.T) {
 			{Path: "docs/CLAUDE.md.txt", Status: 'M', Removed: 1}, {Path: "example.go", Status: 'M', Removed: 1}, {Path: "scripts.go", Status: 'M', Removed: 1},
 			{Path: "internal/product/a.go", Status: 'M', Removed: 1}, {Path: "docs/go.mod.md", Status: 'A', Added: 1}, {Path: "a_test.go.txt", Status: 'D', Removed: 1},
 			{Path: "vendors/a.go", Status: 'M', Removed: 1}, {Path: "docs/vendor", Status: 'M', Removed: 1}, {Path: "internal/prose/a.go", Status: 'M', Removed: 1},
+			{Path: "internal/comparereleases/a.go", Status: 'M', Removed: 1}, {Path: "internal/comparerelease.go", Status: 'M', Removed: 1},
 		}},
 		{name: "both", files: []File{{Path: "CLAUDE.md", Status: 'M', Added: 1}, {Path: "a_test.go", Status: 'M', Removed: 2}},
 			owner: []string{"2 lines of an existing test or of what one runs on removed or changed (a_test.go)", "touches what judges a change (CLAUDE.md)"}},

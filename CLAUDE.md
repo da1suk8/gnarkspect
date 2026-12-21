@@ -115,10 +115,11 @@ The line starts with `owner: ` when the pull request
   `*_test.go` file, or a file of `internal/circuits/`, of a `testdata/` or
   of `example/`, that is on the base. Deleting such a file, moving it and
   changing its mode count, and so does one that is not text;
-- touches what judges a change: `.github/`, `.claude/`, `scripts/` or
-  `internal/pr/`; a `.claude/` directory, or a file named `CLAUDE.md`,
-  `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` or
-  `.mcp.json`, in any directory; or, outside a `testdata/`, a `go.mod`,
+- touches what judges a change: `.github/`, `.claude/`, `scripts/`,
+  `internal/pr/` or `internal/comparerelease/`, which the verifier runs for
+  the keys and the exit status; a `.claude/` directory, or a file named
+  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`
+  or `.mcp.json`, in any directory; or, outside a `testdata/`, a `go.mod`,
   `go.sum`, `go.work`, `go.work.sum` or `vendor/`, which decide what the
   tests build with and which packages `go test ./...` runs. Names are
   compared without case, which a file system may not tell apart;
@@ -136,6 +137,9 @@ for the owner as well:
   added to tests and to what they run on, and names the files outside the
   tests that add an `init` function or a call to `os.Exit` or
   `syscall.Exit`: `author may merge if they ask for no less: ...`;
+- anything else that makes the `verify` skill, the `verifier` or the pull
+  request template ask for less, such as a change to another program that
+  one of them runs;
 - a change the verifier and the author still disagree on.
 
 An existing test is everything of it that is on `main`: its cases, what each
