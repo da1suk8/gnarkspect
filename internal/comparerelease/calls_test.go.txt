@@ -88,6 +88,11 @@ func compareCheckout(rec *compareRecord) error {
 	if err != nil {
 		return err
 	}
+	// Getwd gives PWD when it names the directory, and PWD can be a link,
+	// which compareSnapshot would not walk into.
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return err
+	}
 	before, err := compareSnapshot(dir)
 	if err != nil {
 		return err

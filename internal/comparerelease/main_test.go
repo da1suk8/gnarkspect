@@ -73,6 +73,7 @@ const releasedTest = `package main
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -100,6 +101,36 @@ func TestParallel(t *testing.T) {
 }
 
 func TestNone(t *testing.T) {}
+
+// TestLink makes a call in a directory that PWD names by a link to it.
+func TestLink(t *testing.T) {
+	base := t.TempDir()
+	dir, link := filepath.Join(base, "dir"), filepath.Join(base, "link")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pwd, set := os.LookupEnv("PWD")
+	defer func() {
+		os.Chdir(wd)
+		if set {
+			os.Setenv("PWD", pwd)
+		} else {
+			os.Unsetenv("PWD")
+		}
+	}()
+	if err := os.Chdir(link); err != nil {
+		t.Fatal(err)
+	}
+	os.Setenv("PWD", link)
+	run([]string{"writes"}, io.Discard, io.Discard)
+}
 
 func Example_run() {
 	run([]string{"example"}, os.Stdout, io.Discard)
@@ -230,8 +261,8 @@ func TestCallsFile(t *testing.T) {
 			Checkout: res(1, "release [chmod]\n", ""),
 			Changed:  []string{"go.mod"}},
 	}
-	if len(recs) != 11 {
-		t.Fatalf("%d records, want 11:\n%+v", len(recs), textRecords(recs))
+	if len(recs) != 12 {
+		t.Fatalf("%d records, want 12:\n%+v", len(recs), textRecords(recs))
 	}
 	if got := textRecords(recs[:6]); !reflect.DeepEqual(got, textRecords(want)) {
 		t.Errorf("records\n%+v\nwant\n%+v", got, textRecords(want))
@@ -258,13 +289,22 @@ func TestCallsFile(t *testing.T) {
 	if len(parallel) != 4 {
 		t.Errorf("the calls of TestParallel are %v, want one for each of its four subtests", parallel)
 	}
-	if got, want := textRecords(recs[10:]), textRecords([]record{{Call: 11, Args: []string{"example"},
-		Release:  res(1, "release [example]\n", ""),
-		Checkout: res(1, "release [example]\n", "")}}); !reflect.DeepEqual(got, want) {
-		t.Errorf("the call of Example_run: %+v, want %+v", got, want)
+	if got, want := textRecords(recs[10:]), textRecords([]record{
+		{Call: 11, Args: []string{"writes"},
+			Release:  res(1, "release [writes]\n", ""),
+			Checkout: res(1, "release [writes]\n", ""),
+			Changed:  []string{"written"}},
+		{Call: 12, Args: []string{"example"},
+			Release:  res(1, "release [example]\n", ""),
+			Checkout: res(1, "release [example]\n", "")},
+	}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the calls of TestLink and Example_run: %+v, want %+v", got, want)
 	}
-	if got := tested.tests[11]; got != "Example_run" {
-		t.Errorf("call 11 was made by %q, want Example_run", got)
+	if got := tested.tests[11]; got != "TestLink" {
+		t.Errorf("call 11 was made by %q, want TestLink", got)
+	}
+	if got := tested.tests[12]; got != "Example_run" {
+		t.Errorf("call 12 was made by %q, want Example_run", got)
 	}
 
 	var stdout, stderr strings.Builder
@@ -281,7 +321,9 @@ DIFFERS TestCalls/bytes: gnarkspect bytes
     files the working tree's command changed: made
 DIFFERS TestCalls/chmod: gnarkspect chmod
     files the working tree's command changed: go.mod
-6 of 11 calls the same, made by 3 tests of v1.0.0
+DIFFERS TestLink: gnarkspect writes
+    files the working tree's command changed: written
+6 of 12 calls the same, made by 4 tests of v1.0.0
 `
 	if stdout.String() != wantOut || stderr.String() != "" {
 		t.Errorf("report printed\n%s\non stderr\n%s\nwant\n%s", stdout.String(), stderr.String(), wantOut)
