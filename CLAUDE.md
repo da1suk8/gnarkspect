@@ -55,12 +55,20 @@ not change on its own.
 
 ## From a goal to `main`
 
-The owner gives the aim: a checker that coding agents and people can both
-put to use on gnark circuits without help from its author. An agent chooses
-the next goal towards it, or takes one the owner gives, and takes it to
-`main` without waiting for a review. The owner reads `main` afterwards. The
-pull request says why this goal was the next one. "Out of scope" above is
-not chosen. What makes this safe is the order below, not the agent's care.
+The owner gives the aim: for any gnark circuit, evidence that a program
+produced and a program can read, of what was checked, what was found, and
+what was not checked and why. A person or a coding agent decides from it how
+far to trust the circuit, without help from gnarkspect's author and without
+trusting whoever wrote the circuit.
+
+An agent chooses the next goal towards it, or takes one the owner gives, and
+takes it to `main` without waiting for a review. A goal an agent chooses
+changes what a user of gnarkspect sees, or adds a test of it. A goal that
+changes how gnarkspect is developed or judged is taken when the owner gives
+it, or as "When something goes wrong twice" below says. The owner reads
+`main` afterwards. The pull request says why this goal was the next one.
+"Out of scope" above is not chosen. What makes this safe is the order below,
+not the agent's care.
 
 `main` is a protected branch. A change reaches it only through a pull
 request whose CI jobs all passed on its last commit, for the owner's account
