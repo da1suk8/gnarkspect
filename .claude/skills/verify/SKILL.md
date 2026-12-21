@@ -156,10 +156,13 @@ before the commands run; its exit status is 1 also when the two differ.
 
 ## Before asking for the verifier
 
-A verifier pass starts from nothing, and every finding costs another pass.
-The inputs below are the ones passes have broken changes with most often: 19
-of the 45 findings that were not about the wording of rules, up to December
-2026, were the change run on one of them. Try the ones that fit the
+Whether a pull request gets the verifier, and how many passes, is step 3 of
+"From a goal to `main`" in `CLAUDE.md`: at most two, and a finding that
+stops the merge in the last one closes the pull request or leaves it for the
+owner. A pass starts from nothing. The inputs below are the ones passes have
+broken changes with most often: 19 of the 45 findings that were not about
+the wording of rules, up to December 2026, were the change run on one of
+them. Try the ones that fit the
 change, on throwaway files outside the repository, after the comparison with
 the last release (`go run ./internal/comparerelease`, in the table above).
 What an input shows is

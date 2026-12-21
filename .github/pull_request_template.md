@@ -34,6 +34,8 @@
 
 ## Written and judged by
 
-<!-- Who wrote the change (for an agent, the model) and who judged it: the
-     verifier agent, the owner, or nobody yet. Name the commits the judge
-     did not read. -->
+<!-- Who wrote the change (for an agent, the model), its kind (`CLAUDE.md`,
+     step 3 of "From a goal to `main`") and who judged it: the verifier
+     agent and in how many passes, the owner, or nobody yet. Name the
+     commits the judge did not read, and list the findings that stop the
+     merge if the last pass left any. -->

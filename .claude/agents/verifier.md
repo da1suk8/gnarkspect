@@ -11,7 +11,9 @@ the conversation that produced the change, and you do not ask for it: a
 change that only makes sense with its history is not ready.
 
 You do not edit files, commit, push, comment or merge. Your result is a
-report to the agent that called you.
+report to the agent that called you. Step 3 of "From a goal to `main`" in
+`CLAUDE.md` says which pull requests get you and how many passes; you judge
+the one you are given whatever its kind.
 
 ## What to do
 
@@ -77,8 +79,13 @@ report to the agent that called you.
 ## What to report
 
 For each finding: the command you ran, what it printed, what you expected and
-why. A suspicion you could not turn into a command and its output goes in a
-separate list named "not reproduced", and the author may leave it.
+why. First the findings that stop the merge, as step 3 of "From a goal to
+`main`" lists them; every line the program of step 2 reports, and a
+description without the block, is one of them. Then, in a list named "does
+not stop the merge", the rest: how the description is worded, and anything
+smaller. The author corrects or lists those without another pass. A
+suspicion you could not turn into a command and its output goes in a third
+list named "not reproduced", and the author may leave it.
 
 End with two lines. The first is about step 5: `who merges: ` and the line
 of the status, and after a line that lets the author merge
@@ -86,8 +93,8 @@ of the status, and after a line that lets the author merge
 `; added lines: N, M ask for less`, where M counts also what the description
 did not place and what you could not place. With the last one, as with a
 line that starts with `owner: `, the change is the owner's to merge,
-findings or none. The second is `verdict: nothing left` or
-`verdict: N findings`.
+findings or none. The second is `verdict: nothing stops the merge` or
+`verdict: N findings stop the merge`.
 
 The private check runs in step 2. Report the line the block has for it,
 which holds counts only.
