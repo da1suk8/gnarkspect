@@ -18,6 +18,46 @@ toolchain for the releases that need one; later runs use the module cache. It
 fails with `GOTOOLCHAIN=local`. CI sets `GOTOOLCHAIN=auto`, which is also the
 go command's default.
 
+Other sessions run the same checks on the same machine, each in its own
+checkout. Outside CI, start the checks that take minutes through
+`scripts/in-turn.sh`, and a command that starts dozens of go commands at
+once, as the comparison with the last release does, with `-heavy`:
+
+```bash
+scripts/in-turn.sh go test ./...
+scripts/in-turn.sh scripts/test-gnark-versions.sh v0.16.0
+```
+
+It decides when the command starts and nothing else: the command, its
+output and its exit status are what they are without it, and it prints
+nothing when there is nothing to wait for. Commands started without `-heavy`
+run next to each other. A command started with `-heavy` runs next to at most
+one other such command and never next to one started without it. They are
+served in the order they asked. While a command waits, the script says so on
+standard error, with the commands it waits for. A check that waits has not
+run: waiting is not a result, and not a reason to skip the check or to start
+it without the script. The wait is not in the times of the table below and
+can be longer than the check, so start the command in the background or with
+a time limit that allows for both. The script builds the program in
+`internal/inturn` the first time it runs after that program changed, in a
+second or two. The package comment of that program says where the runs are
+written down, and that after 30 minutes of waiting a command runs next to
+whatever is running.
+
+Why two kinds, measured on the 16 processors these sessions share, while
+other sessions were working, with a comparison with the last release that
+ran up to 32 `go test` at once: three `go test ./...` at once took 174 s
+each, where one took 209 s minutes before. Next to such comparisons a
+`go test ./...` hardly moves: started with two of them it ended 150 s after
+they did, and of 14 runs that had comparisons next to them 9 were stopped by
+the ten minutes the go command gives a package, a failure that says nothing
+about the change. Two comparisons at once took 310 s each where one took
+250 s. With four comparisons and three `go test ./...` started within 150 s
+of each other and served by these rules, all seven passed, the tests 603 s
+after they were asked for and the last comparison after 1066 s; started all
+at once, the comparisons were done after 608 s and the three `go test ./...`
+were stopped.
+
 ## Doctor
 
 ```bash
