@@ -288,7 +288,8 @@ type MutatedHint struct {
 	NbPublicMutations, NbPublicTried, NbPublicUndecided       int
 	// NotChecked has an entry for each reason that left calls of the hint,
 	// or mutations of them, without a constraint asked about them, in the
-	// order the reasons are declared in. It is empty when there is none.
+	// order the reasons are declared in. It is empty, not nil, when no reason
+	// holds.
 	NotChecked []NotChecked
 }
 
@@ -323,16 +324,19 @@ const (
 	// The calls return more than 4 values. Each is replaced on its own, and
 	// no two of them together.
 	NotCheckedManyOutputs = "many-outputs"
-	// The calls return 2 to 4 values and have no input but 0. One output of a
-	// pair is moved by an input of the call, so no two are changed together.
+	// The calls return 2 to 4 values and have no input that is not 0. One
+	// output of a pair is moved by an input of the call, so no two are
+	// changed together.
 	NotCheckedNoStep = "no-nonzero-input"
-	// The calls have more than 4 different inputs that are not 0, and a pair
-	// is moved by the first 4 of them alone.
+	// The calls return 2 to 4 values and have more than 4 different inputs
+	// that are not 0. A pair is moved by the first 4 of them alone.
 	NotCheckedManyInputs = "many-inputs"
-	// MaxRuns was reached before these mutations were tried.
+	// MaxRuns, or DefaultMaxRuns when it is 0, was reached before these
+	// mutations were tried.
 	NotCheckedMaxRuns = "mutate-runs"
-	// Under these mutations a hint returned an error or panicked, so the
-	// solve ended before the constraints said anything. They are undecided.
+	// Under these mutations a hint returned an error or panicked. The solve
+	// failed in the hint, which does not say whether the constraints hold.
+	// They are undecided.
 	NotCheckedHintFailed = "hint-failed"
 	// Under these mutations the solver made no call with the inputs they are
 	// about, so nothing was replaced: a public input was moved that is an

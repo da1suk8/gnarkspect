@@ -112,6 +112,27 @@ func (c *fiveInputs) Define(api frontend.API) error {
 	return nil
 }
 
+// sixInputs gives copyAll its six inputs three times, for 1, 2 and 5 copies,
+// and holds every copy to the first input. Of the three calls, only the one
+// with 2 outputs has its pairs moved by some of the inputs alone: a call
+// with 1 output has no pair, and one with 5 has none either.
+type sixInputs struct {
+	In [6]frontend.Variable
+}
+
+func (c *sixInputs) Define(api frontend.API) error {
+	for _, n := range []int{1, 2, 5} {
+		out, err := api.Compiler().NewHint(copyAll, n, c.In[:]...)
+		if err != nil {
+			return err
+		}
+		for _, o := range out {
+			api.AssertIsEqual(o, c.In[0])
+		}
+	}
+	return nil
+}
+
 // fedBack gives IdentityHint its public input X and holds the output to X.
 // Named as an output, X cannot be moved with the output: the call is then
 // made with another input, and no call has the one the mutation is about.
@@ -438,6 +459,67 @@ func TestMutateHintsSaysHowFarEachHintWent(t *testing.T) {
 				mutations: 26, tried: 26, rejected: 5, undec: 21,
 				publicMutations: 21, publicTried: 21, publicUndecided: 21,
 				notChecked: []gnarkspect.NotChecked{notChecked(gnarkspect.NotCheckedCallNotMade, 1, 21)}}},
+		},
+		// The cases below have two reasons for one hint, which come in the
+		// order of the constants: a reason about calls before the ones about
+		// mutations, and among those, mutate-runs before hint-failed.
+		{
+			// The 5 values of the first output and 2 of the second: 18 of
+			// the 25 are left.
+			name:       "five outputs, stopped in the second",
+			circuit:    &fiveCopies{},
+			assignment: &fiveCopies{X: 3},
+			maxRuns:    7,
+			want: []covered{{hint: "copyAll", calls: 1, outputs: 5, callsTried: 1, outputsTried: 2,
+				mutations: 25, tried: 7, rejected: 7,
+				notChecked: []gnarkspect.NotChecked{
+					notChecked(gnarkspect.NotCheckedManyOutputs, 1, 0),
+					notChecked(gnarkspect.NotCheckedMaxRuns, 1, 18)}}},
+		},
+		{
+			// Every copy is 1, which has 3 other values: 2, 0 and -1. That
+			// is 3 for each of the 8 outputs, and 16 pairs for the call with
+			// 2, moved by 1, 2, 3 and 4. 5 and 6 are left out of the pairs
+			// of that call alone.
+			name:       "six inputs, in calls of 1, 2 and 5 outputs",
+			circuit:    &sixInputs{},
+			assignment: &sixInputs{In: [6]frontend.Variable{1, 2, 3, 4, 5, 6}},
+			want: []covered{{hint: "copyAll", calls: 3, outputs: 8, callsTried: 3, outputsTried: 8,
+				mutations: 40, tried: 40, rejected: 40,
+				notChecked: []gnarkspect.NotChecked{
+					notChecked(gnarkspect.NotCheckedManyOutputs, 1, 0),
+					notChecked(gnarkspect.NotCheckedManyInputs, 1, 0)}}},
+		},
+		{
+			// The 3 values of the first output and the 4 of the second, then
+			// 3 of the 16 pairs.
+			name:       "five inputs, stopped among the pairs",
+			circuit:    &fiveInputs{},
+			assignment: &fiveInputs{In: [5]frontend.Variable{1, 2, 3, 4, 5}},
+			maxRuns:    10,
+			want: []covered{{hint: "firstTwo", calls: 1, outputs: 2, callsTried: 1, outputsTried: 2,
+				mutations: 23, tried: 10, rejected: 10,
+				notChecked: []gnarkspect.NotChecked{
+					notChecked(gnarkspect.NotCheckedManyInputs, 1, 0),
+					notChecked(gnarkspect.NotCheckedMaxRuns, 1, 13)}}},
+		},
+		{
+			// IdentityHint comes first: 3 of its 5 values make the second
+			// hint fail, and nothing of OnlyThreeHint is tried.
+			name:       "a hint that fails, stopped in it",
+			circuit:    &circuits.HintFeedingHint{},
+			assignment: &circuits.HintFeedingHint{Square: 9, Preimage: 3},
+			maxRuns:    3,
+			want: []covered{
+				{hint: "IdentityHint", calls: 1, outputs: 1, callsTried: 1, outputsTried: 1,
+					mutations: 5, tried: 3, undec: 3,
+					notChecked: []gnarkspect.NotChecked{
+						notChecked(gnarkspect.NotCheckedMaxRuns, 1, 2),
+						notChecked(gnarkspect.NotCheckedHintFailed, 1, 3)}},
+				{hint: "OnlyThreeHint", calls: 1, outputs: 1,
+					mutations:  5,
+					notChecked: []gnarkspect.NotChecked{notChecked(gnarkspect.NotCheckedMaxRuns, 1, 5)}},
+			},
 		},
 		{
 			// As in TestMutateHintsCountsTheMutationsOfNamedOutputs: 17 keep

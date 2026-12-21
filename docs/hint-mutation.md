@@ -296,8 +296,8 @@ the run above:
   not be used has `error` in place of everything else.
 - The numbers are those of the witness's line. `outputs` are the names given
   with `-output` that the circuit has. `undecided` counts the replacements
-  under which a hint failed, or no call was made with the inputs they are
-  about, so that no constraint was asked.
+  under which a hint failed, or the solver made no call with the inputs they
+  are about, so that the constraints did not decide them.
 - `hints` says, for each hint the solver called, how far the replacements
   went in its calls, and what of them no constraint was asked about and why:
   [How far it went in each hint](#how-far-it-went-in-each-hint).
@@ -348,10 +348,9 @@ were tried.
   `public_tried` and `public_undecided` are the part of them that moves a
   public input named with `-output`. Those are tried after the others.
 - `not_checked` says what of the calls no constraint was asked about, and
-  why: one entry for each reason that holds, in the order of the table below,
-  with the `calls` it holds for and the `mutations` it is about. It is `[]`
-  when every replacement the library has for those calls was tried and
-  decided.
+  why: one entry for each reason of the table below that holds, in the
+  order of the table, with the `calls` it holds for and the `mutations` it
+  is about. It is `[]` when none holds.
 
 A hint call is in one object, and in one only. The `calls` of the objects
 add up to `hint_calls` and `hint_calls_not_seen`, and their `hint_outputs` to
@@ -362,11 +361,11 @@ other numbers add up to those of the witness.
 |---|---|---|
 | `no-gnark-hints` | Calls of a hint of gnark's own, left as they are without `-gnark-hints`. Nothing they returned was replaced. | 0 |
 | `calls-not-seen` | Calls the solver made without the run seeing them, so that nothing they returned was replaced. gnark v0.9.0 calls the hint of a commitment that way. | 0 |
-| `many-outputs` | Calls with more than 4 outputs. Each output was replaced on its own, and no two of them together. | 0 |
-| `no-nonzero-input` | Calls with 2 to 4 outputs and no input but 0. One output of a pair is moved by an input of the call, so no two were changed together. | 0 |
-| `many-inputs` | Calls with more than 4 different inputs that are not 0. Pairs were moved by the first 4 of them alone. | 0 |
-| `mutate-runs` | Calls with replacements that were not tried: `-mutate-runs` was reached first. | the replacements not tried |
-| `hint-failed` | Calls with replacements under which a hint returned an error or panicked, so that the solve ended before the constraints said anything. | those replacements, which are undecided |
+| `many-outputs` | Calls with more than 4 outputs. Each output is replaced on its own, and no two of them together. | 0 |
+| `no-nonzero-input` | Calls with 2 to 4 outputs and no input that is not 0. One output of a pair is moved by an input of the call, so no two are changed together. | 0 |
+| `many-inputs` | Calls with 2 to 4 outputs and more than 4 different inputs that are not 0. Pairs are moved by the first 4 of them alone. | 0 |
+| `mutate-runs` | Calls with replacements that were not tried: the run reached `-mutate-runs`, 1000 unless it is given, first. | the replacements not tried |
+| `hint-failed` | Calls with replacements under which a hint returned an error or panicked. The solve failed in the hint, which does not say whether the constraints hold. | those replacements, which are undecided |
 | `call-not-made` | Calls with replacements under which the solver made no call with the inputs they are about, so that nothing was replaced. That is a public input named with `-output` that is an input of the call, or a hint before the call that does not return the same values twice. | those replacements, which are undecided |
 
 - A reason with 0 `mutations` is about replacements that were never made.
@@ -517,17 +516,19 @@ What follows from it:
   be relied on across releases. Calls of one hint with equal inputs are
   mutated together and reported as one, and a finding has no wire id.
 - **A failed solve is sorted by what the wrappers saw**, not by the type of
-  the error: if a hint returned an error or panicked, the mutation is
-  undecided; otherwise a constraint rejected it.
+  the error: if a hint returned an error or panicked, or the solver made no
+  call with the inputs the mutation is about, the mutation is undecided;
+  otherwise a constraint rejected it.
 - **gnark's logger is turned off for the run.** The solver logs a failed solve
   as an error through the global logger, which `solver.WithLogger` does not
   reach.
 - **A hint registered under an id of its own is not seen.** v0.9.0 registers
   the commitment placeholder that way (`solver.RegisterNamedHint`), so a
-  circuit with a commitment reports `1 not seen` there. The count comes from
-  comparing the calls the wrappers saw with the hint instructions of the
-  system, id by id. `MutationReport.Hints` puts those calls under the name
-  of the function registered under the id:
+  circuit with a commitment reports `1 not seen` there.
+  `MutationReport.NbUnseen` is how many more hint instructions the system
+  has than calls the wrappers saw. `MutationReport.Hints` makes the same
+  comparison id by id, and puts the calls not seen under the name of the
+  function registered under their id:
   `frontend/cs.Bsb22CommitmentComputePlaceholder` on v0.9.0.
 
 ## gnark's own hints

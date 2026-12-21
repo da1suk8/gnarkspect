@@ -313,6 +313,22 @@ func TestRunSaysHowFarEachHintWent(t *testing.T) {
 			Mutations: 5, Tried: 5, Rejected: 5, NotChecked: none}})
 	})
 
+	t.Run("with -mutate-runs and -output", func(t *testing.T) {
+		// Score has replacements that are accepted: exit status 1.
+		got := hints(t, exitFindings, "-mutate-runs", "10", "-output", "X", "-output", "Score",
+			"-circuit", "Fed", "-circuit", "Score", "./cover")
+		// The 5 that keep the witness, rejected, then 5 of the 21 that
+		// move X, undecided as above. The other 16 were not tried.
+		compare(t, "Fed", got["Fed"][0], []jsonHint{{Hint: echo, Calls: 1, CallsTried: 1, Outputs: 1, OutputsTried: 1,
+			Mutations: 26, Tried: 10, Rejected: 5, Undecided: 5, PublicMutations: 21, PublicTried: 5, PublicUndecided: 5,
+			NotChecked: []jsonNotChecked{{Reason: "mutate-runs", Calls: 1, Mutations: 16}, {Reason: "call-not-made", Calls: 1, Mutations: 5}}}})
+		// The 5 that keep the witness, rejected, then the 5 that set Score
+		// to the output's value, accepted. The other 16 were not tried.
+		compare(t, "Score", got["Score"][0], []jsonHint{{Hint: echo, Calls: 1, CallsTried: 1, Outputs: 1, OutputsTried: 1,
+			Mutations: 26, Tried: 10, Accepted: 5, Rejected: 5, PublicMutations: 21, PublicTried: 5,
+			NotChecked: []jsonNotChecked{{Reason: "mutate-runs", Calls: 1, Mutations: 16}}}})
+	})
+
 	t.Run("with -gnark-hints", func(t *testing.T) {
 		got := hints(t, exitClean, "-gnark-hints", "-circuit", "Zero", "./cover")
 		zero := got["Zero"]
