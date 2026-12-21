@@ -168,7 +168,9 @@ change, on throwaway files outside the repository, after the comparison with
 the last release (`go run ./internal/comparerelease`, in the table above).
 What an input shows is
 fixed, or said in the docs, before the verifier is asked; the pull request
-names the inputs that were tried under "Evidence".
+names the inputs that were tried, and what each showed, under a heading of
+its own after the block of `go run ./internal/pr/evidence`, to which no line
+is added.
 
 A change to which packages and types the command reads, names or leaves out:
 
