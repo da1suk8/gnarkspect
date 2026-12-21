@@ -71,7 +71,7 @@ func TestVerdict(t *testing.T) {
 		{name: "an init or an exit outside the tests", files: []File{
 			{Path: "quiet.go", Status: 'A', Added: 5, Stops: true}, {Path: "cmd/gnarkspect/main.go", Status: 'M', Added: 1, Removed: 1, Stops: true},
 			{Path: "example/circuit.go", Status: 'M', Added: 2, Stops: true}, {Path: "new_test.go", Status: 'A', Added: 2},
-		}, added: "4 lines added to tests or to what they run on; an init function or a call that ends the process added outside the tests (quiet.go, cmd/gnarkspect/main.go)"},
+		}, added: "4 lines added to tests or to what they run on; code that runs before the tests or can end them added outside the tests (quiet.go, cmd/gnarkspect/main.go)"},
 		{name: "four of them", files: []File{
 			{Path: "CLAUDE.md", Status: 'M', Added: 1}, {Path: "go.mod", Status: 'M', Added: 1}, {Path: "go.sum", Status: 'M', Added: 1}, {Path: "scripts/a.sh", Status: 'A', Added: 1},
 		}, owner: []string{"touches what judges a change (CLAUDE.md, go.mod, go.sum and 1 more)"}},

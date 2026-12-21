@@ -84,7 +84,7 @@ func TestVerdict(t *testing.T) {
 	// tests, is named for the verifier; one in a test file counts as lines.
 	git(t, dir, "checkout", "-q", "-b", "quiet", "base")
 	commit(t, dir, "quiet.go", "package lib\n\nimport \"os\"\n\nfunc init() {\n\tif len(os.Args) > 0 {\n\t\tos.Exit(0)\n\t}\n}\n", "lib.go", "package lib\n\nfunc F() int { return 1 }\n")
-	if got, want := verdict(dir, "base", "HEAD", nil), "author may merge if they ask for no less: an init function or a call that ends the process added outside the tests (quiet.go)"; got != want {
+	if got, want := verdict(dir, "base", "HEAD", nil), "author may merge if they ask for no less: code that runs before the tests or can end them added outside the tests (quiet.go)"; got != want {
 		t.Errorf("a branch that adds an init outside the tests: %s", got)
 	}
 	git(t, dir, "checkout", "-q", "-")

@@ -431,6 +431,23 @@ func TestExisting(t *testing.T) {
 	}
 }
 
+// The line of the block names code outside the tests that runs before them
+// or can end them, as the status does.
+func TestExistingNamesStops(t *testing.T) {
+	dir := repo(t, "lib.go", "package lib\n")
+	commit(t, dir, "quiet.go", "package lib\n\nimport exit \"os\"\n\nvar _ = quiet()\n\nfunc quiet() bool { exit.Exit(0); return true }\n")
+	files, err := pr.Changed(dir, "base", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := existing(dir, "base", "HEAD", files)
+	want := "\nWho merges, as `go run ./internal/pr/merge` says of this commit: " +
+		"author may merge if they ask for no less: code that runs before the tests or can end them added outside the tests (quiet.go)\n"
+	if err != nil || !strings.HasSuffix(got, want) {
+		t.Errorf("existing: err %v\n got %s\nwant it to end with %s", err, got, want)
+	}
+}
+
 func TestDifferences(t *testing.T) {
 	printed := begin + "\n## Evidence\n\nCommit `abc`, tree `def`, go1.25.1 darwin/arm64.\n\n`go test ./...`: exit status 0, 83 s\n\n```text\n" +
 		"ok  \tgithub.com/da1suk8/gnarkspect\t12.345s\nok  \tgithub.com/da1suk8/gnarkspect/cmd/gnarkspect\t64.2s\n" +

@@ -23,10 +23,10 @@
      checked; an expected text gained lines or fields for output this pull
      request adds (name the sentence of the docs that says it is printed
      there, and every sentence the docs on `main` have about that output);
-     or anything else. Of each file it names for an `init` or a call that
-     ends the process, say what that does to the tests. Anything else, and
-     code that skips or stops a test, leaves the pull request for the owner
-     to merge (`CLAUDE.md`, "From a goal to `main`"). -->
+     or anything else. Of each file it names for code that runs before the
+     tests or can end them, say what that does to the tests. Anything
+     else, and code that skips or stops a test, leaves the pull request for
+     the owner to merge (`CLAUDE.md`, "From a goal to `main`"). -->
 
 ## Not checked
 
