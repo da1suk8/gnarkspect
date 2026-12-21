@@ -42,8 +42,11 @@ anything is run: the checks judge the tree, not the diff.
 The times are those of a machine that runs nothing else. Checks that run side
 by side slow each other, the checks of other sessions included: `go test ./...`
 has taken 200 to 370 s next to one other session's checks, and 611 s, ending
-in the go command's 10-minute limit, next to several comparisons with the
-last release.
+in the go command's 10-minute limit, next to several runs of a comparison
+script that started up to 32 `go test` at once. `go run
+./internal/comparerelease`, which replaced that script, starts one go command
+at a time: next to it, `go test ./...` took 142 s where it took 119 to 129 s
+alone, both while other sessions were working.
 
 The format check leaves out `.claude/`, where other sessions keep their
 worktrees: `gofmt -l .` reads them and `go vet` and `go test` do not. CI runs
