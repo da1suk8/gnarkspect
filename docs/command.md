@@ -84,6 +84,7 @@ of `go.mod`.
 | `-mutate` | Solve each circuit the module gives a witness for, in a function named `GnarkspectWitnesses`, and replace what its hints return: a replacement every constraint accepts is reported. A prototype; see [From the command](hint-mutation.md#from-the-command). |
 | `-output` | With `-mutate`: the name of a public input that is a result of its circuit, to be moved together with the hints. A finding about one makes the exit status 1. May be repeated. |
 | `-mutate-runs` | With `-mutate`: how many replacements to try for one witness at most. Default: 1000. |
+| `-compare` | Check nothing, and say what changed between two documents that earlier runs printed with `-json`, given as the two arguments, the old one first. Only `-json` goes with it. See [Comparing two runs](#comparing-two-runs). |
 
 ## Circuits that have to be set up
 
@@ -631,6 +632,241 @@ comes from how the command was run, `no-mutate` or `no-output` for want of
 the flag, is said there once for the run and not under each circuit. A
 circuit without a summary line has its `skipped` line or its `error:` lines
 there, and no line about checks.
+
+## Comparing two runs
+
+A report says what one run checked and found. On a pull request the
+question is also what changed from its base, and a report does not say
+that: that a check which ran on the base does not run now, that a circuit
+is no longer checked, that [`-mutate`](hint-mutation.md#from-the-command)
+went less far in a hint. A finding that the report of the pull request does
+not have may be gone because the circuit was fixed, or because less of it
+was checked. `-compare` reads two documents that earlier runs printed with
+[`-json`](#json-output), the old one first, and says what changed from the
+first to the second:
+
+```bash
+gnarkspect -json -mutate > new.json
+gnarkspect -compare old.json new.json
+```
+
+It checks nothing, and needs no module. Here a pull request on a module made
+`Transfer` forget `Amount`, deleted the circuit `Legacy`, took the witness of
+`Bits` out of `GnarkspectWitnesses`, and had the hint of `Limbs` return five
+values where it returned four. Both documents are of runs with `-mutate`:
+
+```
+worse: check-ran-less: Bits in example.org/zkapp/circuit: free-hint-output: old ran, new not-run (no-witness)
+neither: check-reason: Bits in example.org/zkapp/circuit: free-public-output: old not-run (no-output), new not-run (no-witness)
+worse: gone-witness: Bits in example.org/zkapp/circuit: witness 1: not in the new document
+worse: gone-circuit: Legacy in example.org/zkapp/circuit
+worse: hint-checked-less: Limbs in example.org/zkapp/circuit: witness 1: hint example.org/zkapp/circuit.toLimbs: many-outputs: old 0 of 1 calls and 0 of 44 mutations, new 1 of 1 calls and 0 of 25 mutations
+worse: new-finding: Transfer in example.org/zkapp/circuit: unconstrained-input:Amount
+gnarkspect: 5 worse, 0 better, 1 neither, 0 not comparable
+```
+
+The report of the new run has the finding about `Amount`, and says that
+`Bits` was not checked for free hint outputs. It says nothing of `Legacy`,
+which is not in it. Its line for the witness of `Limbs` counts 25
+replacements tried where the old one counted 44, and does not say why: with
+five outputs, no two of them are changed together
+([`many-outputs`](hint-mutation.md#how-far-it-went-in-each-hint)).
+[What it prints](report.md#comparing-two-runs) has what each line says.
+
+- The exit status is 0 when nothing is worse, 1 when something is, and 2
+  when a part of the two documents could not be compared
+  (`not-comparable`), whatever else changed.
+- A file that cannot be read, or that is not a document of `-json`, ends
+  the run with exit status 2, the reason on standard error, and nothing on
+  standard output. A document is one JSON object, alone in its file, with
+  `exit_status` and `packages`, in which no circuit of a package is there
+  twice, no witness of a circuit and no hint of a witness, and each finding
+  has a `key`, as from v0.5.0 on. A field it does
+  not know is passed over, and one of another type than a document has, as
+  `"exit_status": "1"`, makes it no document.
+- `-json` prints the difference as a JSON document:
+  [JSON of the difference](#json-of-the-difference). No other flag goes with
+  `-compare`, and the two files come after the flags.
+- A document does not say how its run was made, so compare two runs made
+  the same way, on the same packages. A run without `-mutate` has no
+  witness: compared with one that has, its witnesses are gone and the
+  checks of `-mutate` ran less. A run with `-gnark-hints` lists findings
+  about gnark's own hints that one without it does not, and a run with
+  another allow file has other findings accepted.
+
+### What is compared
+
+A thing is compared by what names it in both documents: a circuit by its
+package and its name, a check by its `check`, a finding by its `key`, a
+witness by its number, a hint by its name, and a reason of `not_checked` by
+its word. Each change is one of these, with its verdict:
+
+| `change` | Verdict | When |
+|---|---|---|
+| `exit-status` | `worse`, `better` | The `exit_status` of one document is 2 and that of the other is not: `worse` when the new one is 2. A status of 1 is the findings, which have lines of their own. |
+| `gone-circuit` | `worse` | A circuit of the old document is not in the new one. |
+| `new-circuit` | `neither` | A circuit of the new document is not in the old one. Its findings are each a `new-finding`. Its checks and its witnesses are not compared, as the old document has nothing to compare them with. |
+| `check-ran-less` | `worse` | A check of a circuit went from `ran` to `ran-in-part` or `not-run`, or from `ran-in-part` to `not-run`. |
+| `check-ran-more` | `better` | A check of a circuit went the other way. |
+| `check-reason` | `neither` | A check of a circuit has the same status and another reason. |
+| `new-finding` | `worse`, `neither` | A circuit has a finding of that key in the new document and none in the old. It is `worse` when it is counted. |
+| `gone-finding` | `better`, `neither` | A circuit has a finding of that key in the old document, and none in the new one where the new one looked for it. It is `better` when it was counted. |
+| `finding-allowed` | `neither` | The allow file accepts a finding in the new document and not in the old. |
+| `finding-not-allowed` | `neither` | The allow file accepts a finding in the old document and not in the new. |
+| `gone-witness` | `worse` | A witness that the old run could use is not in the new document, or the new run could not use it. |
+| `new-witness` | `better` | A witness that the new run could use is not in the old document, or the old run could not use it. |
+| `hint-checked-less` | `worse` | A reason of `not_checked` holds for a larger part of the calls of its hint, or of its mutations, than it did. |
+| `hint-checked-more` | `better` | A reason of `not_checked` holds for a smaller part of the calls of its hint, or of its mutations, and for a larger part of neither. |
+| `new-hint` | `neither` | The solver called a hint with a witness of the new document and not with that witness of the old. |
+| `gone-hint` | `neither` | The solver called a hint with a witness of the old document and not with that witness of the new. |
+| `checks` | `not-comparable` | One of the documents has no `checks` for a circuit both have, or no entry for one of its checks, or the status of one is a word this release does not know. Releases before v0.16.0 print no `checks`. |
+| `hints` | `not-comparable` | One of the documents has no `hints` for a witness both runs could use. Releases before v0.18.0 print no `hints`. |
+
+- A finding is counted when the last line of a report counts it: it is not
+  [accepted](#accepting-a-finding), and it is not about a hint of gnark's
+  own, unless it is a `free-public-output`. So a new `unused-hint-output` or
+  `free-hint-output` is `worse`, though it leaves the exit status of a run
+  alone. One that the allow file accepts is `neither`, and so is the change
+  when the allow file starts or stops accepting a finding: that is written
+  in the allow file, not in the circuit. The findings of a key are those of
+  the circuit and those of each witness that could be used, together, so
+  that findings of one key in several calls of a hint, or under several
+  witnesses, are one. It is counted when one of them is, and accepted when
+  each of them is.
+- The new document looked for a finding when it says that the finding's
+  check ran on the circuit, or ran in part, and, for a finding of
+  `-mutate`, when each witness the old document has it under is one the
+  new run could use. Where it did not look, a finding of the old document
+  has no line: the line about the check or the witness says what changed,
+  and so does `not-comparable` for a document without `checks`. That the
+  check ran does not say that every replacement was tried. A finding of
+  `-mutate` can be gone because the run reached `-mutate-runs` before its
+  replacement, or because that replacement is undecided now, and its hint
+  then has `mutate-runs`, `hint-failed` or `call-not-made` in `not_checked`
+  in the new document.
+- A witness is one that the run could use: one that has an `error` counts
+  as not there. It is known by its number, which is its place among those
+  of the circuit, so a witness put in before another moves it. The hints
+  of a witness that both runs could use are compared, and only those.
+- The part of its hint a reason holds for is its `calls` out of the
+  `calls` of the hint, and its `mutations` out of the `mutations` of the
+  hint, as whole numbers: 2 of 4 calls is as large a part as 4 of 8. A
+  reason that a document does not have holds there for 0 calls and 0
+  mutations, and the part of the mutations of a hint that has none is 0.
+  So a reason that holds for every call of its hint in both documents has
+  no line, however many calls there are, and a reason that is new to a
+  hint is `hint-checked-less`, as one that is gone is
+  `hint-checked-more`.
+- Not compared: the numbers of a summary line and the gnark and the system
+  of a circuit; where a finding is, its wire, its values and how many
+  findings have its key; the numbers of a witness and of a hint but through
+  the reasons; the text of `errors`; `stale_allow_entries`,
+  `outputs_not_found` and `summary`. A stale entry or an output not found
+  makes the exit status of its run 2, and the exit status is compared.
+  `passed_over` names, in the `old` or `new` of a `gone-circuit` or a
+  `new-circuit`, the reason the other document passes over a type of the
+  circuit's name in its package, as when a type's `Define` moved to a test
+  file. It is not compared otherwise.
+
+### JSON of the difference
+
+`gnarkspect -compare -json old.json new.json` prints one document. This is
+the start of the one about the pull request above:
+
+```json
+{
+	"exit_status": 1,
+	"summary": {
+		"worse": 5,
+		"better": 0,
+		"neither": 1,
+		"not_comparable": 0
+	},
+	"changes": [
+		{
+			"verdict": "worse",
+			"change": "check-ran-less",
+			"package": "example.org/zkapp/circuit",
+			"circuit": "Bits",
+			"check": "free-hint-output",
+			"old": {
+				"status": "ran"
+			},
+			"new": {
+				"status": "not-run",
+				"reason": "no-witness"
+			}
+		},
+```
+
+and two more of its changes:
+
+```json
+		{
+			"verdict": "worse",
+			"change": "hint-checked-less",
+			"package": "example.org/zkapp/circuit",
+			"circuit": "Limbs",
+			"witness": 1,
+			"hint": "example.org/zkapp/circuit.toLimbs",
+			"reason": "many-outputs",
+			"old": {
+				"calls": 0,
+				"hint_calls": 1,
+				"mutations": 0,
+				"hint_mutations": 44
+			},
+			"new": {
+				"calls": 1,
+				"hint_calls": 1,
+				"mutations": 0,
+				"hint_mutations": 25
+			}
+		},
+		{
+			"verdict": "worse",
+			"change": "new-finding",
+			"package": "example.org/zkapp/circuit",
+			"circuit": "Transfer",
+			"check": "unconstrained-input",
+			"key": "unconstrained-input:Amount",
+			"new": {
+				"allowed": false
+			}
+		}
+```
+
+- `exit_status` is the status the command exits with, as in a document of
+  a run, and `summary` counts the changes of each verdict.
+- `changes` has the changes in the order of the text, and is `[]` when
+  nothing changed.
+- `verdict` is `worse`, `better`, `neither` or `not-comparable`, and
+  `change` is a word of the table above.
+- What changed is named by those of `package`, `circuit`, `check`, `key`,
+  `witness`, `hint` and `reason` that it has: a finding has its `check` and
+  its `key`, and a reason of `not_checked` its `witness`, its `hint` and
+  the `reason`. A change of `exit-status` has none of them.
+- `old` and `new` say what each document has of what changed:
+  - of `exit-status`, the `exit_status`;
+  - of a check, its `status`, and its `reason` when it has one;
+  - of a finding, whether the allow file accepts it (`allowed`), and
+    `"in_gnark": true` when it is about a hint of gnark's own. A finding
+    that is new has no `old`, and one that is gone no `new`;
+  - of a reason of `not_checked`, the `calls` and the `mutations` it holds
+    for, and the `hint_calls` and the `hint_mutations` of its hint;
+  - of a hint that is new, `new` with its `calls`, its `mutations` and its
+    `not_checked`, and of one that is gone, `old` with the same;
+  - of a witness that is gone, `new` with its `error` when the new
+    document has it with one, and of one that is new, `old` with its
+    `error` when the old document has it with one. There is nothing
+    otherwise;
+  - of a circuit that is gone, `new` with `passed_over` and the reason the
+    new document gives for passing over a type of the circuit's name in its
+    package, when it does; of a circuit that is new, `old` with the reason
+    the old document gives. There is nothing otherwise.
+- A part that is `not-comparable` because a document does not have it has
+  `missing_in`: `old`, `new` or `both`. One whose status is a word this
+  release does not know has `old` and `new`, as a check that changed has.
 
 ## A package that does not load
 
