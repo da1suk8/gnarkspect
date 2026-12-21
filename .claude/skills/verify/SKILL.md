@@ -165,7 +165,8 @@ The inputs below are the ones passes have broken changes with most often: 19
 of the 45 findings that were not about the wording of rules, up to December
 2026, were the change run on one of them. Try the ones that fit the
 change, on throwaway files outside the repository, after the comparison with
-the last release of the table above. What an input shows is
+the last release (`go run ./internal/comparerelease`, in the table above).
+What an input shows is
 fixed, or said in the docs, before the verifier is asked; the pull request
 names the inputs that were tried under "Evidence".
 
