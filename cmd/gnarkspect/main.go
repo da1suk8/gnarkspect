@@ -246,8 +246,9 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 			return nil
 		})
 	fs.IntVar(&o.mutateRuns, "mutate-runs", 0, "how many replacements -mutate tries with one witness, each a solve of the\n"+
-		"whole system. The report says how many there were to try.\n"+
-		"Default: the library's, 1000.")
+		"whole system: this many of the ones it has for every hint call, and this\n"+
+		"many of the ones it makes from the constraints. The report says how many\n"+
+		"there were to try. Default: the library's, 1000.")
 	fs.BoolVar(&o.each, "each", false, "print every finding on a line of its own. By default the inputs whose names\n"+
 		"differ only in an index share a line, and so do the calls of a hint that\n"+
 		"leave the same outputs unused.")
@@ -1696,6 +1697,7 @@ type (
 		Outputs                                         []string
 		Mutations, Tried, Accepted, Rejected, Undecided int
 		PublicMutations, PublicTried, PublicUndecided   int
+		FromConstraints                                 *gnarkspectFromConstraints
 		Hints                                           []gnarkspectHint
 		Findings                                        []gnarkspectFree
 	}
@@ -1705,8 +1707,10 @@ type (
 		Calls, Outputs, CallsTried, OutputsTried        int
 		Mutations, Tried, Accepted, Rejected, Undecided int
 		PublicMutations, PublicTried, PublicUndecided   int
+		FromConstraints                                 *gnarkspectFromConstraints
 		NotChecked                                      []gnarkspectNotChecked
 	}
+	gnarkspectFromConstraints struct{ Mutations, Tried, Refused int }
 	gnarkspectNotChecked struct {
 		Reason           string
 		Calls, Mutations int
@@ -2328,6 +2332,22 @@ func gnarkspectSolved(c frontend.Circuit, ccs gnarkspectSystem, assignment front
 	return report, nil
 }
 
+// gnarkspectFromConstraintsOf returns the numbers of the replacements made
+// from the constraints that a report of the library, or what it has of a hint,
+// has. It returns nil for a release of the library, given with -lib, that makes
+// none and has no such numbers: such a release is run with what it knows.
+func gnarkspectFromConstraintsOf(v interface{}) *gnarkspectFromConstraints {
+	var n [3]int
+	for i, name := range []string{"NbFromConstraints", "NbFromConstraintsTried", "NbConstraintsRefused"} {
+		f := gnarkspectReflect.ValueOf(v).FieldByName(name)
+		if !f.IsValid() {
+			return nil
+		}
+		n[i] = int(f.Int())
+	}
+	return &gnarkspectFromConstraints{Mutations: n[0], Tried: n[1], Refused: n[2]}
+}
+
 // gnarkspectMutationOf turns what the library found with one witness into
 // what the command is handed: the lines the library prints for it, its
 // numbers, and its findings, the accepted ones among them.
@@ -2349,6 +2369,7 @@ func gnarkspectMutationOf(m *gnarkspectMutation, report *gnarkspectLib.MutationR
 	m.Mutations, m.Tried = report.NbMutations, report.NbTried
 	m.Accepted, m.Rejected, m.Undecided = report.NbAccepted, report.NbRejected, report.NbUndecided
 	m.PublicMutations, m.PublicTried, m.PublicUndecided = report.NbPublicMutations, report.NbPublicTried, report.NbPublicUndecided
+	m.FromConstraints = gnarkspectFromConstraintsOf(*report)
 	for _, h := range report.Hints {
 		hint := gnarkspectHint{
 			Hint:            h.Hint,
@@ -2365,6 +2386,7 @@ func gnarkspectMutationOf(m *gnarkspectMutation, report *gnarkspectLib.MutationR
 			PublicMutations: h.NbPublicMutations,
 			PublicTried:     h.NbPublicTried,
 			PublicUndecided: h.NbPublicUndecided,
+			FromConstraints: gnarkspectFromConstraintsOf(h),
 		}
 		for _, n := range h.NotChecked {
 			hint.NotChecked = append(hint.NotChecked, gnarkspectNotChecked{Reason: n.Reason, Calls: n.NbCalls, Mutations: n.NbMutations})

@@ -121,7 +121,7 @@ nothing has shown one thing, and a check that did not run has shown nothing.
 |---|---|---|
 | `unconstrained-input` | Every input the circuit declares is mentioned by a constraint, by the rules of [What counts as constrained](#what-counts-as-constrained). | That the constraints which mention an input pin it to one value. |
 | `unused-hint-output` | Every output of a hint made with `NewHint` is read by a constraint, a commitment or another hint. | That what reads an output constrains it enough. Nothing about lookup tables or batch inversion. |
-| `free-hint-output` | With the witnesses given, none of the replacements that were tried for what a hint call returned satisfied every constraint. The replacements are [the ones the library has](hint-mutation.md#changing-one-output-is-not-enough). | Anything about another value, a relation the replacements have no entry for, a branch no witness takes, a hint of gnark's own without `-gnark-hints`, or a replacement the run did not get to. |
+| `free-hint-output` | With the witnesses given, none of the replacements that were tried for what a hint call returned satisfied every constraint. The replacements are [a fixed list](hint-mutation.md#changing-one-output-is-not-enough) and [the ones made from the constraints](hint-mutation.md#replacements-made-from-the-constraints). | Anything about another value, a relation neither of the two has a replacement for, a branch no witness takes, a hint of gnark's own without `-gnark-hints`, or a replacement the run did not get to. |
 | `free-public-output` | The same, for the replacements that move a public input named with `-output` together with what a hint call returned. | The same, and anything about a result that was not named. |
 
 Which of the four ran on a circuit, and why one did not, is in the `checks`
@@ -138,8 +138,10 @@ circuit in the document as well. For each witness, its
 [`hints`](hint-mutation.md#how-far-it-went-in-each-hint) say, hint by hint,
 how many calls and outputs the replacements reached, which calls were left
 as they are as gnark's own or were not seen, which replacements the run did
-not get to or could not decide, and for which calls the library made no
-replacement of two outputs together.
+not get to or could not decide, for which calls the fixed list has no
+replacement of two outputs together, how many replacements were made from the
+constraints, or why not all of them, and how many a constraint is certain to
+refuse, which are left out.
 
 What the two checks of `-mutate` were measured to find and to miss is in
 [hint-mutation.md](hint-mutation.md#what-it-cannot-see).
