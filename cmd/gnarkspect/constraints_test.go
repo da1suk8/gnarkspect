@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,5 +281,103 @@ func TestCompareHasTheReasonsAboutTheConstraints(t *testing.T) {
 		"gnarkspect: 1 worse, 1 better, 0 neither, 0 not comparable\n"
 	if code != exitFindings || stdout != want || stderr != "" {
 		t.Errorf("exit status %d, want %d; stdout\n%s\nwant\n%s\nstderr:\n%s", code, exitFindings, stdout, want, stderr)
+	}
+}
+
+// TestCompareWithARunThatMadeNoneFromTheConstraints compares what a hint has in
+// a document of a release that makes no replacement from the constraints with
+// what it has in one of this release, for the same circuit and the same flags.
+// The numbers are those two such runs printed. docs/command.md, "Comparing two
+// runs", says which way each reason can go.
+func TestCompareWithARunThatMadeNoneFromTheConstraints(t *testing.T) {
+	const hint = "example.org/zk.d"
+	for _, c := range []struct {
+		name     string
+		old, cur string
+		code     int
+		// The verdict, the change and what the documents have; none when "".
+		want string
+	}{
+		{
+			name: "mutate-runs, the old run tried all it had",
+			old:  cmpHintOf(hint, 10, 250),
+			cur:  cmpHintOf(hint, 10, 850, cmpReason("mutate-runs", 10, 300)),
+			code: exitFindings,
+			want: "worse: hint-checked-less: mutate-runs: old 0 of 10 calls and 0 of 250 mutations, new 10 of 10 calls and 300 of 850 mutations",
+		},
+		{
+			name: "mutate-runs, neither did and the part is smaller",
+			old:  cmpHintOf(hint, 60, 1510, cmpReason("mutate-runs", 60, 1410)),
+			cur:  cmpHintOf(hint, 60, 2230, cmpReason("mutate-runs", 60, 2030)),
+			code: exitClean,
+			want: "better: hint-checked-more: mutate-runs: old 60 of 60 calls and 1410 of 1510 mutations, new 60 of 60 calls and 2030 of 2230 mutations",
+		},
+		{
+			name: "mutate-runs, neither did and the part is larger",
+			old:  cmpHintOf(hint, 10, 250, cmpReason("mutate-runs", 2, 50)),
+			cur:  cmpHintOf(hint, 10, 850, cmpReason("mutate-runs", 10, 450)),
+			code: exitFindings,
+			want: "worse: hint-checked-less: mutate-runs: old 2 of 10 calls and 50 of 250 mutations, new 10 of 10 calls and 450 of 850 mutations",
+		},
+		{
+			name: "mutate-runs, neither did and the part is the same",
+			old:  cmpHintOf(hint, 1, 17, cmpReason("mutate-runs", 1, 14)),
+			cur:  cmpHintOf(hint, 1, 17, cmpReason("mutate-runs", 1, 14)),
+			code: exitClean,
+		},
+		{
+			name: "both tried all they had",
+			old:  cmpHintOf(hint, 10, 250),
+			cur:  cmpHintOf(hint, 10, 850),
+			code: exitClean,
+		},
+		{
+			name: "hint-failed, a larger part",
+			old:  cmpHintOf(hint, 1, 12, cmpReason("hint-failed", 1, 3)),
+			cur:  cmpHintOf(hint, 1, 16, cmpReason("hint-failed", 1, 5)),
+			code: exitFindings,
+			want: "worse: hint-checked-less: hint-failed: old 1 of 1 calls and 3 of 12 mutations, new 1 of 1 calls and 5 of 16 mutations",
+		},
+		{
+			name: "hint-failed, the same part",
+			old:  cmpHintOf(hint, 1, 12, cmpReason("hint-failed", 1, 3)),
+			cur:  cmpHintOf(hint, 1, 16, cmpReason("hint-failed", 1, 4)),
+			code: exitClean,
+		},
+		{
+			name: "call-not-made, a smaller part",
+			old:  cmpHintOf(hint, 1, 57, cmpReason("call-not-made", 1, 45)),
+			cur:  cmpHintOf(hint, 1, 61, cmpReason("call-not-made", 1, 45)),
+			code: exitClean,
+			want: "better: hint-checked-more: call-not-made: old 1 of 1 calls and 45 of 57 mutations, new 1 of 1 calls and 45 of 61 mutations",
+		},
+		{
+			name: "a reason of this release alone",
+			old:  cmpHintOf(hint, 1, 32),
+			cur:  cmpHintOf(hint, 1, 56, cmpReason("many-directions", 1, 0)),
+			code: exitFindings,
+			want: "worse: hint-checked-less: many-directions: old 0 of 1 calls and 0 of 32 mutations, new 1 of 1 calls and 0 of 56 mutations",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := func(hint string) string {
+				return cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(hint))))))
+			}
+			want, worse, better := "", 0, 0
+			if c.want != "" {
+				part := strings.SplitN(c.want, ": ", 3)
+				want = part[0] + ": " + part[1] + ": X in example.org/zk: witness 1: hint " + hint + ": " + part[2] + "\n"
+				if part[0] == "worse" {
+					worse = 1
+				} else {
+					better = 1
+				}
+			}
+			want += fmt.Sprintf("gnarkspect: %d worse, %d better, 0 neither, 0 not comparable\n", worse, better)
+			code, stdout, stderr := compareIn(t, doc(c.old), doc(c.cur))
+			if code != c.code || stdout != want || stderr != "" {
+				t.Errorf("exit status %d, want %d; stdout\n%s\nwant\n%s\nstderr:\n%s", code, c.code, stdout, want, stderr)
+			}
+		})
 	}
 }

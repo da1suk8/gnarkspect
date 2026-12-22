@@ -702,12 +702,27 @@ five outputs, no two of them are changed together
   `hint-checked-less`, though more was checked. A run with another allow file has other findings accepted.
 - Releases before v0.20.0 make no replacement
   [from the constraints](hint-mutation.md#replacements-made-from-the-constraints).
-  From a run of one of them to a run of a later release, the reasons
-  `constraints-not-read`, `many-constraints` and `many-directions` are
-  `hint-checked-less` for each hint that has one, and so is `mutate-runs` for a
-  hint with more of these replacements than were tried. The exit status is then
-  1, though no less was checked. Make the old document again with the later
-  release.
+  From a run of one of them to a run of a later release with the same flags,
+  these replacements alone can make lines, though the circuit is the same:
+  - a finding that only they make is a `new-finding`;
+  - a check of `-mutate` that did not run can run because of them, which is
+    `check-ran-more`, or not run for another reason, which is `check-reason`;
+  - `constraints-not-read`, `many-constraints` and `many-directions` are never
+    in the old document, so each is `hint-checked-less` for a hint that has it;
+  - `mutate-runs`, `hint-failed` and `call-not-made` count the replacements
+    they hold for, and only the later release has these among them and among
+    the `mutations` of the hint. So the [part](#what-is-compared) of the hint
+    that one of them holds for can be larger in the new document
+    (`hint-checked-less`), smaller (`hint-checked-more`) or the same (no line).
+    For `mutate-runs` it is larger when the old run tried every replacement it
+    had for the hint and the new one did not. When neither did, it can be any
+    of the three.
+
+  Such a line does not say that the circuit changed, nor that less of it was
+  checked, and it counts for the exit status like any other. To see what
+  changed in the circuit, make the old document again with the later release.
+  Documents of releases before v0.18.0 have no `hints`, which is
+  `not-comparable` as above.
 
 ### What -compare refuses
 
