@@ -83,7 +83,7 @@ of `go.mod`.
 | `-json` | Print one JSON document in place of the report. See [JSON output](#json-output). |
 | `-mutate` | Solve each circuit the module gives a witness for, in a function named `GnarkspectWitnesses`, and replace what its hints return: a replacement every constraint accepts is reported. A prototype; see [From the command](hint-mutation.md#from-the-command). |
 | `-output` | With `-mutate`: the name of a public input that is a result of its circuit, to be moved together with the hints. A finding about one makes the exit status 1. May be repeated. |
-| `-mutate-runs` | With `-mutate`: how many replacements to try for one witness at most. Default: 1000. |
+| `-mutate-runs` | With `-mutate`: how many replacements to try for one witness at most, of the fixed ones and, apart from them, of the ones [made from the constraints](hint-mutation.md#replacements-made-from-the-constraints), so up to twice as many in all. Default: 1000. |
 | `-compare` | Check nothing, and say what changed between two documents that earlier runs printed with `-json`, given as the two arguments, the old one first. Only `-json` goes with it. See [Comparing two runs](#comparing-two-runs). |
 
 ## Circuits that have to be set up
@@ -617,7 +617,7 @@ The two checks of `-mutate` have these, looked at in this order:
 | `undecided` | Replacements were tried, and under every one a hint failed or the solver made no call with the inputs it is about, so that the constraints did not decide it. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. `hints` in `mutations` says which of the two it was, hint by hint ([`hint-failed`, `call-not-made`](hint-mutation.md#how-far-it-went-in-each-hint)). |
 | `no-gnark-hints` | Every hint call the run saw is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
 | `calls-not-seen` | Every hint call of the circuit was made without the run seeing it; `hint_calls_not_seen` counts them. |
-| `mutate-runs` | Of `free-public-output` alone: the run reached `-mutate-runs` before the first replacement that moves a public input. There are such replacements before the first one [made from the constraints](hint-mutation.md#replacements-made-from-the-constraints), and after the others that keep the witness as it is. |
+| `mutate-runs` | Of `free-public-output` alone: there are replacements that move a public input, and none of them was tried. Of the fixed ones, those that keep the witness as it is come first, and there are `-mutate-runs` or more of them. The ones [made from the constraints](hint-mutation.md#replacements-made-from-the-constraints) have runs of their own, and none that was tried moves a public input. |
 | `nothing-to-try` | The library had no replacement for what the hints of the circuit returned. No circuit is known to end here. |
 
 Where one witness of a circuit could be used and another could not, the
@@ -704,8 +704,9 @@ five outputs, no two of them are changed together
   [from the constraints](hint-mutation.md#replacements-made-from-the-constraints).
   From a run of one of them to a run of a later release, the reasons
   `constraints-not-read`, `many-constraints` and `many-directions` are
-  `hint-checked-less` for each hint that has one, and the exit status is 1,
-  though no less was checked. Make the old document again with the later
+  `hint-checked-less` for each hint that has one, and so is `mutate-runs` for a
+  hint with more of these replacements than were tried. The exit status is then
+  1, though no less was checked. Make the old document again with the later
   release.
 
 ### What -compare refuses

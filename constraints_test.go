@@ -1,6 +1,8 @@
 package gnarkspect_test
 
 import (
+	"errors"
+	"fmt"
 	"math/big"
 	"reflect"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/consensys/gnark/constraint"
 	"github.com/consensys/gnark/constraint/solver"
 	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/std/math/bits"
 	"github.com/da1suk8/gnarkspect"
 	"github.com/da1suk8/gnarkspect/internal/circuits"
 )
@@ -52,10 +55,102 @@ func multiples(_ *big.Int, inputs, outputs []*big.Int) error {
 	return nil
 }
 
+// firstCoins returns how many coins of each of the values after its first two
+// inputs make up the first input, the most of the first value that go. The
+// second is how many coins there are, or 0 for any number.
+func firstCoins(_ *big.Int, inputs, outputs []*big.Int) error {
+	n := make([]int64, len(outputs))
+	var fill func(at int, rest, coins int64) bool
+	fill = func(at int, rest, coins int64) bool {
+		if at == len(n) {
+			return rest == 0 && (inputs[1].Sign() == 0 || coins == inputs[1].Int64())
+		}
+		value := inputs[2+at].Int64()
+		for n[at] = rest / value; n[at] >= 0; n[at]-- {
+			if fill(at+1, rest-n[at]*value, coins+n[at]) {
+				return true
+			}
+		}
+		return false
+	}
+	if !fill(0, inputs[0].Int64(), 0) {
+		return errors.New("no such coins")
+	}
+	for i, o := range outputs {
+		o.SetInt64(n[i])
+	}
+	return nil
+}
+
 func constraintHints() []solver.Hint {
 	return append([]solver.Hint{
-		quads, remDiv, firstDigits, multiples, copyAll, circuits.LimbsHint, circuits.CoinsHint,
+		quads, parity, remDiv, firstDigits, multiples, copyAll, firstCoins, circuits.LimbsHint, circuits.CoinsHint,
 	}, fixtureHints...)
+}
+
+// someCoins holds the outputs of firstCoins to the amount they make up, to 8
+// bits each and, when count is set, to their number.
+type someCoins struct {
+	Amount, Count frontend.Variable `gnark:",public"`
+	of            []int
+	count         bool
+}
+
+func (c *someCoins) Define(api frontend.API) error {
+	inputs := []frontend.Variable{c.Amount, c.Count}
+	for _, value := range c.of {
+		inputs = append(inputs, value)
+	}
+	out, err := api.Compiler().NewHint(firstCoins, len(c.of), inputs...)
+	if err != nil {
+		return err
+	}
+	var amount, count frontend.Variable = 0, 0
+	for i, o := range out {
+		amount = api.Add(amount, api.Mul(o, c.of[i]))
+		count = api.Add(count, o)
+		api.ToBinary(o, 8)
+	}
+	api.AssertIsEqual(amount, c.Amount)
+	if c.count {
+		api.AssertIsEqual(count, c.Count)
+	}
+	return nil
+}
+
+// looseBits asks the hint of api.ToBinary for 8 bits of a value. hold is what
+// it does with each, by its position, in place of asserting that it is 0 or 1,
+// and added says whether it asserts that they add up to the value.
+func looseBits(hold func(api frontend.API, i int, bit frontend.Variable), added bool) func(frontend.API, frontend.Variable) error {
+	return func(api frontend.API, v frontend.Variable) error {
+		for _, h := range bits.GetHints() {
+			if !strings.HasSuffix(solver.GetHintName(h), ".nBits") {
+				continue
+			}
+			b, err := api.Compiler().NewHint(h, 8, v)
+			if err != nil {
+				return err
+			}
+			var sum frontend.Variable = 0
+			for i := range b {
+				hold(api, i, b[i])
+				sum = api.Add(sum, api.Mul(b[i], 1<<uint(i)))
+			}
+			if added {
+				api.AssertIsEqual(sum, v)
+			}
+			return nil
+		}
+		return errors.New("gnark has no hint nBits")
+	}
+}
+
+func isBoolean(api frontend.API, _ int, bit frontend.Variable) { api.AssertIsBoolean(bit) }
+
+// parity returns whether its input is odd.
+func parity(_ *big.Int, inputs, outputs []*big.Int) error {
+	outputs[0].SetUint64(uint64(inputs[0].Bit(0)))
+	return nil
 }
 
 // quartered takes a quotient and a remainder by 4 from quads and has ask put
@@ -254,49 +349,56 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 		circuit, assignment frontend.Circuit
 		outputs             []string
 		// The mutations of the circuit's own hints, how many of them were made
-		// from the constraints, and how many were accepted.
-		mutations, made, accepted int
-		want                      []string
-		notChecked                []gnarkspect.NotChecked
+		// from the constraints, how many more a constraint is certain to
+		// refuse, and how many were accepted.
+		mutations, made, refused, accepted int
+		want                               []string
+		notChecked                         []gnarkspect.NotChecked
 	}{
 		{
 			// 5 values for each output and 4 pairs that X moves. The
 			// constraint that adds the limbs up leaves one direction, which
-			// moves the low limb by 2^32 for 1 of the high one: 4 more, with
-			// 1 or -1 for either.
+			// moves the low limb by 2^32 for 1 of the high one. Of its 4
+			// steps, with 1 or -1 for either, the low limb has room for one:
+			// 5 + 2^32 is in its 40 bits, 5 - 2^32 is not, and nor is 3 by
+			// 1/2^32 more or less in the 32 bits of the high limb.
 			name:    "a low limb that is held to too many bits",
 			circuit: &circuits.WideLowLimb{}, assignment: &circuits.WideLowLimb{X: x},
-			mutations: 18, made: 4, accepted: 1,
+			mutations: 15, made: 1, refused: 3, accepted: 1,
 			want: []string{"LimbsHint[0 1] [3 5] -> [2 4294967301]"},
 		},
 		{
-			// The low limb can be 6 or 4.
+			// The low limb can be 6 or 4, and not 5 by 2^32 more or less.
 			name:    "a high limb that is held to nothing",
 			circuit: &circuits.FreeHighLimb{}, assignment: &circuits.FreeHighLimb{X: x},
-			mutations: 18, made: 4, accepted: 2,
+			mutations: 16, made: 2, refused: 2, accepted: 2,
 			want: []string{"LimbsHint[0 1] [3 5] -> [" + minusFraction(3, 1<<32) + " 6]"},
 		},
 		{
 			name:    "both limbs held to their bits",
 			circuit: &circuits.HeldLimbs{}, assignment: &circuits.HeldLimbs{X: x},
-			mutations: 18, made: 4,
+			mutations: 14, refused: 4,
 		},
 		{
 			// The 17 of PublishedQuotient, and 57 that move Twice: no value
 			// they set it to is the 6 it has. From the constraints, the
-			// quotient by 1 with the remainder by 5 and Twice by 2, the
-			// other way round, and with 1 for the remainder or for Twice.
+			// quotient less 1 with the remainder by 5 more and Twice by 2
+			// less. The other way round the remainder is -3, and with 1 for
+			// the remainder or for Twice the quotient is a fraction: 5 steps
+			// that the 8 bits of the two have no room for.
 			name:    "a result that is twice an output",
 			circuit: &circuits.DoubledQuotient{}, assignment: &circuits.DoubledQuotient{Dividend: 17, Divisor: 5, Twice: 6},
 			outputs:   []string{"Twice"},
-			mutations: 80, made: 6, accepted: 1,
+			mutations: 75, made: 1, refused: 5, accepted: 1,
 			want: []string{"DivModHint[0 1] [3 2] -> [2 7], Twice 6 -> 4"},
 		},
 		{
+			// What holds 7 below 5 multiplies bits that a hint returns, and
+			// is not used to refuse a step: the one is made, and rejected.
 			name:    "the same with the remainder held below the divisor",
 			circuit: &circuits.BoundedDoubledQuotient{}, assignment: &circuits.BoundedDoubledQuotient{Dividend: 17, Divisor: 5, Twice: 6},
 			outputs:   []string{"Twice"},
-			mutations: 80, made: 6,
+			mutations: 75, made: 1, refused: 5,
 		},
 		{
 			// Dividend is an input of the call, which is made with another
@@ -327,20 +429,23 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 		},
 		{
 			// 12 values for the outputs 2, 1 and 13 and 24 pairs. One coin of
-			// 100 less is 11 of 10 more and 10 of 1 less.
+			// 100 less is 11 of 10 more and 10 of 1 less. One more is 10 of 10
+			// too few, and the 4 steps that move the others by 1 are made of
+			// fractions.
 			name:    "three outputs that move together",
 			circuit: &circuits.AnyCoins{}, assignment: &circuits.AnyCoins{Amount: 223, Count: 16},
-			mutations: 42, made: 6, accepted: 1,
+			mutations: 37, made: 1, refused: 5, accepted: 1,
 			want: []string{"CoinsHint[0 1 2] [2 1 13] -> [1 12 3]"},
 		},
 		{
 			name:    "the same with the coins of 10 held to 10",
 			circuit: &circuits.FewestTens{}, assignment: &circuits.FewestTens{Amount: 223, Count: 16},
-			mutations: 42, made: 6,
+			mutations: 37, made: 1, refused: 5,
 		},
 		{
 			// 13 = 3⋅4 + 1 = 2⋅4 + 5, asked as K⋅(3⋅4 + 1 - 13) = 0. Of the
-			// outputs 3 and 1, 5 and 3 values, and 4 pairs.
+			// outputs 3 and 1, 5 and 3 values, and 4 pairs. 4 with -3, and
+			// the two that move the remainder by 1, do not fit in the bits.
 			name: "a relation that is multiplied by an input",
 			circuit: quarter(func(api frontend.API, c *quartered, out, _ []frontend.Variable) error {
 				api.AssertIsEqual(api.Mul(c.K, api.Sub(api.Add(api.Mul(out[0], 4), out[1]), c.X)), 0)
@@ -349,7 +454,7 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}),
 			assignment: &quartered{X: 13, K: 7},
-			mutations:  16, made: 4, accepted: 1,
+			mutations:  13, made: 1, refused: 3, accepted: 1,
 			want: []string{"quads[0 1] [3 1] -> [2 5]"},
 		},
 		{
@@ -364,12 +469,14 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}},
 			assignment: &quartered{X: 13, K: 0},
-			mutations:  16, made: 4, accepted: 1,
+			mutations:  13, made: 1, refused: 3, accepted: 1,
 			want: []string{"quads[0 1] [3 1] -> [2 5]"},
 		},
 		{
-			// What copyAll makes of the remainder is for the hint to say. Its
-			// output is held to the remainder: 3 values, all rejected.
+			// What copyAll makes of the remainder is for the hint to say, so
+			// the 4 bits of that hold nothing of the remainder itself: 4 with
+			// -3 is made, and rejected. Its output is held to the remainder: 3
+			// values, all rejected.
 			name: "a later call that is given an output",
 			circuit: quarter(func(api frontend.API, c *quartered, out, _ []frontend.Variable) error {
 				adds(api, c.X, out[0], out[1])
@@ -383,7 +490,7 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}),
 			assignment: &quartered{X: 13, K: 0},
-			mutations:  19, made: 4, accepted: 1,
+			mutations:  17, made: 2, refused: 2, accepted: 1,
 			want: []string{"quads[0 1] [3 1] -> [2 5]"},
 		},
 		{
@@ -432,7 +539,7 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}),
 			assignment: &quartered{X: 5, K: 0},
-			mutations:  10,
+			mutations:  10, refused: 4,
 		},
 		{
 			// 4 = 1⋅4 + 0. Held to one bit and to a sum of 1, the two can
@@ -446,7 +553,7 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}),
 			assignment: &quartered{X: 4, K: 0},
-			mutations:  10, made: 1, accepted: 1,
+			mutations:  10, made: 1, refused: 1, accepted: 1,
 			want: []string{"quads[0 1] [1 0] -> [0 1]"},
 		},
 		{
@@ -462,10 +569,10 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 			mutations:  16, made: 4,
 		},
 		{
-			// 2⋅3 + 3⋅1 = 9 = 2⋅0 + 3⋅3. That step moves neither output by
-			// 1, so it is not among the 4, which move the other one by 2/3
-			// or 3/2.
-			name: "a relation with no step that moves an output by 1",
+			// 2⋅3 + 3⋅1 = 9 = 2⋅0 + 3⋅3. In whole numbers the outputs move by
+			// 3 and 2 at least. The other way that is 6 and -1, and a step
+			// that moves one output by 1 moves the other by 2/3 or 3/2.
+			name: "a relation with no step of whole numbers that moves an output by 1",
 			circuit: quarter(func(api frontend.API, c *quartered, out, _ []frontend.Variable) error {
 				api.AssertIsEqual(api.Add(api.Mul(out[0], 2), api.Mul(out[1], 3)), 9)
 				api.ToBinary(out[0], 4)
@@ -473,7 +580,26 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}),
 			assignment: &quartered{X: 13, K: 0},
-			mutations:  16, made: 4,
+			mutations:  13, made: 1, refused: 5, accepted: 1,
+			want: []string{"quads[0 1] [3 1] -> [0 3]"},
+		},
+		{
+			// 40 = 2⋅20 + 3⋅0 = 2⋅17 + 3⋅2. The values 2 and 3 are inputs of
+			// the hint, and none of the 19 mutations there are without the
+			// constraints moves the outputs by 3 and 2.
+			name:    "two outputs that move by 3 and 2",
+			circuit: &someCoins{of: []int{2, 3}}, assignment: &someCoins{Amount: 40, Count: 0},
+			mutations: 20, made: 1, refused: 5, accepted: 1,
+			want: []string{"firstCoins[0 1] [20 0] -> [17 2]"},
+		},
+		{
+			// 6⋅10 + 10⋅1 + 15⋅10 = 220 = 6⋅5 + 10⋅10 + 15⋅6, 21 coins both
+			// times.
+			name:    "three outputs that move by 5, 9 and 4",
+			circuit: &someCoins{of: []int{6, 10, 15}, count: true}, assignment: &someCoins{Amount: 220, Count: 21},
+			mutations: 62, made: 1, refused: 7, accepted: 1,
+			want:       []string{"firstCoins[0 1 2] [10 1 10] -> [5 10 6]"},
+			notChecked: []gnarkspect.NotChecked{reason(gnarkspect.NotCheckedManyInputs)},
 		},
 		{
 			// Each of the two is moved with the output, and never both: 5
@@ -503,7 +629,9 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 		},
 		// Two bits do not hold 2+5 or 2-5, and the quotient is what decides
 		// whether the constraints give 2 more: with 1 or -1 for the
-		// remainder, and 1/5 for the quotient.
+		// remainder, and 1/5 for the quotient. They do unless the quotient is
+		// certain to be held to a range, by constraints that say so and not by
+		// the name of a hint it is given to.
 		{
 			name:    "a quotient that nothing holds",
 			circuit: &tight{take: loose}, assignment: &tight{Dividend: 17, Divisor: 5},
@@ -517,18 +645,103 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 				return nil
 			}},
 			assignment: &tight{Dividend: 17, Divisor: 5},
-			mutations:  17,
+			mutations:  17, refused: 2,
 		},
 		{
-			// The fraction does not fit in 200 bits either, but it could in
-			// that many of the field's 254, so the 2 are made, and rejected.
+			// 3 by 1/5 more or less is a number of 253 bits.
 			name: "a quotient that is held to 200 bits",
 			circuit: &tight{take: func(api frontend.API, q frontend.Variable) error {
 				api.ToBinary(q, 200)
 				return nil
 			}},
 			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  17, refused: 2,
+		},
+		{
+			// 5 bits of 20 - 3, which are 1, 0, 0, 0 and 1. The quotient can
+			// be 20 down to -11, so its range starts below 0.
+			name: "a quotient whose distance from 20 is held to 5 bits",
+			circuit: &tight{take: func(api frontend.API, q frontend.Variable) error {
+				api.ToBinary(api.Sub(20, q), 5)
+				return nil
+			}},
+			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  17, refused: 2,
+		},
+		{
+			// gnark's own hint gives 8 bits of the quotient, each held to 0
+			// and 1, and nothing says that they add up to it.
+			name:       "a quotient whose bits are not added up",
+			circuit:    &tight{take: looseBits(isBoolean, false)},
+			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  19, made: 2, accepted: 2,
+			want: []string{"DivModHint[0 1] [3 2] -> [" + minusFraction(3, 5) + " 3]"},
+		},
+		{
+			// They add up to the quotient, and nothing holds one to 0 and 1.
+			// The hint returns bits all the same, so the 2 are rejected. They
+			// are made: a prover could return something else.
+			name:       "a quotient whose bits are not held to 0 and 1",
+			circuit:    &tight{take: looseBits(func(frontend.API, int, frontend.Variable) {}, true)},
+			assignment: &tight{Dividend: 17, Divisor: 5},
 			mutations:  19, made: 2,
+		},
+		{
+			// The circuit works out bit⋅(1 - bit), and does nothing with it.
+			// That is 0 with the values there are, and the constraint that says
+			// so holds for any value of the bit.
+			name: "a quotient whose bits only look as if they were held",
+			circuit: &tight{take: looseBits(func(api frontend.API, _ int, bit frontend.Variable) {
+				api.Mul(bit, api.Sub(1, bit))
+			}, true)},
+			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  19, made: 2,
+		},
+		{
+			// Each is 0, 1 or 2.
+			name: "a quotient whose bits are held to other values",
+			circuit: &tight{take: looseBits(func(api frontend.API, _ int, bit frontend.Variable) {
+				api.AssertIsEqual(api.Mul(bit, api.Sub(bit, 1), api.Sub(bit, 2)), 0)
+			}, true)},
+			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  19, made: 2,
+		},
+		{
+			name: "a quotient with a last bit that is not held",
+			circuit: &tight{take: looseBits(func(api frontend.API, i int, bit frontend.Variable) {
+				if i < 7 {
+					api.AssertIsBoolean(bit)
+				}
+			}, true)},
+			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  19, made: 2,
+		},
+		{
+			// 1 for an odd quotient, plus the quotient, less 3, is held to 0
+			// and 1. For 3 that is 1, and for 4 it is 1 again. Both factors of
+			// that constraint have the bit in them, which a hint sets, so it
+			// does not say which steps it refuses: of 4 it takes 1. Nothing
+			// ties the bit to the quotient, so it can be 0 as well.
+			name: "a product with a bit that a hint sets",
+			circuit: &quartered{ask: func(api frontend.API, c *quartered, out, _ []frontend.Variable) error {
+				adds(api, c.X, out[0], out[1])
+				odd, err := api.Compiler().NewHint(parity, 1, out[0])
+				if err != nil {
+					return err
+				}
+				api.AssertIsBoolean(odd[0])
+				api.AssertIsBoolean(api.Sub(api.Add(odd[0], out[0]), 3))
+				return nil
+			}},
+			assignment: &quartered{X: 13, K: 0},
+			mutations:  19, made: 4, accepted: 2,
+			want: []string{"parity[0] [1] -> [0]", "quads[0 1] [3 1] -> [4 " + minus(3) + "]"},
+		},
+		{
+			name:       "a quotient whose bits are held and added up by hand",
+			circuit:    &tight{take: looseBits(isBoolean, true)},
+			assignment: &tight{Dividend: 17, Divisor: 5},
+			mutations:  17, refused: 2,
 		},
 		{
 			name: "a quotient that is asked whether it is 0",
@@ -566,12 +779,13 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 			},
 		},
 		{
-			// 1365 is 1 six times in base 4. Of the 15 pairs of digits, each a
-			// direction, 4 mutations; 3 values for each digit. One digit can
-			// be 5 with the next at 0.
+			// 1365 is 1 six times in base 4: 3 values for each digit. Each of
+			// the 15 pairs of digits is a direction with 4 steps. One digit can
+			// be 5 with the next at 0, and no other step leaves both digits in
+			// their 3 bits.
 			name:    "six outputs in one relation",
 			circuit: &digits{n: 6}, assignment: &digits{X: 1365},
-			mutations: 78, made: 60, accepted: 5,
+			mutations: 23, made: 5, refused: 55, accepted: 5,
 			want: []string{
 				"firstDigits[0 1] [1 1] -> [5 0]", "firstDigits[1 2] [1 1] -> [5 0]", "firstDigits[2 3] [1 1] -> [5 0]",
 				"firstDigits[3 4] [1 1] -> [5 0]", "firstDigits[4 5] [1 1] -> [5 0]",
@@ -583,7 +797,7 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 			// it alone: 6 directions of 21.
 			name:    "seven outputs in one relation",
 			circuit: &digits{n: 7}, assignment: &digits{X: 5461},
-			mutations: 45, made: 24, accepted: 6,
+			mutations: 27, made: 6, refused: 18, accepted: 6,
 			want: []string{
 				"firstDigits[0 1] [1 1] -> [5 0]", "firstDigits[1 2] [1 1] -> [5 0]", "firstDigits[2 3] [1 1] -> [5 0]",
 				"firstDigits[3 4] [1 1] -> [5 0]", "firstDigits[4 5] [1 1] -> [5 0]", "firstDigits[5 6] [1 1] -> [5 0]",
@@ -611,8 +825,12 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 	for _, b := range builders {
 		for _, c := range cases {
 			t.Run(b.name+"/"+c.name, func(t *testing.T) {
-				_, r := mutateCompiled(t, b.compile, c.circuit, c.assignment, gnarkspect.MutateOptions{Hints: constraintHints(), Outputs: c.outputs})
-				made, tried := 0, 0
+				opts := gnarkspect.MutateOptions{Hints: constraintHints(), Outputs: c.outputs}
+				ccs, r := mutateCompiled(t, b.compile, c.circuit, c.assignment, opts)
+				if leftOut := refusedByTheSolver(t, ccs, c.assignment, opts); len(leftOut) < c.refused {
+					t.Errorf("the solver was given %d steps that are left out, want at least %d", len(leftOut), c.refused)
+				}
+				made, tried, refused := 0, 0, 0
 				notChecked := []gnarkspect.NotChecked{}
 				for _, h := range r.Hints {
 					if h.InGnark() {
@@ -620,11 +838,19 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 					}
 					made += h.NbFromConstraints
 					tried += h.NbFromConstraintsTried
+					refused += h.NbConstraintsRefused
 					notChecked = append(notChecked, h.NotChecked...)
 				}
 				if r.NbMutations != c.mutations || r.NbTried != c.mutations || made != c.made || tried != c.made {
 					t.Errorf("%d of %d mutations tried, %d of %d made from the constraints; want %d, and %d made from the constraints",
 						r.NbTried, r.NbMutations, tried, made, c.mutations, c.made)
+				}
+				if refused != c.refused {
+					t.Errorf("%d not made because a constraint refuses them, want %d", refused, c.refused)
+				}
+				if r.NbFromConstraints != made || r.NbFromConstraintsTried != tried || r.NbConstraintsRefused != refused {
+					t.Errorf("the report has %d made from the constraints, %d tried and %d refused; its hints have %d, %d and %d",
+						r.NbFromConstraints, r.NbFromConstraintsTried, r.NbConstraintsRefused, made, tried, refused)
 				}
 				if r.NbAccepted != c.accepted {
 					t.Errorf("%d accepted, want %d", r.NbAccepted, c.accepted)
@@ -638,6 +864,96 @@ func TestMutateHintsMakesMutationsFromTheConstraints(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The same for more witnesses than one of each, with a public input that is
+// moved along and with the calls of gnark's own hints, whose bits other
+// constraints hold.
+func TestNoStepThatIsLeftOutIsAccepted(t *testing.T) {
+	type run struct {
+		circuit, assignment frontend.Circuit
+		opts                gnarkspect.MutateOptions
+	}
+	runs := map[string][]run{}
+	add := func(name string, circuit, assignment frontend.Circuit, outputs ...string) {
+		runs[name] = append(runs[name], run{circuit, assignment, gnarkspect.MutateOptions{Hints: constraintHints(), Outputs: outputs}})
+	}
+	for x := 0; x < 64; x += 5 {
+		add("digits", &digits{n: 3}, &digits{X: x})
+		add("one bit", &quartered{ask: func(api frontend.API, c *quartered, out, _ []frontend.Variable) error {
+			adds(api, c.X, out[0], out[1])
+			api.AssertIsBoolean(out[0])
+			return nil
+		}}, &quartered{X: x % 8, K: 0})
+		add("limbs", &circuits.HeldLimbs{}, &circuits.HeldLimbs{X: uint64(x)<<32 + uint64(x)*uint64(x)})
+		add("below 20", &tight{take: func(api frontend.API, q frontend.Variable) error {
+			api.ToBinary(api.Sub(20, q), 5)
+			api.ToBinary(api.Sub(api.Mul(q, 3), q), 7)
+			return nil
+		}}, &tight{Dividend: 4*x%84 + x%3, Divisor: 4})
+		twice := 2 * (x % 7)
+		add("a public input", &circuits.DoubledQuotient{}, &circuits.DoubledQuotient{Dividend: x, Divisor: 7, Twice: 2 * (x / 7)}, "Twice")
+		add("a public remainder", &publicRemainder{}, &publicRemainder{Dividend: x, Divisor: 7, Twice: twice}, "Twice")
+	}
+	for name, assignment := range map[string][2]frontend.Circuit{
+		"gnark's bits of limbs":      {&circuits.HeldLimbs{}, &circuits.HeldLimbs{X: uint64(3<<32 + 5)}},
+		"gnark's bits of a quotient": {&circuits.BoundedDoubledQuotient{}, &circuits.BoundedDoubledQuotient{Dividend: 17, Divisor: 5, Twice: 6}},
+	} {
+		runs[name] = append(runs[name], run{assignment[0], assignment[1], gnarkspect.MutateOptions{Hints: constraintHints(), GnarkHints: true}})
+	}
+	for _, b := range builders {
+		for name, list := range runs {
+			ccs, err := b.compile(list[0].circuit)
+			if err != nil {
+				t.Fatalf("%s, %s: compile: %v", b.name, name, err)
+			}
+			steps := 0
+			for _, r := range list {
+				steps += len(refusedByTheSolver(t, ccs, r.assignment, r.opts))
+			}
+			t.Logf("%s, %s: %d steps left out", b.name, name, steps)
+			if steps == 0 {
+				t.Errorf("%s, %s: no step is left out", b.name, name)
+			}
+		}
+	}
+}
+
+// publicRemainder publishes twice the remainder of a division.
+type publicRemainder struct {
+	Twice             frontend.Variable `gnark:",public"`
+	Dividend, Divisor frontend.Variable
+}
+
+func (c *publicRemainder) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(circuits.DivModHint, 2, c.Dividend, c.Divisor)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Add(api.Mul(out[0], c.Divisor), out[1]), c.Dividend)
+	api.AssertIsEqual(api.Mul(out[1], 2), c.Twice)
+	api.ToBinary(out[0], 6)
+	api.ToBinary(out[1], 5)
+	return nil
+}
+
+// refusedByTheSolver gives the solver every step that is left out because a
+// constraint is certain to refuse it. One that the solver accepts would be a
+// finding that nobody is told of. It returns the steps.
+func refusedByTheSolver(t *testing.T, ccs constraint.ConstraintSystem, assignment frontend.Circuit, opts gnarkspect.MutateOptions) []string {
+	t.Helper()
+	w, err := frontend.NewWitness(assignment, ecc.BN254.ScalarField())
+	if err != nil {
+		t.Fatalf("witness: %v", err)
+	}
+	leftOut, accepted, err := gnarkspect.TryRefused(ccs, w, opts)
+	if err != nil {
+		t.Fatalf("trying what is left out: %v", err)
+	}
+	for _, step := range accepted {
+		t.Errorf("left out, and the solver accepts it: %s", step)
+	}
+	return leftOut
 }
 
 // minus returns -v in the field, the way a finding holds it.
@@ -666,32 +982,95 @@ func stepsOfThree(n int) string {
 	return list(at) + " " + list(from) + " -> " + list(to)
 }
 
-// Everything there is without the constraints comes first, then what they give
-// for the witness as it is, then what they give that moves a public input. The
-// 74 of DoubledQuotient without them and the 6 with them are those of the
-// test above, and the one accepted is the second of the 6.
-func TestMutateHintsTriesTheMutationsFromTheConstraintsLast(t *testing.T) {
+// MaxRuns bounds what there is without the constraints, which is tried from the
+// first as if there was nothing else, and what the constraints give, apart from
+// each other. DoubledQuotient has 74 and 1, those of the test above.
+// All of what the constraints give here is accepted, and none of the others is.
+func TestMutateHintsHasRunsOfTheirOwnForTheConstraints(t *testing.T) {
 	for _, b := range builders {
-		for _, c := range []struct{ maxRuns, tried, accepted int }{{74, 0, 0}, {75, 1, 0}, {76, 2, 1}, {80, 6, 1}} {
-			_, r := mutateCompiled(t, b.compile, &circuits.DoubledQuotient{},
-				&circuits.DoubledQuotient{Dividend: 17, Divisor: 5, Twice: 6},
-				gnarkspect.MutateOptions{Hints: fixtureHints, Outputs: []string{"Twice"}, MaxRuns: c.maxRuns})
+		for _, c := range []struct {
+			circuit, assignment frontend.Circuit
+			outputs             []string
+			without, made       int
+		}{
+			{&circuits.DoubledQuotient{}, &circuits.DoubledQuotient{Dividend: 17, Divisor: 5, Twice: 6}, []string{"Twice"}, 74, 1},
+			{&circuits.WideLowLimb{}, &circuits.WideLowLimb{X: uint64(3<<32 + 5)}, nil, 14, 1},
+			{&digits{n: 6}, &digits{X: 1365}, nil, 18, 5},
+		} {
+			for _, maxRuns := range []int{1, 2, 4, 14, 73, 74, 75, 1000} {
+				_, r := mutateCompiled(t, b.compile, c.circuit, c.assignment,
+					gnarkspect.MutateOptions{Hints: constraintHints(), Outputs: c.outputs, MaxRuns: maxRuns})
+				without, made := c.without, c.made
+				if without > maxRuns {
+					without = maxRuns
+				}
+				if made > maxRuns {
+					made = maxRuns
+				}
+				if r.NbMutations != c.without+c.made || r.NbFromConstraints != c.made || r.NbFromConstraintsTried != made || r.NbTried != without+made || r.NbAccepted != made {
+					t.Errorf("%s, %T, %d runs: %d of %d mutations tried, %d of %d from the constraints, %d accepted; want %d of %d, %d of %d and %d",
+						b.name, c.circuit, maxRuns, r.NbTried, r.NbMutations, r.NbFromConstraintsTried, r.NbFromConstraints, r.NbAccepted,
+						without+made, c.without+c.made, made, c.made, made)
+				}
+				// The report says which of the two were cut off, when some were.
+				line := strings.SplitN(r.String(), "\n", 2)[0]
+				says := fmt.Sprintf("%d of %d mutations tried (%d of %d made from the constraints)", r.NbTried, r.NbMutations, made, c.made)
+				if r.NbTried == r.NbMutations {
+					says = fmt.Sprintf("%d of %d mutations tried:", r.NbTried, r.NbMutations)
+				}
+				if !strings.Contains(line, says) {
+					t.Errorf("%s, %T, %d runs: the report starts with %q, which does not have %q", b.name, c.circuit, maxRuns, line, says)
+				}
+			}
+		}
+	}
+}
+
+// rounds splits each of X into limbs as WideLowLimb does, whose low limb has
+// room for 2^32 more.
+type rounds struct{ X []frontend.Variable }
+
+func (c *rounds) Define(api frontend.API) error {
+	for _, x := range c.X {
+		out, err := api.Compiler().NewHint(circuits.LimbsHint, 2, x)
+		if err != nil {
+			return err
+		}
+		api.AssertIsEqual(api.Add(api.Mul(out[0], uint64(1)<<32), out[1]), x)
+		api.ToBinary(out[0], 32)
+		api.ToBinary(out[1], 40)
+	}
+	return nil
+}
+
+// A loop has more to try without the constraints than there are runs. What the
+// constraints give is tried all the same, for the calls at its end as well.
+func TestMutateHintsTriesWhatTheConstraintsGiveInALoop(t *testing.T) {
+	const n = 100
+	assignment := &rounds{X: make([]frontend.Variable, n)}
+	for i := range assignment.X {
+		assignment.X[i] = uint64(i+7)<<32 + uint64(i+3)
+	}
+	for _, b := range builders {
+		for _, maxRuns := range []int{0, 10} {
+			_, r := mutateCompiled(t, b.compile, &rounds{X: make([]frontend.Variable, n)}, assignment,
+				gnarkspect.MutateOptions{Hints: constraintHints(), MaxRuns: maxRuns})
+			tried, without := n, gnarkspect.DefaultMaxRuns
+			if maxRuns > 0 {
+				tried, without = maxRuns, maxRuns
+			}
+			if r.NbMutations <= without+n || r.NbTried != without+tried || r.NbFromConstraints != n || r.NbFromConstraintsTried != tried || r.NbAccepted != tried {
+				t.Errorf("%s, %d runs: %d of %d mutations tried, %d of %d from the constraints, %d accepted; want more than %d, %d of which and %d of %d are tried, and %d accepted",
+					b.name, maxRuns, r.NbTried, r.NbMutations, r.NbFromConstraintsTried, r.NbFromConstraints, r.NbAccepted, without+n, without+tried, tried, n, tried)
+			}
 			for _, h := range r.Hints {
 				if h.InGnark() {
 					continue
 				}
-				if h.NbFromConstraints != 6 || h.NbFromConstraintsTried != c.tried || r.NbAccepted != c.accepted {
-					t.Errorf("%s, %d runs: %d of %d from the constraints tried, %d accepted; want %d of 6 and %d",
-						b.name, c.maxRuns, h.NbFromConstraintsTried, h.NbFromConstraints, r.NbAccepted, c.tried, c.accepted)
+				if len(h.NotChecked) != 1 || h.NotChecked[0].Reason != gnarkspect.NotCheckedMaxRuns || h.NotChecked[0].NbMutations != r.NbMutations-r.NbTried {
+					t.Errorf("%s, %d runs: NotChecked = %+v, want the %d mutations that were not tried", b.name, maxRuns, h.NotChecked, r.NbMutations-r.NbTried)
 				}
 			}
-		}
-		// Without a named input, the 14 there are without the constraints
-		// come first as well.
-		_, r := mutateCompiled(t, b.compile, &circuits.WideLowLimb{}, &circuits.WideLowLimb{X: uint64(3<<32 + 5)},
-			gnarkspect.MutateOptions{Hints: constraintHints(), MaxRuns: 14})
-		if r.NbMutations != 18 || r.NbAccepted != 0 {
-			t.Errorf("%s: %d accepted in 14 of %d mutations, want none in 14 of 18", b.name, r.NbAccepted, r.NbMutations)
 		}
 	}
 }

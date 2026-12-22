@@ -135,14 +135,21 @@ follows from it.
   the check off without a word.
 - `-gnark-hints` replaces what gnark's own hints return as well, and lists
   what that finds ([gnark's own hints](#gnarks-own-hints)).
-- `-mutate-runs` is how many replacements are tried for one witness at most.
-  The default is the library's, 1000. A run that stops short says so in the
-  line of the witness: `40 of 87 mutations tried`. The fixed replacements
-  come first, the ones that move a public input named with `-output` after
-  the others. Then come the ones
-  [made from the constraints](#replacements-made-from-the-constraints), in the
-  same order. So a run that stops short may have tried none that moves a
-  public input, or none that was made from the constraints.
+- `-mutate-runs` bounds how many replacements are tried for one witness. The
+  default is the library's, 1000. It is that many of the fixed ones and, apart
+  from those, that many of the ones
+  [made from the constraints](#replacements-made-from-the-constraints): a run
+  solves the circuit at most twice as often as the number says, and once more.
+  A run that leaves some out says so in the line of the witness: `1111 of 1137
+  mutations tried (111 of 111 made from the constraints)`.
+  - Of the fixed ones the first are tried, call by call, and the ones that move
+    a public input named with `-output` after all the others. So a run may have
+    tried none of those.
+  - Of the ones made from the constraints, every hint has as many as every
+    other, and so has every call of one hint and every public input moved with
+    it, as far as there are any. What one of them leaves is for the others. A
+    circuit that calls a hint in a long loop has some tried in calls from its
+    start to its end.
 - Findings about the same outputs of one hint, in calls that were given other
   inputs, share a line, which ends with `; likewise in 2 other calls`. A
   circuit that calls a hint in a loop has one for every turn. `-each` prints
@@ -211,6 +218,9 @@ the run above:
 		"accepted": 1,
 		"rejected": 70,
 		"undecided": 0,
+		"constraint_mutations": 0,
+		"constraint_tried": 0,
+		"constraint_refused": 2,
 		"hints": [
 			{
 				"hint": "github.com/consensys/gnark/std/math/bits.nBits",
@@ -249,6 +259,7 @@ the run above:
 				"public_mutations": 54,
 				"public_tried": 54,
 				"public_undecided": 0,
+				"constraint_refused": 2,
 				"not_checked": []
 			}
 		],
@@ -302,6 +313,14 @@ the run above:
   with `-output` that the circuit has. `undecided` counts the replacements
   under which a hint failed, or the solver made no call with the inputs they
   are about, so that the constraints did not decide them.
+- `constraint_mutations` is how many of the `mutations` were
+  [made from the constraints](#replacements-made-from-the-constraints), and
+  `constraint_tried` how many of those were tried. `constraint_refused` counts
+  the steps that were left out because a constraint is certain to refuse them:
+  they are in no other number, and the solver was not asked about them. A
+  witness that could be used always has the three, 0 or not, from v0.20.0 on.
+  With `-lib` and an earlier release, which makes nothing from the constraints,
+  it has none of them.
 - `hints` says, for each hint the solver called, how far the replacements
   went in its calls, and what of them no constraint was asked about and why:
   [How far it went in each hint](#how-far-it-went-in-each-hint).
@@ -351,18 +370,16 @@ were tried.
   of the witness, for the calls of this hint. `public_mutations`,
   `public_tried` and `public_undecided` are the part of them that moves a
   public input named with `-output`.
-- `constraint_mutations` is how many of the `mutations` were
-  [made from the constraints](#replacements-made-from-the-constraints) around
-  the calls, and `constraint_tried` how many of those were tried. Each is left
-  out when it is 0. The calls of a hint without `constraint_mutations` had
-  the constraints around them read, and nothing was made from them, unless
-  `not_checked` has `no-gnark-hints`, `calls-not-seen` or
-  `constraints-not-read` for them. Above, `divMod` is such a hint. What the
-  constraints give is then among the fixed ones, is refused by one of the
-  constraints read, or is left out by the rule of
-  [How far](#replacements-made-from-the-constraints). With `-lib` and a release
-  before v0.20.0, which makes none from the constraints, there is neither
-  number nor reason.
+- `constraint_mutations`, `constraint_tried` and `constraint_refused` are the
+  three numbers of the witness, for the calls of this hint. Each is left out
+  when it is 0, and is then 0 if the witness has the three.
+- A hint with none of the three had the constraints around its calls read and
+  no step came of them, unless `not_checked` has `no-gnark-hints`,
+  `calls-not-seen`, `constraints-not-read` or `many-constraints` for them. That
+  is so when the constraints leave the outputs no way to move, when the ways
+  they leave are among the fixed replacements, and when every constraint around
+  the calls is one that is [not read](#replacements-made-from-the-constraints),
+  as those of a hash are. The numbers do not tell these apart.
 - `not_checked` says what of the calls no constraint was asked about, and
   why: one entry for each reason of the table below that holds, in the
   order of the table, with the `calls` it holds for and the `mutations` it
@@ -381,14 +398,16 @@ other numbers add up to those of the witness.
 | `no-nonzero-input` | Calls with 2 to 4 outputs and no input that is not 0. Of the fixed replacements, one output of a pair is moved by an input of the call, so no two are changed together. | 0 |
 | `many-inputs` | Calls with 2 to 4 outputs and more than 4 different inputs that are not 0. The fixed pairs are moved by the first 4 of them alone. | 0 |
 | `constraints-not-read` | Calls around which the constraints could not be read, so that no replacement was made from them. The system is not laid out the way gnark lays one out, does not give the values of the wires the calls are given, or does not have as many calls with these inputs as the solver made. A SparseR1CS system does not give the value of a wire that a lookup table or a batch inversion returned and that is in no constraint. | 0 |
-| `many-constraints` | Calls with more constraints around them than are read for one witness. Those that were read are what replacements were made from. | 0 |
+| `many-constraints` | Calls with more constraints around them than were read for them, or none that were. Replacements were made from those that were read: [How much is read](#replacements-made-from-the-constraints) says what that leaves. | 0 |
 | `many-directions` | Calls whose outputs the constraints leave more ways to move together than replacements were made for. | 0 |
-| `mutate-runs` | Calls with replacements that were not tried: the run reached `-mutate-runs`, 1000 unless it is given, first. | the replacements not tried |
+| `mutate-runs` | Calls with replacements that were not tried: there were more than `-mutate-runs`, 1000 unless it is given, of the fixed ones or of the ones made from the constraints. | the replacements not tried, of both kinds; `constraint_mutations` less `constraint_tried` is how many of them were made from the constraints |
 | `hint-failed` | Calls with replacements under which a hint returned an error or panicked. The solve failed in the hint, which does not say whether the constraints hold. | those replacements, which are undecided |
 | `call-not-made` | Calls with replacements under which the solver made no call with the inputs they are about, so that nothing was replaced. That is a public input named with `-output` that is an input of the call, or a hint before the call that does not return the same values twice. | those replacements, which are undecided |
 
 - A reason with 0 `mutations` is about replacements that were never made.
-  No number counts them, and none counts the values that the library has no
+  No number counts them. The steps of `constraint_refused` were not made
+  either, and have no reason: a constraint of the circuit answers for them. No
+  number counts the values that the library has no
   replacement for at all: those are said in
   [Changing one output is not enough](#changing-one-output-is-not-enough),
   [Replacements made from the constraints](#replacements-made-from-the-constraints)
@@ -417,8 +436,10 @@ that move a public input named in `Outputs`: a run that `MaxRuns` cut short
 may have tried none of them. `MutationReport.Hints` has a `MutatedHint` for
 each hint, with the numbers of [How far it went in each hint](#how-far-it-went-in-each-hint)
 and its `NotChecked` reasons, whose words are the constants
-`NotCheckedGnarkHints` to `NotCheckedCallNotMade`. Its `NbFromConstraints` and
-`NbFromConstraintsTried` are `constraint_mutations` and `constraint_tried`.
+`NotCheckedGnarkHints` to `NotCheckedCallNotMade`. `NbFromConstraints`,
+`NbFromConstraintsTried` and `NbConstraintsRefused`, of the report and of each
+`MutatedHint`, are `constraint_mutations`, `constraint_tried` and
+`constraint_refused`. `MutateOptions.MaxRuns` is `-mutate-runs`.
 
 ## Changing one output is not enough
 
@@ -470,15 +491,32 @@ what another hint returns when its inputs move. What a lookup table or a batch
 inversion returns is taken to be such a wire whenever it comes after the call,
 and always when a named public input is moved. One constraint that itself
 multiplies two moving values and computes no wire, as `api.AssertIsBoolean`
-makes, is not used to find a way to move: a step it refuses is left out.
+makes, is not used to find a way to move. It is asked about each step: see
+[Steps that are left out](#steps-that-are-left-out).
 
 **How much is read.** 5,000,000 terms for one witness, a term being a wire with
 its coefficient, counted once for each output the wire moves with, and at least
 once. Solving what was read counts as well. The calls share them out, calls of
 one hint with equal inputs as one: each has what is left divided by the number
-of calls left, and has as much again for each named public input. Past its
-share a call has `many-constraints`, and replacements are made from what was
-read.
+of calls left, but at least 5000, or all there are when that is less, and has as
+much again for each named public input. The hints take turns, and the calls of one hint are
+read in an order that is spread over the circuit, so that what is not read when
+the terms run out is not all of one hint or all at the end.
+
+A call that needs more than its share, or that none was left for, has
+`many-constraints`. What it gets then depends on what was read, so on the rest
+of the circuit and on its shape: a sum of 20,000 terms is one constraint of an
+R1CS system and a chain of 20,000 in a SparseR1CS one, which can be past the
+share of a call that is read in full in the other. So the same call can have
+
+- fewer replacements than in a smaller circuit, or none, when the constraint
+  that ties its outputs together was not reached;
+- more, when that one was read and one that refuses its steps was not. Those
+  are tried and rejected.
+
+Finding nothing in a call with `many-constraints` says less than finding nothing
+in a call without. A finding says as much in either: a replacement is not judged
+by what was read, and the solver has every constraint of the circuit.
 
 **Which ways to move.** The smallest: a set of outputs that can move together
 while no part of it can. When the constraints tie at most 6 outputs to each
@@ -486,23 +524,68 @@ other, every such set is found. When they tie more, one is found for each
 output that can move with outputs before it, the one with the nearest such
 outputs, and the call has `many-directions` if there may be others.
 
-**How far.** For each output that moves, the step that moves it by 1 and the
-one that moves it by -1. When more than 16 move together, this is done for the
-first 16, and the call has `many-directions`. A replacement the fixed ones have
-is not made again.
+**How far.** Both ways, up and down, along each way to move:
 
-One rule leaves some of these steps out, and no reason says so. When the fixed
-replacements have one of the steps, another one is made only if every output
-it moves by anything but 1 or -1 is not *held to bits*: taken, alone, by one of
-gnark's own hints that returns 2 values or more, and no more than half as many
-as the field has bits, as `api.ToBinary(x, 8)` has it do. The steps left out
-move such an output by a fraction of 1. With the quotient and the remainder of
-17 by 5, they are the remainder by 1 and the quotient by 1/5, a number about as
-wide as the field, which does not fit in 8 bits. What the rule can miss is a
-defect that takes such a step where the hint does not hold the output after
-all, as when the circuit calls it and asserts nothing about what it returns.
+- by the smallest step that moves every output by a whole number. With
+  `2⋅a + 3⋅b` held to a value, `a` moves by 3 and `b` by 2. A step has numbers
+  of at most a third as many bits as the field, 84 on BN254, and there is none
+  when that is not enough;
+- for each output that moves, by the step that moves it by 1. The others then
+  move by whatever goes with it, which can be a fraction, a number about as wide
+  as the field. When more than 16 move together, this is done for the first 16,
+  and the call has `many-directions`.
 
-**With a named result.** For each public input named in `MutateOptions.Outputs`
+A replacement the fixed ones have is not made again.
+
+### Steps that are left out
+
+A step is left out when a constraint that was read is certain to refuse it,
+and for no other reason. `constraint_refused` counts them. There are two kinds
+of constraint that say so.
+
+**A product of values that move with the step alone**, such as
+`b ⋅ (1 - b) == 0` with an output `b` of the call. The step says what each of
+the two factors becomes, so whether it holds is a matter of arithmetic.
+
+**A sum with wires that are held to 0 and 1**, as `api.ToBinary(x, 8)` leaves
+one: `x` is the sum of 8 wires, each times a power of 2. When `x` moves, a hint
+sets those wires anew, to what is for the hint to say. But a wire that is 0 or 1
+and stays 0 or 1 moves by one of two numbers next to each other: 0 or 1 when it
+is 0, and -1 or 0 when it is 1. Multiplied by their powers of 2 and added up,
+such moves are among the numbers of an interval, from the sum with every wire at
+0 to the sum with every wire at 1: for an `x` of 3 with 8 bits, from -3 to 252.
+A step that moves `x` by anything else is refused whatever the hint returns.
+
+- *A wire is held to 0 and 1* when a constraint of the circuit has no other
+  wire in it and holds for those two values and for no third:
+  `w ⋅ (1 - w) == 0`, `w ⋅ w == w` and any multiple of them, in either shape.
+  That the wire is 0 or 1 with the witness counts for nothing, nor does the
+  name of a hint. A circuit that calls gnark's hint for bits and forgets to
+  assert that they are bits, or that they add up, has its steps tried.
+- *All of this is modulo the field*, where a number is not above or below
+  another. The interval is its first number, reduced, and how many follow, one
+  more each time, past the largest number of the field to 0 if it comes to
+  that. A step is outside when it moves `x` by none of these numbers. The one
+  from -3 to 252 has the last 3 numbers of the field and the first 253. A
+  fifth of 1, modulo the field, is a number at least a fifth as large as the
+  field, and is not in it. With so many wires that the interval would have as
+  many numbers as the field, as the 254 bits of `api.ToBinary(x)` have on BN254,
+  nothing is outside, and no step is left out for that sum.
+- *Not every number of the interval can be made*, when the wires are not
+  multiplied by powers of 2 in a row. A step to a number that cannot is tried,
+  and rejected.
+
+Every constraint of the circuit is looked at for the wires it holds to 0 and 1,
+at no cost to the terms that are shared out. The sum they are in has to be read
+like any other constraint. So where less is read, fewer steps are left out and
+none more.
+
+`constraints_test.go` gives the solver every step that is left out in its
+circuits, and the solver refuses each.
+
+### With a named result
+
+For each public input named in `MutateOptions.Outputs`
 the same is done with that input as one more value that moves, counted among
 the 6 and the 16, and only the ways that move it and at least one output are
 used. So a result that is a constant multiple of an output, or a sum of
@@ -516,17 +599,21 @@ free-public-output: public input "Twice" can be 4 in place of 6 for the same sec
 These circuits of `internal/circuits` are there for it, each with a twin that
 has the bound the first one misses. The numbers are the same on R1CS and
 SparseR1CS, and are in `constraints_test.go` with how they come about. None of
-them has a finding without the constraints.
+them has a finding without the constraints. What refuses 7 for
+a remainder by 5 in `BoundedDoubledQuotient`, and 12 coins of 10 in
+`FewestTens`, multiplies wires that a hint sets, and is neither kind of
+constraint that [leaves a step out](#steps-that-are-left-out): the one step
+each has is tried, and rejected.
 
-| Circuit | Mutations | From the constraints | Accepted | Finding |
-|---|---|---|---|---|
-| `WideLowLimb`, X 3⋅2^32 + 5 | 18 | 4 | 1 | the limbs 2 and 2^32 + 5 |
-| `FreeHighLimb`, X 3⋅2^32 + 5 | 18 | 4 | 2 | the limbs 3 - 1/2^32 and 6 |
-| `HeldLimbs`, the same | 18 | 4 | 0 | |
-| `DoubledQuotient`, 17 / 5, `Twice` named | 80 | 6 | 1 | `Twice` 4 with 2 and 7 |
-| `BoundedDoubledQuotient`, the same | 80 | 6 | 0 | |
-| `AnyCoins`, 223 in 16 coins | 42 | 6 | 1 | 1, 12 and 3 coins of 100, 10 and 1 for 2, 1 and 13 |
-| `FewestTens`, the same | 42 | 6 | 0 | |
+| Circuit | Mutations | From the constraints | Left out | Accepted | Finding |
+|---|---|---|---|---|---|
+| `WideLowLimb`, X 3⋅2^32 + 5 | 15 | 1 | 3 | 1 | the limbs 2 and 2^32 + 5 |
+| `FreeHighLimb`, X 3⋅2^32 + 5 | 16 | 2 | 2 | 2 | the limbs 3 - 1/2^32 and 6 |
+| `HeldLimbs`, the same | 14 | 0 | 4 | 0 | |
+| `DoubledQuotient`, 17 / 5, `Twice` named | 75 | 1 | 5 | 1 | `Twice` 4 with 2 and 7 |
+| `BoundedDoubledQuotient`, the same | 75 | 1 | 5 | 0 | |
+| `AnyCoins`, 223 in 16 coins | 37 | 1 | 5 | 1 | 1, 12 and 3 coins of 100, 10 and 1 for 2, 1 and 13 |
+| `FewestTens`, the same | 37 | 1 | 5 | 0 | |
 
 ## What it cannot see
 
@@ -547,10 +634,12 @@ them has a finding without the constraints.
   moved without the other; and a result that is also an input of the hint
   whose output it pins, since moving it changes the call's inputs and the
   mutation comes out undecided.
-- **A step nobody tries.** With `2⋅a + 3⋅b == 9` the outputs 3 and 1 can be 0
-  and 3, which moves neither by 1. Of the ways the constraints leave, only the
-  steps of [How far](#replacements-made-from-the-constraints) are tried: no
-  other multiple of one, and no sum of two.
+- **A step nobody tries.** Of the ways the constraints leave, only the steps of
+  [How far](#replacements-made-from-the-constraints) are tried: no other
+  multiple of one, and no sum of two. With `2⋅a + 3⋅b == 40` the outputs 20 and
+  0 can be 17 and 2, which is tried, and 14 and 4, which is not. In a circuit
+  that refuses the first for a reason of its own and not the second, nothing is
+  found.
 - **What the constraints were not read for**: a relation between outputs that
   goes through a hash, another hint, a lookup table or a batch inversion, one
   that ties the outputs of calls with different inputs, and what lies past
@@ -708,7 +797,6 @@ mutations.
   the command lists every `free-hint-output` and fails on none.
 - A key has the hint and the outputs, not the call: an entry of the allow
   file accepts those outputs wherever the circuit calls the hint.
-- The steps tried along a way to move are those that move an output by 1.
-  The bounds the constraints put on the outputs are not read, which could say
-  what other steps would fit in them.
+- What the constraints hold an output to is used to leave steps out, and not
+  yet to choose them: how far along a way to move there is still room.
 - An output that nothing reads is reported by both checks.

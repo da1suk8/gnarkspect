@@ -39,8 +39,7 @@ const CheckFreeHintOutput = "free-hint-output"
 // that is a soundness defect: nothing tells the verifier the two apart.
 const CheckFreePublicOutput = "free-public-output"
 
-// DefaultMaxRuns is how many mutations MutateHints tries when MutateOptions
-// does not say.
+// DefaultMaxRuns is what MutateOptions.MaxRuns is when it is not set.
 const DefaultMaxRuns = 1000
 
 const (
@@ -75,8 +74,12 @@ type MutateOptions struct {
 	// this is how to look for that.
 	GnarkHints bool
 	// MaxRuns bounds how many mutations are tried; each one is a solve of the
-	// whole system. 0 means DefaultMaxRuns. The report says how many
-	// mutations there were, so a run that stopped short shows.
+	// whole system. It bounds two kinds, each on its own: the ones MutateHints
+	// has for every call, and the ones it makes from the constraints around
+	// the calls. So there are twice as many solves at most, and a circuit
+	// with many calls has mutations of both kinds tried. 0 means
+	// DefaultMaxRuns. The report says how many mutations there were, so a run
+	// that stopped short shows.
 	MaxRuns int
 	// Outputs names the public inputs that are results of the circuit: values
 	// the prover computes and the verifier reads, rather than values the
@@ -229,6 +232,12 @@ type MutationReport struct {
 	// many were tried. They differ when MaxRuns was reached.
 	NbMutations int
 	NbTried     int
+	// NbFromConstraints and NbFromConstraintsTried are the part of the two
+	// that was made from the constraints around the calls, which MaxRuns
+	// bounds apart from the others. NbConstraintsRefused is how many more of
+	// those there would have been, had a constraint not been certain to refuse
+	// them; see MutatedHint.
+	NbFromConstraints, NbFromConstraintsTried, NbConstraintsRefused int
 	// A mutation that was tried is accepted when the system is still solved,
 	// rejected when a constraint fails, and undecided when a hint returned an
 	// error or panicked on what the mutation made of its inputs. An honest
@@ -244,10 +253,10 @@ type MutationReport struct {
 	// Outputs is empty.
 	//
 	// Of the kinds MutateHints has for every call, the mutations that keep
-	// the witness as it is are tried first, and of those made from the
-	// constraints, which come after all of them, as well. A run that MaxRuns
-	// cut short may therefore have tried none that moves a public input, and
-	// then says nothing about the inputs named in Outputs.
+	// the witness as it is are tried first. A run that MaxRuns cut short may
+	// therefore have tried none of them that moves a public input. When there
+	// is none among those made from the constraints either, it says nothing
+	// about the inputs named in Outputs.
 	NbPublicMutations int
 	NbPublicTried     int
 	NbPublicUndecided int
@@ -290,11 +299,15 @@ type MutatedHint struct {
 	NbPublicMutations, NbPublicTried, NbPublicUndecided       int
 	// NbFromConstraints counts, among NbMutations, those made from the
 	// constraints around the calls, which the fixed kinds do not have, and
-	// NbFromConstraintsTried the ones of them that were tried. When
-	// NbFromConstraints is 0, the constraints were read and nothing was made
-	// from them, unless NotChecked says that the calls were left as they are,
-	// not seen, or that their constraints were not read.
-	NbFromConstraints, NbFromConstraintsTried int
+	// NbFromConstraintsTried the ones of them that were tried.
+	// NbConstraintsRefused counts the ones that would have been made and were
+	// not, because a constraint that was read cannot hold with them. They are
+	// in no other number: the solver was not asked, and would have refused
+	// them. When all three are 0, the constraints that could be used leave no
+	// way to move the outputs that the fixed kinds do not have, unless
+	// NotChecked says that the calls were left as they are, not seen, or that
+	// their constraints were not read.
+	NbFromConstraints, NbFromConstraintsTried, NbConstraintsRefused int
 	// NotChecked has an entry for each reason that left calls of the hint,
 	// or mutations of them, without a constraint asked about them, in the
 	// order the reasons are declared in. It is empty, not nil, when no reason
@@ -352,7 +365,8 @@ const (
 	// were made into mutations.
 	NotCheckedManyDirections = "many-directions"
 	// MaxRuns, or DefaultMaxRuns when it is 0, was reached before these
-	// mutations were tried.
+	// mutations were tried. How many of them were made from the constraints
+	// is NbFromConstraints less NbFromConstraintsTried.
 	NotCheckedMaxRuns = "mutate-runs"
 	// Under these mutations a hint returned an error or panicked. The solve
 	// failed in the hint, which does not say whether the constraints hold.
@@ -474,7 +488,11 @@ func (r *MutationReport) format(gnarkToo bool) string {
 		}
 		fmt.Fprintf(&b, ", %s named as %s", quotedList(r.Outputs), noun)
 	}
-	fmt.Fprintf(&b, "; %d of %s tried: %d accepted", r.NbTried, plural(r.NbMutations, "mutation"), r.NbAccepted)
+	fmt.Fprintf(&b, "; %d of %s tried", r.NbTried, plural(r.NbMutations, "mutation"))
+	if r.NbTried < r.NbMutations && r.NbFromConstraints > 0 {
+		fmt.Fprintf(&b, " (%d of %d made from the constraints)", r.NbFromConstraintsTried, r.NbFromConstraints)
+	}
+	fmt.Fprintf(&b, ": %d accepted", r.NbAccepted)
 	if r.NbUndecided > 0 {
 		fmt.Fprintf(&b, ", %d undecided", r.NbUndecided)
 	}
@@ -558,9 +576,12 @@ func quotedList(names []string) string {
 // a call, as far as they are linear in what it returned, leave its outputs
 // certain ways to move together, and with a public input named in Outputs: two
 // limbs by 1 and by 2^32, a quotient, a remainder and a public input that is
-// twice the quotient. Each output that moves is moved by 1 and by -1, and the
-// others along with it. docs/hint-mutation.md says which constraints are read,
-// and which of these mutations are made.
+// twice the quotient. The outputs are moved by the smallest whole numbers that
+// go together, and each that moves by 1 and by -1 with the others along. One
+// that a constraint is certain to refuse is left out and counted. MaxRuns
+// bounds them apart from the others, and what it allows is shared out among the
+// calls. docs/hint-mutation.md says which constraints are read, and which of
+// these mutations are made.
 //
 // An accepted mutation that moves a public input is a second public result for
 // the same secret inputs, and is reported under CheckFreePublicOutput.
@@ -684,33 +705,41 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 			}
 		}
 	}
-	mutations = append(mutations, derivedMutations(solvedSystemOf(cs, w, solution, groups), mutable, publics, mutations, maxReadTerms)...)
+	derived, refused := derivedMutations(solvedSystemOf(cs, w, solution, groups), mutable, publics, mutations, maxReadTerms, minReadShare)
 	solution = nil // the values of every wire, which nothing needs from here on
-	r.NbMutations = len(mutations)
+	r.NbMutations = len(mutations) + len(derived)
+	r.NbFromConstraints, r.NbConstraintsRefused = len(derived), len(refused)
 
-	for i := range mutations {
-		t := &mutations[i].group.tally
-		t.mutations++
-		if mutations[i].public != nil {
-			t.publicMutations++
-			r.NbPublicMutations++
-		}
-		if mutations[i].derived {
-			t.derived++
+	for _, list := range [][]mutation{mutations, derived} {
+		for i := range list {
+			t := &list[i].group.tally
+			t.mutations++
+			if list[i].public != nil {
+				t.publicMutations++
+				r.NbPublicMutations++
+			}
+			if list[i].derived {
+				t.derived++
+			}
 		}
 	}
+	for i := range refused {
+		refused[i].group.tally.refused++
+	}
+	if len(mutations) > maxRuns {
+		mutations = mutations[:maxRuns]
+	}
+	mutations = append(mutations, share(derived, maxRuns)...)
 
 	var accepted []mutation
 	for i := range mutations {
-		if r.NbTried == maxRuns {
-			break
-		}
 		r.NbTried++
 		m := &mutations[i]
 		t := &m.group.tally
 		t.tried++
 		if m.derived {
 			t.derivedTried++
+			r.NbFromConstraintsTried++
 		}
 		if t.outputs == nil {
 			t.outputs = map[int]bool{}
@@ -767,6 +796,7 @@ type groupTally struct {
 	publicMutations, publicTried         int
 	publicUndecided                      int
 	derived, derivedTried                int          // the ones made from the constraints
+	refused                              int          // the ones a constraint read cannot hold with, which are not made
 	outputs                              map[int]bool // the outputs a mutation that was tried was about
 	// What the constraints around the calls were not asked for: they could not
 	// be read, there were more than are read, or they leave more directions
@@ -831,6 +861,7 @@ func mutatedHints(groups []*hintGroup, gnarkHints bool, sys *constraint.System, 
 		h.NbPublicUndecided += t.publicUndecided
 		h.NbFromConstraints += t.derived
 		h.NbFromConstraintsTried += t.derivedTried
+		h.NbConstraintsRefused += t.refused
 		if t.tried > 0 {
 			h.NbCallsTried += g.calls
 		}

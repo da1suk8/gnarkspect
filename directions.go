@@ -26,7 +26,7 @@ const (
 	maxTiedValues = 6
 
 	// A direction is tried at the multiples that move one of its values by 1,
-	// for at most this many of its values.
+	// for at most this many of its values, and at one more; see along.
 	maxUnitSteps = 16
 )
 
@@ -249,6 +249,60 @@ func mutationKey(m mutation) string {
 	return b.String()
 }
 
+// fraction returns the numbers a and b, b above 0, with x == a/b modulo p and
+// neither more than limit away from 0. ok is false when there are none. There
+// is one such fraction at most when 2⋅limit² is less than p.
+func (m modulus) fraction(x, limit *big.Int) (a, b *big.Int, ok bool) {
+	// The remainders of Euclid's algorithm on p and x, each with the number
+	// that x has to be multiplied by to give it.
+	r0, r1 := m.p, x
+	t0, t1 := new(big.Int), big.NewInt(1)
+	for r1.Cmp(limit) > 0 {
+		q, r := new(big.Int).QuoRem(r0, r1, new(big.Int))
+		r0, r1 = r1, r
+		t0, t1 = t1, new(big.Int).Sub(t0, q.Mul(q, t1))
+	}
+	if t1.CmpAbs(limit) > 0 {
+		return nil, nil, false
+	}
+	if t1.Sign() < 0 {
+		return new(big.Int).Neg(r1), new(big.Int).Neg(t1), true
+	}
+	return r1, t1, true
+}
+
+// whole returns the smallest multiple of the direction that moves each value
+// by a whole number, one with at most a third as many bits as the field has.
+// It is nil when there is none. Every element of the field is a whole number;
+// of numbers that small, a few that fit together by chance are not to be
+// expected.
+func (m modulus) whole(direction vector) vector {
+	var (
+		limit = new(big.Int).Lsh(big.NewInt(1), uint(m.p.BitLen()/3))
+		at    = direction.positions()
+		first = m.scaled(direction, m.inverse(direction[at[0]]))
+		by    = big.NewInt(1)
+	)
+	for _, v := range at[1:] {
+		_, b, ok := m.fraction(first[v], limit)
+		if !ok {
+			return nil
+		}
+		// The least common multiple of the denominators.
+		by.Mul(by, b.Div(b, new(big.Int).GCD(nil, nil, by, b)))
+		if by.Cmp(limit) > 0 {
+			return nil
+		}
+	}
+	out := m.scaled(first, by)
+	for _, x := range out {
+		if x.Cmp(limit) > 0 && m.neg(x).Cmp(limit) > 0 {
+			return nil
+		}
+	}
+	return out
+}
+
 // A derivation makes the mutations of a group that come from the constraints
 // around its calls.
 type derivation struct {
@@ -256,9 +310,9 @@ type derivation struct {
 	group  *hintGroup
 	calls  []int // the instructions that make the calls
 	// catalogue has the keys of the mutations the group has without the
-	// constraints. held says which outputs are held to a number of bits.
+	// constraints.
 	catalogue map[string]bool
-	held      []bool
+	refused   []mutation // left out because a constraint cannot hold with them
 }
 
 // mutations returns the mutations that move outputs of the group, and public
@@ -309,70 +363,49 @@ func (d *derivation) mutations(public *publicInput, limit int) (out []mutation, 
 			if public != nil && (direction[n] == nil || len(direction) == 1) {
 				continue
 			}
-			out = append(out, d.along(direction, public, around.products)...)
+			out = append(out, d.along(direction, public, around)...)
 		}
 	}
 	return out, t.work
 }
 
-// along returns the mutations that move the values along a direction: at each
-// multiple of it that moves one of them by 1, up and then down. One that a
-// constraint in products refuses is left out.
-//
-// When the catalogue has one of those multiples, the direction is one it
-// tries, and one of the others is added only when every output it moves by
-// anything but 1 or -1 is not held to a number of bits. Such an output moves by
-// a fraction of 1, a value about as wide as the field.
-func (d *derivation) along(direction vector, public *publicInput, products []movedProduct) []mutation {
+// along returns the mutations that move the values along a direction: at its
+// smallest multiple made of whole numbers, and at each multiple that moves one
+// of the values by 1, always up and then down. One that a constraint around
+// the calls is certain to refuse goes to d.refused.
+func (d *derivation) along(direction vector, public *publicInput, around surroundings) (out []mutation) {
 	var (
-		s        = d.system
-		moved    = direction.positions()
-		minusOne = s.neg(big.NewInt(1))
-		all      []mutation // every mutation, and in free those that move no held output by a fraction
-		free     []mutation
-		seen     = map[string]bool{}
-		listed   = false
+		s     = d.system
+		moved = direction.positions()
+		steps []vector
+		seen  = map[string]bool{}
 	)
 	if len(moved) > maxUnitSteps {
 		moved = moved[:maxUnitSteps]
 		d.group.tally.more = true
 	}
+	if whole := s.whole(direction); whole != nil {
+		steps = append(steps, whole)
+	}
 	for _, unit := range moved {
-		up := s.scaled(direction, s.inverse(direction[unit]))
-		for _, step := range []vector{up, s.scaled(up, minusOne)} {
+		steps = append(steps, s.scaled(direction, s.inverse(direction[unit])))
+	}
+	for _, up := range steps {
+		for _, step := range []vector{up, s.scaled(up, s.neg(big.NewInt(1)))} {
 			m := d.mutation(step, public)
 			key := mutationKey(m)
-			if d.catalogue[key] {
-				listed = true
-			}
-			if d.catalogue[key] || seen[key] || refusedByAny(s.modulus, products, step) {
+			if d.catalogue[key] || seen[key] {
 				continue
 			}
 			seen[key] = true
-			all = append(all, m)
-			fits := true
-			for _, o := range m.outputs {
-				whole := step[o].Cmp(big.NewInt(1)) == 0 || step[o].Cmp(minusOne) == 0
-				fits = fits && (whole || !d.held[o])
-			}
-			if fits {
-				free = append(free, m)
+			if around.refuse(s.modulus, step) {
+				d.refused = append(d.refused, m)
+			} else {
+				out = append(out, m)
 			}
 		}
 	}
-	if listed {
-		return free
-	}
-	return all
-}
-
-func refusedByAny(m modulus, products []movedProduct, step vector) bool {
-	for _, c := range products {
-		if m.refuses(c, step) {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 // mutation is the step as a mutation, its outputs in order.
@@ -392,9 +425,11 @@ func (d *derivation) mutation(step vector, public *publicInput) mutation {
 // derivedMutations returns the mutations the constraints around the calls of
 // each group give and catalogue, the mutations there are without them, does
 // not have: for every group the ones that keep the witness as it is, then for
-// every group the ones that move a public input. s is nil when the system
-// cannot be read. maxTerms is what the groups share out; see maxReadTerms.
-func derivedMutations(s *solvedSystem, groups []*hintGroup, publics []publicInput, catalogue []mutation, maxTerms int) []mutation {
+// every group the ones that move a public input. refused are the ones left out
+// because a constraint that was read cannot hold with them. s is nil when the
+// system cannot be read. maxTerms is what the groups share out, and minShare
+// the least one has while any is left; see maxReadTerms.
+func derivedMutations(s *solvedSystem, groups []*hintGroup, publics []publicInput, catalogue []mutation, maxTerms, minShare int) (made, refused []mutation) {
 	var calls map[*hintGroup][]int
 	if s != nil {
 		calls = s.locate(groups)
@@ -407,16 +442,19 @@ func derivedMutations(s *solvedSystem, groups []*hintGroup, publics []publicInpu
 		have[m.group][mutationKey(m)] = true
 	}
 	var (
-		kept, moving []mutation
-		left         = maxTerms
-		shares       = 0 // how many the terms left are shared out among
+		// By group, what there is of it for the witness as it is and then for
+		// each public input.
+		found  = make([][][]mutation, len(groups))
+		left   = maxTerms
+		shares = 0 // how many the terms left are shared out among
 	)
 	for _, g := range groups {
 		if calls[g] != nil && len(g.outputs) > 0 {
 			shares += 1 + len(publics)
 		}
 	}
-	for _, g := range groups {
+	for _, at := range spreadOverHints(groups) {
+		g := groups[at]
 		if len(g.outputs) == 0 {
 			continue
 		}
@@ -424,19 +462,154 @@ func derivedMutations(s *solvedSystem, groups []*hintGroup, publics []publicInpu
 			g.tally.unread = true
 			continue
 		}
-		d := &derivation{system: s, group: g, calls: calls[g], catalogue: have[g], held: s.held(calls[g], len(g.outputs))}
-		derive := func(public *publicInput) []mutation {
-			out, read := d.mutations(public, left/shares)
+		d := &derivation{system: s, group: g, calls: calls[g], catalogue: have[g]}
+		derive := func(public *publicInput) {
+			share := left / shares
+			if share < minShare {
+				share = minShare
+			}
+			if share > left {
+				share = left
+			}
 			shares--
+			if share == 0 {
+				g.tally.cut = true
+				found[at] = append(found[at], nil)
+				return
+			}
+			out, read := d.mutations(public, share)
 			if left -= read; left < 0 {
 				left = 0
 			}
-			return out
+			found[at] = append(found[at], out)
 		}
-		kept = append(kept, derive(nil)...)
+		derive(nil)
 		for i := range publics {
-			moving = append(moving, derive(&publics[i])...)
+			derive(&publics[i])
+		}
+		refused = append(refused, d.refused...)
+	}
+	for _, f := range found {
+		if len(f) > 0 {
+			made = append(made, f[0]...)
 		}
 	}
-	return append(kept, moving...)
+	for _, f := range found {
+		for k := 1; k < len(f); k++ {
+			made = append(made, f[k]...)
+		}
+	}
+	return made, refused
+}
+
+// spread returns the numbers from 0 to n-1 in an order in which the first few,
+// however many are taken, lie all over the range and not at its start.
+func spread(n int) []int {
+	// Going round in steps of about 0.618⋅n, a number that has no factor in
+	// common with n, comes to each once and never next to where it was.
+	step := int(0.618 * float64(n))
+	common := func(a, b int) int {
+		for b != 0 {
+			a, b = b, a%b
+		}
+		return a
+	}
+	for step < 1 || common(step, n) != 1 {
+		step++
+	}
+	out := make([]int, n)
+	for i := range out {
+		if i > 0 {
+			out[i] = (out[i-1] + step) % n
+		}
+	}
+	return out
+}
+
+// spreadOverHints returns the positions of the groups in an order that has one
+// of each hint in turn, and those of one hint spread over the circuit.
+func spreadOverHints(groups []*hintGroup) []int {
+	byHint, order := map[string][]int{}, []string{}
+	for i, g := range groups {
+		if byHint[g.hint.name] == nil {
+			order = append(order, g.hint.name)
+		}
+		byHint[g.hint.name] = append(byHint[g.hint.name], i)
+	}
+	queues := make([][]int, len(order))
+	for h, name := range order {
+		of := byHint[name]
+		for _, i := range spread(len(of)) {
+			queues[h] = append(queues[h], of[i])
+		}
+	}
+	return inTurn(queues, len(groups))
+}
+
+// inTurn takes one number of each queue in turn, up to n.
+func inTurn(queues [][]int, n int) (out []int) {
+	for at := 0; ; at++ {
+		some := false
+		for _, q := range queues {
+			if at < len(q) {
+				if len(out) == n {
+					return out
+				}
+				out, some = append(out, q[at]), true
+			}
+		}
+		if !some {
+			return out
+		}
+	}
+}
+
+// share picks n of the mutations made from the constraints, in the order they
+// are in, or all of them when there are no more. The hints have as many each,
+// and so do the calls of one hint, those with other inputs and those moved
+// with another public input apart: what one leaves is for the others. Where a
+// call has fewer than there are of it, the calls of the hint have different
+// ones, so that between them every kind of step is tried.
+func share(derived []mutation, n int) []mutation {
+	if len(derived) <= n {
+		return derived
+	}
+	type call struct {
+		group  *hintGroup
+		public *publicInput
+	}
+	var (
+		order []string
+		calls = map[string][]call{}
+		of    = map[call][]int{}
+	)
+	for i, m := range derived {
+		c, name := call{m.group, m.public}, m.group.hint.name
+		if calls[name] == nil {
+			order = append(order, name)
+		}
+		if of[c] == nil {
+			calls[name] = append(calls[name], c)
+		}
+		of[c] = append(of[c], i)
+	}
+	queues := make([][]int, len(order))
+	for h, name := range order {
+		in := spread(len(calls[name]))
+		for round, some := 0, true; some && len(queues[h]) < n; round++ {
+			some = false
+			for k, at := range in {
+				if own := of[calls[name][at]]; round < len(own) {
+					queues[h], some = append(queues[h], own[(k+round)%len(own)]), true
+				}
+			}
+		}
+	}
+	picked := inTurn(queues, n)
+	sort.Ints(picked)
+	out := make([]mutation, len(picked))
+	for i, at := range picked {
+		out[i] = derived[at]
+	}
+	return out
 }

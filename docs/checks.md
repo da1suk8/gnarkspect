@@ -139,8 +139,9 @@ circuit in the document as well. For each witness, its
 how many calls and outputs the replacements reached, which calls were left
 as they are as gnark's own or were not seen, which replacements the run did
 not get to or could not decide, for which calls the fixed list has no
-replacement of two outputs together, and how many replacements were made from
-the constraints, or why not all of them.
+replacement of two outputs together, how many replacements were made from the
+constraints, or why not all of them, and how many a constraint is certain to
+refuse, which are left out.
 
 What the two checks of `-mutate` were measured to find and to miss is in
 [hint-mutation.md](hint-mutation.md#what-it-cannot-see).

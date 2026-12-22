@@ -87,8 +87,9 @@ func GnarkspectWitnesses() map[string][]frontend.Circuit {
 }
 
 // TestRunSaysWhatCameFromTheConstraints runs the command on tiedModule. A
-// hint whose calls have replacements made from the constraints says how many
-// and how many were tried, and one that has none has neither number.
+// witness always says how many replacements were made from the constraints, how
+// many of those were tried and how many more a constraint is certain to refuse.
+// A hint has each of the three that is not 0.
 func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
 		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
@@ -101,9 +102,10 @@ func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 		tied  = "example.org/target/tied."
 		quads = `free-public-output: public input "Twice" can be 4 in place of 6 for the same secret inputs, with outputs 0, 1 of hint "` + tied + `quads" 2, 5 in place of 3, 1 (inputs 13)`
 	)
-	// numbers of a hint: its mutations, those made from the constraints and
-	// how many of them were tried. -1 is a number the document does not have.
-	type numbers struct{ mutations, made, tried int }
+	// numbers of a hint: its mutations, those made from the constraints, how
+	// many of them were tried and how many were left out. -1 is a number the
+	// document does not have.
+	type numbers struct{ mutations, made, tried, refused int }
 	for _, c := range []struct {
 		name string
 		args []string
@@ -116,28 +118,25 @@ func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 		{
 			// 5 values for the quotient 3, 3 for the remainder 1 and 4 pairs
 			// that the input 13 moves. The constraint on Twice holds the
-			// quotient, so none is made from the constraints. The seven digits
-			// are 1: 3 values each, and 4 for each of 6 directions.
+			// quotient, so nothing moves with it. The seven digits are 1: 3
+			// values each. None of the 4 steps in each of 6 directions fits in
+			// the 2 bits of the two digits it moves.
 			name: "no output named", code: exitClean, text: `"mutations": 12,`,
-			want:    map[string]numbers{"quads": {12, -1, -1}, "digits": {45, 24, 24}},
+			want:    map[string]numbers{"quads": {12, -1, -1, -1}, "digits": {21, -1, -1, 24}},
 			reasons: []string{"many-outputs", "many-directions"},
 		},
 		{
 			// 45 more move Twice the ways any result is moved: 8 set it to the
 			// value of an output, 8 are pairs, and 29 set it to 0, 1, 7 or 5.
-			// 6 come from the constraints.
-			name: "the result named", args: []string{"-output", "Twice"}, code: exitFindings, text: `"mutations": 63,`,
-			want:    map[string]numbers{"quads": {63, 6, 6}, "digits": {45, 24, 24}},
+			// Of 6 steps that the constraints give, the bits have room for 1.
+			name: "the result named", args: []string{"-output", "Twice"}, code: exitFindings, text: `"mutations": 58,`,
+			want:    map[string]numbers{"quads": {58, 1, 1, 5}, "digits": {21, -1, -1, 24}},
 			reasons: []string{"many-outputs", "many-directions"},
 		},
 		{
-			name: "stopped before the last", args: []string{"-output", "Twice", "-mutate-runs", "58"}, code: exitClean, text: `"mutations": 63,`,
-			want:    map[string]numbers{"quads": {63, 6, 1}, "digits": {45, 24, 24}},
-			reasons: []string{"many-outputs", "many-directions"},
-		},
-		{
-			name: "stopped before the first", args: []string{"-output", "Twice", "-mutate-runs", "21"}, code: exitClean, text: `"mutations": 63,`,
-			want:    map[string]numbers{"quads": {63, 6, -1}, "digits": {45, 24, -1}},
+			// 5 of the 57 there are without the constraints, and the 1.
+			name: "with fewer runs than there are", args: []string{"-output", "Twice", "-mutate-runs", "5"}, code: exitFindings, text: `"tried": 6,`,
+			want:    map[string]numbers{"quads": {58, 1, 1, 5}, "digits": {21, -1, -1, 24}},
 			reasons: []string{"many-outputs", "many-directions", "mutate-runs"},
 		},
 	} {
@@ -149,9 +148,7 @@ func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 			var doc struct {
 				Packages []struct {
 					Circuits []struct {
-						Mutations []struct {
-							Hints []map[string]interface{} `json:"hints"`
-						} `json:"mutations"`
+						Mutations []map[string]interface{} `json:"mutations"`
 					} `json:"circuits"`
 				} `json:"packages"`
 			}
@@ -170,17 +167,28 @@ func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 			}
 			seen := 0
 			for _, circuit := range doc.Packages[0].Circuits {
-				for _, h := range circuit.Mutations[0].Hints {
-					got := numbers{number(h, "mutations"), number(h, "constraint_mutations"), number(h, "constraint_tried")}
+				var sum numbers // of its hints
+				of := func(m map[string]interface{}) numbers {
+					return numbers{number(m, "mutations"), number(m, "constraint_mutations"), number(m, "constraint_tried"), number(m, "constraint_refused")}
+				}
+				for _, hint := range circuit.Mutations[0]["hints"].([]interface{}) {
+					h := hint.(map[string]interface{})
+					got := of(h)
 					name := strings.TrimPrefix(h["hint"].(string), tied)
 					want, own := c.want[name]
 					if !own {
-						want = numbers{0, -1, -1}
+						want = numbers{0, -1, -1, -1}
 					} else {
 						seen++
 					}
 					if got != want {
 						t.Errorf("%s: %+v, want %+v", name, got, want)
+					}
+					sum.mutations += got.mutations
+					for _, n := range [3]struct{ sum, got *int }{{&sum.made, &got.made}, {&sum.tried, &got.tried}, {&sum.refused, &got.refused}} {
+						if *n.got > 0 {
+							*n.sum += *n.got
+						}
 					}
 					if name == "digits" {
 						var reasons []string
@@ -192,6 +200,13 @@ func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 						}
 					}
 				}
+				if got := of(circuit.Mutations[0]); got != sum {
+					t.Errorf("the witness has %+v, and its hints %+v", got, sum)
+				}
+			}
+			// Doubled has 0 in each of the three when Twice is not named.
+			if got := strings.Count(stdout.String(), `"constraint_refused": 0,`); len(c.args) == 0 && got != 1 {
+				t.Errorf("%d witnesses say that a constraint refuses 0 steps, want 1", got)
 			}
 			if seen != 2 {
 				t.Errorf("%d hints of the package, want 2\n%s", seen, stdout.String())
@@ -199,13 +214,44 @@ func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
 		})
 	}
 
-	// The text has the finding under its circuit, as any other.
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-mutate", "-output", "Twice", "./tied"}, &stdout, &stderr); code != exitFindings {
-		t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitFindings, stderr.String())
+	// The text has the finding under its circuit, as any other, and says which
+	// were cut off when some were.
+	for _, c := range []struct {
+		args  []string
+		tried string
+	}{
+		{nil, "58 of 58 mutations tried: 1 accepted\n"},
+		{[]string{"-mutate-runs", "5"}, "6 of 58 mutations tried (1 of 1 made from the constraints): 1 accepted\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(append(append([]string{"-mutate", "-output", "Twice"}, c.args...), "./tied"), &stdout, &stderr); code != exitFindings {
+			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitFindings, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), c.tried+quads+"\n") {
+			t.Errorf("the report does not have %q and %q under its witness:\n%s", c.tried, quads, stdout.String())
+		}
 	}
-	if !strings.Contains(stdout.String(), "63 of 63 mutations tried: 1 accepted\n"+quads+"\n") {
-		t.Errorf("the report does not have %q under its witness:\n%s", quads, stdout.String())
+}
+
+// A release of the library that makes nothing from the constraints, given with
+// -lib, has no numbers of it. The document then has none, which is not 0.
+func TestTheDocumentHasNoNumbersTheLibraryDoesNotHave(t *testing.T) {
+	for _, c := range []struct {
+		from *fromConstraints
+		want string
+	}{
+		{nil, ""},
+		{&fromConstraints{}, `"constraint_mutations":0,"constraint_tried":0,"constraint_refused":0,`},
+		{&fromConstraints{Mutations: 3, Tried: 2, Refused: 1}, `"constraint_mutations":3,"constraint_tried":2,"constraint_refused":1,`},
+	} {
+		r := &packageResult{mutate: true, Circuits: []*circuitResult{{Mutations: []*mutationResult{{Witness: 1, FromConstraints: c.from}}}}}
+		out, err := json.Marshal(r.json("example.org/target"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(out), `"undecided":0,`+c.want+`"hints":[]`) {
+			t.Errorf("%+v: the document does not have %q before the hints:\n%s", c.from, c.want, out)
+		}
 	}
 }
 

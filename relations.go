@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"reflect"
 	"sort"
-	"strings"
 
 	"github.com/consensys/gnark/backend/witness"
 	"github.com/consensys/gnark/constraint"
@@ -21,15 +20,23 @@ import (
 // outputs can move together. What comes out is only ever a replacement for
 // MutateHints to try: the solver decides.
 
-// maxReadTerms is how many terms, wires with their coefficients, are read
-// around the hint calls of one witness at most. The calls share them out: each
-// group of calls, and each public input moved along with it, has what is left
-// divided by how many of those are left. A term counts once for each of the
-// values its wire moves with, and at least once: that is the work it makes.
-// Solving what was read counts too, a term for each number it goes over.
-//
-// Reading as many terms takes up to about three seconds.
-const maxReadTerms = 5000000
+const (
+	// maxReadTerms is how many terms, wires with their coefficients, are read
+	// around the hint calls of one witness at most. The calls share them out:
+	// each group of calls, and each public input moved along with it, has what
+	// is left divided by how many of those are left. A term counts once for
+	// each of the values its wire moves with, and at least once: that is the
+	// work it makes. Solving what was read counts too, a term for each number
+	// it goes over.
+	//
+	// Reading as many terms takes up to about three seconds.
+	maxReadTerms = 5000000
+
+	// minReadShare is the least a call has as its share while any is left.
+	// Without it the calls of a large circuit would each have too little to
+	// get to the constraint that ties their outputs together.
+	minReadShare = 5000
+)
 
 // constantWire stands for the constant 1 where gnark has a term without a
 // wire. gnark marks such a term with the same number.
@@ -178,6 +185,8 @@ type solvedSystem struct {
 	// By instruction, the wire a constraint computes, or -1.
 	computes []int32
 	row      []int64
+	// By wire, whether some constraint holds it to 0 and 1; see noteBoolean.
+	boolean []bool
 	// The instructions that read a wire, as lists linked through readers.
 	lastReader []int32
 	readers    []reader
@@ -253,6 +262,7 @@ func (s *solvedSystem) index(nbWires int) {
 	s.setBy = unset(nbWires)
 	s.afterTable = unset(nbWires)
 	s.lastReader = unset(nbWires)
+	s.boolean = make([]bool, nbWires)
 	if s.sparse {
 		s.row = make([]int64, nbWires)
 		for i := range s.row {
@@ -306,6 +316,9 @@ func (s *solvedSystem) index(nbWires int) {
 			for _, l := range sides {
 				readTerms(l)
 			}
+			if len(r1c.L) <= 2 && len(r1c.R) <= 2 && len(r1c.O) <= 1 {
+				s.noteBoolean(productConstraint{s.terms(r1c.L), s.terms(r1c.R), s.terms(r1c.O)})
+			}
 			for _, l := range sides {
 				for _, t := range l {
 					if t.VID != constantWire {
@@ -320,6 +333,9 @@ func (s *solvedSystem) index(nbWires int) {
 			}
 			wires := [3]uint32{sr1c.XA, sr1c.XB, sr1c.XC}
 			used := sparseWires(sr1c)
+			if sr1c.QM != constraint.CoeffIdZero && sr1c.XA == sr1c.XB {
+				s.noteBoolean(s.sparseProduct(sr1c))
+			}
 			for at, wire := range wires {
 				if used[at] {
 					read(wire)
@@ -339,6 +355,38 @@ func (s *solvedSystem) index(nbWires int) {
 				set(inst.WireOffset + uint32(k))
 			}
 		}
+	}
+}
+
+// noteBoolean notes the wire that c holds to 0 and 1, if it holds one. The
+// wire is the only one in c, as in w ⋅ (1 - w) == 0 and w ⋅ w == w, so that c
+// says that a polynomial in it is 0. That of degree 2 with a value of 0 at 0
+// and at 1 has no other root. A constraint with a second wire in it holds
+// nothing, whatever the witness makes of that one.
+func (s *solvedSystem) noteBoolean(c productConstraint) {
+	var (
+		wire uint32 = constantWire
+		// By side, the coefficient of the wire and the constant.
+		of, constant [3]*big.Int
+	)
+	for k, side := range [3][]scaledWire{c.l, c.r, c.o} {
+		of[k], constant[k] = new(big.Int), new(big.Int)
+		for _, t := range side {
+			switch {
+			case t.wire == constantWire || !s.sparse && t.wire == 0:
+				constant[k] = s.add(constant[k], t.coeff)
+			case wire == constantWire || t.wire == wire:
+				wire = t.wire
+				of[k] = s.add(of[k], t.coeff)
+			default:
+				return
+			}
+		}
+	}
+	at1 := func(k int) *big.Int { return s.add(of[k], constant[k]) }
+	if wire != constantWire && s.mul(of[0], of[1]).Sign() != 0 &&
+		s.mul(constant[0], constant[1]).Cmp(constant[2]) == 0 && s.mul(at1(0), at1(1)).Cmp(at1(2)) == 0 {
+		s.boolean[wire] = true
 	}
 }
 
@@ -498,26 +546,70 @@ func (s *solvedSystem) constraintAt(i int) (c productConstraint, ok bool) {
 	case constraint.BlueprintSparseR1C:
 		var q constraint.SparseR1C
 		b.DecompressSparseR1C(&q, inst)
-		if q.QM != constraint.CoeffIdZero {
-			c.l = []scaledWire{{q.XA, s.coeff(q.QM)}}
-			c.r = []scaledWire{{q.XB, s.coeff(constraint.CoeffIdOne)}}
-		}
-		for _, t := range [4]struct{ wire, coeff uint32 }{{q.XA, q.QL}, {q.XB, q.QR}, {q.XC, q.QO}, {constantWire, q.QC}} {
-			if t.coeff != constraint.CoeffIdZero {
-				c.o = append(c.o, scaledWire{t.wire, s.neg(s.coeff(t.coeff))})
-			}
-		}
-		return c, true
+		return s.sparseProduct(q), true
 	}
 	return c, false
 }
 
+func (s *solvedSystem) sparseProduct(q constraint.SparseR1C) (c productConstraint) {
+	if q.QM != constraint.CoeffIdZero {
+		c.l = []scaledWire{{q.XA, s.coeff(q.QM)}}
+		c.r = []scaledWire{{q.XB, s.coeff(constraint.CoeffIdOne)}}
+	}
+	for _, t := range [4]struct{ wire, coeff uint32 }{{q.XA, q.QL}, {q.XB, q.QR}, {q.XC, q.QO}, {constantWire, q.QC}} {
+		if t.coeff != constraint.CoeffIdZero {
+			c.o = append(c.o, scaledWire{t.wire, s.neg(s.coeff(t.coeff))})
+		}
+	}
+	return c
+}
+
 // A wireMove is how a wire moves when the outputs of a call do: by the
 // product of by and the step, or, when it is unknown, in some way that is not
-// linear in the step or that a hint decides.
+// linear in the step or that a hint decides. When within is not nil it moves by
+// the product and by some number of within more, which a hint decides as well.
 type wireMove struct {
 	by      vector
 	unknown bool
+	within  *interval
+}
+
+// An interval is the numbers low, low+1 and so on up to low+span, reduced: how
+// far a sum of values that are held to 0 and 1 can move.
+//
+// A value v that is held so moves by -v or by 1-v and by nothing else: by one
+// of the two numbers from -v on. Multiplied by a constant and added up, such
+// moves are among the numbers of an interval again. All of this is modulo the
+// field: low is reduced, and an interval that starts at -1 has p-1 first and 0
+// next. As long as span is less than p-1 there are elements of the field that
+// are not in it, and x is in it exactly when x-low, reduced, is at most span.
+// With a span of p-1 or more it says nothing, and the move is unknown.
+type interval struct{ low, span *big.Int }
+
+// has reports whether x, reduced, is in the interval.
+func (m modulus) has(i *interval, x *big.Int) bool {
+	return m.add(x, m.neg(i.low)).Cmp(i.span) <= 0
+}
+
+// plus returns an interval that has every sum of a number of i and k times a
+// number of j. any says that there is none: the sum may be anything. Either
+// interval can be nil, for 0 alone.
+func (m modulus) plus(i, j *interval, k *big.Int) (sum *interval, any bool) {
+	if j == nil || k.Sign() == 0 {
+		return i, false
+	}
+	// k times the numbers of j go up in steps of k from k times the first, or
+	// down in steps of p-k: up from k times the last. The shorter way is an
+	// interval with fewer numbers that are none of them.
+	low, by := m.mul(j.low, k), k
+	if down := m.neg(k); down.Cmp(k) < 0 {
+		low, by = m.add(low, m.mul(j.span, k)), down
+	}
+	sum = &interval{low, new(big.Int).Mul(j.span, by)}
+	if i != nil {
+		sum = &interval{m.add(sum.low, i.low), sum.span.Add(sum.span, i.span)}
+	}
+	return sum, new(big.Int).Add(sum.span, big.NewInt(1)).Cmp(m.p) >= 0
 }
 
 // surroundings are the constraints around the calls of one group, as far as
@@ -528,6 +620,9 @@ type surroundings struct {
 	linear []vector
 	// products are the constraints that multiply two sides that both move.
 	products []movedProduct
+	// ranges are the constraints that ask the product of by and the step to be
+	// made up for by a number of within: the sum of the two is 0.
+	ranges []wireMove
 	// cut says that there was more to read than the limit, and read how many
 	// terms were.
 	cut  bool
@@ -547,6 +642,30 @@ func (m modulus) refuses(c movedProduct, step vector) bool {
 	moved := m.add(m.mul(l, c.rv), m.mul(r, c.lv))
 	moved = m.add(moved, m.mul(l, r))
 	return moved.Cmp(m.dot(c.o, step)) != 0
+}
+
+// outOfRange reports whether no number of c.within makes up for the product of
+// c.by and the step.
+func (m modulus) outOfRange(c wireMove, step vector) bool {
+	return !m.has(c.within, m.neg(m.dot(c.by, step)))
+}
+
+// refuse reports whether one of the constraints that were read cannot hold with
+// the step, whatever the hints return for the wires they set. The solver then
+// refuses it as well: the values it has for every other wire are the ones
+// these constraints were read with.
+func (a surroundings) refuse(m modulus, step vector) bool {
+	for _, c := range a.products {
+		if m.refuses(c, step) {
+			return true
+		}
+	}
+	for _, c := range a.ranges {
+		if m.outOfRange(c, step) {
+			return true
+		}
+	}
+	return false
 }
 
 // around reads the constraints around calls, instructions that make the calls
@@ -620,14 +739,21 @@ func (a *walk) queue(i int, known bool) {
 	a.queued[i] = before || known
 }
 
-// move records how a wire moves, and queues what reads it.
+// move records how a wire moves, and queues what reads it. One that a hint
+// sets to what it likes and that a constraint holds to 0 and 1 can only become
+// one of the two.
 func (a *walk) move(wire uint32, m wireMove) {
-	if !m.unknown && len(m.by) == 0 {
+	if m.unknown && a.boolean[wire] {
+		if v, ok := a.value(wire); ok {
+			m = wireMove{within: &interval{a.neg(v), big.NewInt(1)}}
+		}
+	}
+	if !m.unknown && len(m.by) == 0 && m.within == nil {
 		return
 	}
 	a.moves[wire] = m
 	for at := a.lastReader[wire]; at >= 0; at = a.readers[at].next {
-		a.queue(int(a.readers[at].instruction), !m.unknown)
+		a.queue(int(a.readers[at].instruction), len(m.by) > 0)
 	}
 }
 
@@ -659,7 +785,17 @@ type movedSum struct {
 	set *big.Int // nil when that wire is not in the sum
 }
 
-func (m movedSum) fixed() bool { return !m.unknown && m.set == nil && len(m.by) == 0 }
+func (m movedSum) fixed() bool {
+	return !m.unknown && m.set == nil && len(m.by) == 0 && m.within == nil
+}
+
+// addMove adds k times how m moves to total.
+func (a *walk) addMove(total *wireMove, m wireMove, k *big.Int) {
+	total.by = a.addScaled(total.by, m.by, k)
+	within, any := a.plus(total.within, m.within, k)
+	total.within = within
+	total.unknown = total.unknown || any || m.unknown && k.Sign() != 0
+}
 
 // sumOf says how the terms, which instruction i has, move when added up.
 func (a *walk) sumOf(l []scaledWire, i int) movedSum {
@@ -680,7 +816,7 @@ func (a *walk) sumOf(l []scaledWire, i int) movedSum {
 		case ok && m.unknown, a.afterTable[t.wire] > a.from:
 			out.unknown = true
 		case ok:
-			out.by = a.addScaled(out.by, m.by, t.coeff)
+			a.addMove(&out.wireMove, m, t.coeff)
 		}
 	}
 	return out
@@ -724,7 +860,7 @@ func (a *walk) constraint(i int, c productConstraint) {
 		switch {
 		case computes >= 0:
 			a.move(uint32(computes), wireMove{unknown: true})
-		case l.unknown || r.unknown || o.unknown:
+		case l.unknown || r.unknown || o.unknown || l.within != nil || r.within != nil || o.within != nil:
 		default:
 			lv, lok := a.sum(c.l)
 			rv, rok := a.sum(c.r)
@@ -738,7 +874,8 @@ func (a *walk) constraint(i int, c productConstraint) {
 	// At most one factor moves: by how much l⋅r - o moves is linear in the
 	// step and in the wire the constraint computes.
 	minusOne := a.neg(big.NewInt(1))
-	total := movedSum{wireMove: wireMove{by: a.scaled(o.by, minusOne), unknown: o.unknown}, set: new(big.Int)}
+	total := movedSum{set: new(big.Int)}
+	a.addMove(&total.wireMove, o.wireMove, minusOne)
 	if o.set != nil {
 		total.set = a.neg(o.set)
 	}
@@ -758,7 +895,7 @@ func (a *walk) constraint(i int, c productConstraint) {
 			total.unknown = true
 			continue
 		}
-		total.by = a.addScaled(total.by, f.moves.by, other)
+		a.addMove(&total.wireMove, f.moves.wireMove, other)
 		if f.moves.set != nil {
 			total.set = a.add(total.set, a.mul(f.moves.set, other))
 		}
@@ -769,48 +906,19 @@ func (a *walk) constraint(i int, c productConstraint) {
 			a.move(uint32(computes), wireMove{unknown: true})
 		}
 	case computes >= 0 && total.set.Sign() != 0:
-		a.move(uint32(computes), wireMove{by: a.scaled(total.by, a.neg(a.inverse(total.set)))})
+		var m wireMove
+		a.addMove(&m, total.wireMove, a.neg(a.inverse(total.set)))
+		if m.unknown {
+			m = wireMove{unknown: true}
+		}
+		a.move(uint32(computes), m)
+	case len(total.by) > 0 && total.within != nil:
+		a.found.ranges = append(a.found.ranges, total.wireMove)
 	case len(total.by) > 0:
 		// It computes no wire, or one that is multiplied by 0, which the
 		// solver leaves at 0.
 		a.found.linear = append(a.found.linear, total.by)
 	}
-}
-
-// held says for each output of the calls whether one of gnark's own hints
-// takes it, the output alone, and returns 2 values or more for it but no more
-// than half as many as the field has bits. That is how a value is held to a
-// number of bits: api.ToBinary and gnark's range checks take it apart with such
-// a hint. A hint that returns one value, as the inverse api.IsZero asks for,
-// holds nothing, and a decomposition into more bits than that has room for some
-// fractions of 1.
-func (s *solvedSystem) held(calls []int, nbOutputs int) []bool {
-	out := make([]bool, nbOutputs)
-	var h constraint.HintMapping
-	for _, i := range calls {
-		_, start := s.groupAt(i)
-		for k := range out {
-			wire := start + uint32(k)
-			for at := s.lastReader[wire]; at >= 0 && !out[k]; at = s.readers[at].next {
-				inst := s.sys.Instructions[s.readers[at].instruction]
-				b, ok := s.sys.Blueprints[inst.BlueprintID].(constraint.BlueprintHint)
-				if !ok {
-					continue
-				}
-				b.DecompressHint(&h, inst.Unpack(s.sys))
-				if n := int(h.OutputRange.End - h.OutputRange.Start); n < 2 || n > s.p.BitLen()/2 {
-					continue
-				}
-				if !strings.HasPrefix(s.sys.MHintsDependencies[h.HintID], gnarkPackages) {
-					continue
-				}
-				for _, in := range h.Inputs {
-					out[k] = out[k] || len(in) == 1 && in[0].VID == wire
-				}
-			}
-		}
-	}
-	return out
 }
 
 // An instructionHeap gives instructions back in the order of the circuit.

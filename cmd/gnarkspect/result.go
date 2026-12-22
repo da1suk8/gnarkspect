@@ -106,6 +106,11 @@ type mutationResult struct {
 	// named with -output. They are tried after the others.
 	PublicMutations, PublicTried, PublicUndecided int
 
+	// FromConstraints is nil for a release of the library, given with -lib,
+	// that makes no replacement from the constraints. So it is in each of
+	// Hints.
+	FromConstraints *fromConstraints
+
 	// Hints says of each hint the solver called how far the replacements
 	// went in its calls, as the library's MutatedHint does.
 	Hints []hintResult
@@ -115,6 +120,11 @@ type mutationResult struct {
 	Findings []*freeResult
 }
 
+// fromConstraints counts the replacements made from the constraints, those of
+// them that were tried, and those not made because a constraint is certain to
+// refuse them.
+type fromConstraints struct{ Mutations, Tried, Refused int }
+
 // hintResult is the library's MutatedHint: the calls of one hint, what was
 // tried of them, and what no constraint was asked about, with why.
 type hintResult struct {
@@ -123,7 +133,7 @@ type hintResult struct {
 	Calls, Outputs, CallsTried, OutputsTried        int
 	Mutations, Tried, Accepted, Rejected, Undecided int
 	PublicMutations, PublicTried, PublicUndecided   int
-	FromConstraints, FromConstraintsTried           int
+	FromConstraints                                 *fromConstraints
 	NotChecked                                      []notCheckedResult
 }
 
@@ -543,6 +553,15 @@ type (
 		Accepted       int      `json:"accepted"`
 		Rejected       int      `json:"rejected"`
 		Undecided      int      `json:"undecided"`
+
+		// The part of Mutations and Tried that was made from the constraints
+		// around the calls, and how many more were not made because a
+		// constraint is certain to refuse them. All three are there, unless
+		// the library is a release that makes none from the constraints.
+		FromConstraints      *int `json:"constraint_mutations,omitempty"`
+		FromConstraintsTried *int `json:"constraint_tried,omitempty"`
+		ConstraintsRefused   *int `json:"constraint_refused,omitempty"`
+
 		// Hints says, for each hint the solver called, how far the
 		// replacements went in its calls; see docs/hint-mutation.md.
 		Hints    []jsonHint `json:"hints"`
@@ -567,10 +586,11 @@ type (
 		PublicTried     int    `json:"public_tried"`
 		PublicUndecided int    `json:"public_undecided"`
 
-		// The part of Mutations and Tried that was made from the constraints
-		// around the calls. Each is left out when it is 0.
+		// The same three numbers as those of the witness, for the calls of
+		// this hint. Each is left out when it is 0.
 		FromConstraints      int `json:"constraint_mutations,omitempty"`
 		FromConstraintsTried int `json:"constraint_tried,omitempty"`
+		ConstraintsRefused   int `json:"constraint_refused,omitempty"`
 
 		NotChecked []jsonNotChecked `json:"not_checked"`
 	}
@@ -695,6 +715,9 @@ func (r *packageResult) json(importPath string) jsonPackage {
 					Hints:          []jsonHint{},
 					Findings:       []jsonFree{},
 				}
+				if n := m.FromConstraints; n != nil {
+					jm.FromConstraints, jm.FromConstraintsTried, jm.ConstraintsRefused = &n.Mutations, &n.Tried, &n.Refused
+				}
 				for _, h := range m.Hints {
 					jh := jsonHint{
 						Hint:            h.Hint,
@@ -711,11 +734,10 @@ func (r *packageResult) json(importPath string) jsonPackage {
 						PublicMutations: h.PublicMutations,
 						PublicTried:     h.PublicTried,
 						PublicUndecided: h.PublicUndecided,
-
-						FromConstraints:      h.FromConstraints,
-						FromConstraintsTried: h.FromConstraintsTried,
-
-						NotChecked: []jsonNotChecked{},
+						NotChecked:      []jsonNotChecked{},
+					}
+					if n := h.FromConstraints; n != nil {
+						jh.FromConstraints, jh.FromConstraintsTried, jh.ConstraintsRefused = n.Mutations, n.Tried, n.Refused
 					}
 					for _, n := range h.NotChecked {
 						jh.NotChecked = append(jh.NotChecked, jsonNotChecked(n))
