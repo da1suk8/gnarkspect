@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// tiedModule writes the package tied into the module in dir: circuits whose
+// hint outputs are tied together by constants of the circuit.
+func tiedModule(t *testing.T, dir string) {
+	write(t, filepath.Join(dir, "tied", "circuit.go"), `package tied
+
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
+)
+
+func init() { solver.RegisterHint(quads, digits) }
+
+func quads(_ *big.Int, in, out []*big.Int) error {
+	out[0].DivMod(in[0], big.NewInt(4), out[1])
+	return nil
+}
+
+func digits(_ *big.Int, in, out []*big.Int) error {
+	rest := new(big.Int).Set(in[0])
+	for _, o := range out {
+		rest.DivMod(rest, big.NewInt(4), o)
+	}
+	return nil
+}
+
+// Doubled publishes twice the quotient of X by 4, and holds the remainder to
+// one bit too many.
+type Doubled struct {
+	X, Twice frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Doubled) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(quads, 2, c.X)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Add(api.Mul(out[0], 4), out[1]), c.X)
+	api.AssertIsEqual(c.Twice, api.Mul(out[0], 2))
+	api.ToBinary(out[0], 4)
+	api.ToBinary(out[1], 3)
+	return nil
+}
+
+// Digits takes seven digits of X in base 4, each held to its two bits.
+type Digits struct {
+	X frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Digits) Define(api frontend.API) error {
+	out, err := api.Compiler().NewHint(digits, 7, c.X)
+	if err != nil {
+		return err
+	}
+	var sum frontend.Variable = 0
+	for i := len(out) - 1; i >= 0; i-- {
+		sum = api.Add(api.Mul(sum, 4), out[i])
+		api.ToBinary(out[i], 2)
+	}
+	api.AssertIsEqual(sum, c.X)
+	return nil
+}
+`)
+	write(t, filepath.Join(dir, "tied", "witnesses_test.go"), `package tied
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit {
+	return map[string][]frontend.Circuit{
+		"Doubled": {&Doubled{X: 13, Twice: 6}},
+		"Digits":  {&Digits{X: 5461}},
+	}
+}
+`)
+}
+
+// TestRunSaysWhatCameFromTheConstraints runs the command on tiedModule. A
+// hint whose calls have replacements made from the constraints says how many
+// and how many were tried, and one that has none has neither number.
+func TestRunSaysWhatCameFromTheConstraints(t *testing.T) {
+	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
+		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
+	}
+	dir := targetModule(t)
+	tiedModule(t, dir)
+	enter(t, dir)
+
+	const (
+		tied  = "example.org/target/tied."
+		quads = `free-public-output: public input "Twice" can be 4 in place of 6 for the same secret inputs, with outputs 0, 1 of hint "` + tied + `quads" 2, 5 in place of 3, 1 (inputs 13)`
+	)
+	// numbers of a hint: its mutations, those made from the constraints and
+	// how many of them were tried. -1 is a number the document does not have.
+	type numbers struct{ mutations, made, tried int }
+	for _, c := range []struct {
+		name string
+		args []string
+		code int
+		text string
+		want map[string]numbers
+		// The reasons of digits.
+		reasons []string
+	}{
+		{
+			// 5 values for the quotient 3, 3 for the remainder 1 and 4 pairs
+			// that the input 13 moves. The constraint on Twice holds the
+			// quotient, so none is made from the constraints. The seven digits
+			// are 1: 3 values each, and 4 for each of 6 directions.
+			name: "no output named", code: exitClean, text: `"mutations": 12,`,
+			want:    map[string]numbers{"quads": {12, -1, -1}, "digits": {45, 24, 24}},
+			reasons: []string{"many-outputs", "many-directions"},
+		},
+		{
+			// 45 more move Twice the ways any result is moved: 8 set it to the
+			// value of an output, 8 are pairs, and 29 set it to 0, 1, 7 or 5.
+			// 6 come from the constraints.
+			name: "the result named", args: []string{"-output", "Twice"}, code: exitFindings, text: `"mutations": 63,`,
+			want:    map[string]numbers{"quads": {63, 6, 6}, "digits": {45, 24, 24}},
+			reasons: []string{"many-outputs", "many-directions"},
+		},
+		{
+			name: "stopped before the last", args: []string{"-output", "Twice", "-mutate-runs", "58"}, code: exitClean, text: `"mutations": 63,`,
+			want:    map[string]numbers{"quads": {63, 6, 1}, "digits": {45, 24, 24}},
+			reasons: []string{"many-outputs", "many-directions"},
+		},
+		{
+			name: "stopped before the first", args: []string{"-output", "Twice", "-mutate-runs", "21"}, code: exitClean, text: `"mutations": 63,`,
+			want:    map[string]numbers{"quads": {63, 6, -1}, "digits": {45, 24, -1}},
+			reasons: []string{"many-outputs", "many-directions", "mutate-runs"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(append([]string{"-json", "-mutate"}, append(c.args, "./tied")...), &stdout, &stderr); code != c.code {
+				t.Errorf("exit status %d, want %d\nstderr:\n%s", code, c.code, stderr.String())
+			}
+			var doc struct {
+				Packages []struct {
+					Circuits []struct {
+						Mutations []struct {
+							Hints []map[string]interface{} `json:"hints"`
+						} `json:"mutations"`
+					} `json:"circuits"`
+				} `json:"packages"`
+			}
+			if !strings.Contains(stdout.String(), c.text) {
+				t.Errorf("the document does not have %s", c.text)
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+				t.Fatalf("%v\n%s", err, stdout.String())
+			}
+			number := func(h map[string]interface{}, name string) int {
+				v, ok := h[name]
+				if !ok {
+					return -1
+				}
+				return int(v.(float64))
+			}
+			seen := 0
+			for _, circuit := range doc.Packages[0].Circuits {
+				for _, h := range circuit.Mutations[0].Hints {
+					got := numbers{number(h, "mutations"), number(h, "constraint_mutations"), number(h, "constraint_tried")}
+					name := strings.TrimPrefix(h["hint"].(string), tied)
+					want, own := c.want[name]
+					if !own {
+						want = numbers{0, -1, -1}
+					} else {
+						seen++
+					}
+					if got != want {
+						t.Errorf("%s: %+v, want %+v", name, got, want)
+					}
+					if name == "digits" {
+						var reasons []string
+						for _, n := range h["not_checked"].([]interface{}) {
+							reasons = append(reasons, n.(map[string]interface{})["reason"].(string))
+						}
+						if strings.Join(reasons, " ") != strings.Join(c.reasons, " ") {
+							t.Errorf("digits: not_checked has %q, want %q", reasons, c.reasons)
+						}
+					}
+				}
+			}
+			if seen != 2 {
+				t.Errorf("%d hints of the package, want 2\n%s", seen, stdout.String())
+			}
+		})
+	}
+
+	// The text has the finding under its circuit, as any other.
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-mutate", "-output", "Twice", "./tied"}, &stdout, &stderr); code != exitFindings {
+		t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitFindings, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "63 of 63 mutations tried: 1 accepted\n"+quads+"\n") {
+		t.Errorf("the report does not have %q under its witness:\n%s", quads, stdout.String())
+	}
+}
+
+// The reasons about the constraints are compared like the others, and the
+// numbers of what was made from them are not compared.
+func TestCompareHasTheReasonsAboutTheConstraints(t *testing.T) {
+	const numbered = `{"hint": "example.org/zk.d", "calls": 1, "mutations": 20, %s"not_checked": []}`
+	doc := func(hints ...string) string {
+		return cmpDoc(0, cmpPkg(cmpP, cmpCirc("X", cmpRan, cmpMutations(docWitness(1, cmpHints(hints...))))))
+	}
+	old := doc(
+		cmpHintOf("example.org/zk.a", 2, 10),
+		cmpHintOf("example.org/zk.b", 2, 10, cmpReason("many-constraints", 2, 0)),
+		cmpHintOf("example.org/zk.c", 2, 10, cmpReason("constraints-not-read", 1, 0)),
+		strings.Replace(numbered, "%s", "", 1),
+	)
+	cur := doc(
+		cmpHintOf("example.org/zk.a", 2, 10, cmpReason("many-directions", 1, 0)),
+		cmpHintOf("example.org/zk.b", 2, 10),
+		cmpHintOf("example.org/zk.c", 2, 10, cmpReason("constraints-not-read", 1, 0)),
+		strings.Replace(numbered, "%s", `"constraint_mutations": 4, "constraint_tried": 4, `, 1),
+	)
+	code, stdout, stderr := compareIn(t, old, cur)
+	want := "worse: hint-checked-less: X in example.org/zk: witness 1: hint example.org/zk.a: many-directions: old 0 of 2 calls and 0 of 10 mutations, new 1 of 2 calls and 0 of 10 mutations\n" +
+		"better: hint-checked-more: X in example.org/zk: witness 1: hint example.org/zk.b: many-constraints: old 2 of 2 calls and 0 of 10 mutations, new 0 of 2 calls and 0 of 10 mutations\n" +
+		"gnarkspect: 1 worse, 1 better, 0 neither, 0 not comparable\n"
+	if code != exitFindings || stdout != want || stderr != "" {
+		t.Errorf("exit status %d, want %d; stdout\n%s\nwant\n%s\nstderr:\n%s", code, exitFindings, stdout, want, stderr)
+	}
+}

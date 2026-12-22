@@ -1705,6 +1705,7 @@ type (
 		Calls, Outputs, CallsTried, OutputsTried        int
 		Mutations, Tried, Accepted, Rejected, Undecided int
 		PublicMutations, PublicTried, PublicUndecided   int
+		FromConstraints, FromConstraintsTried           int
 		NotChecked                                      []gnarkspectNotChecked
 	}
 	gnarkspectNotChecked struct {
@@ -2328,6 +2329,16 @@ func gnarkspectSolved(c frontend.Circuit, ccs gnarkspectSystem, assignment front
 	return report, nil
 }
 
+// gnarkspectNumber returns the number a struct of the library has under a
+// name, and 0 for a release of the library, given with -lib, that does not
+// have it: such a release is run with what it knows.
+func gnarkspectNumber(v interface{}, name string) int {
+	if f := gnarkspectReflect.ValueOf(v).FieldByName(name); f.IsValid() {
+		return int(f.Int())
+	}
+	return 0
+}
+
 // gnarkspectMutationOf turns what the library found with one witness into
 // what the command is handed: the lines the library prints for it, its
 // numbers, and its findings, the accepted ones among them.
@@ -2365,6 +2376,9 @@ func gnarkspectMutationOf(m *gnarkspectMutation, report *gnarkspectLib.MutationR
 			PublicMutations: h.NbPublicMutations,
 			PublicTried:     h.NbPublicTried,
 			PublicUndecided: h.NbPublicUndecided,
+
+			FromConstraints:      gnarkspectNumber(h, "NbFromConstraints"),
+			FromConstraintsTried: gnarkspectNumber(h, "NbFromConstraintsTried"),
 		}
 		for _, n := range h.NotChecked {
 			hint.NotChecked = append(hint.NotChecked, gnarkspectNotChecked{Reason: n.Reason, Calls: n.NbCalls, Mutations: n.NbMutations})

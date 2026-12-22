@@ -120,8 +120,9 @@ assignment admits more than one satisfying witness. That is SMT territory
 usable tool and a mergeable patch.
 
 `MutateHints` does not attempt it either. It tries a fixed list of replacements
-for what a hint returned and reports the ones every constraint accepts: a
-second witness when one is found, and no proof of anything when none is.
+for what a hint returned, and some that it makes from the constraints around
+the call, and reports the ones every constraint accepts: a second witness when
+one is found, and no proof of anything when none is.
 
 ## 5. Prior art
 

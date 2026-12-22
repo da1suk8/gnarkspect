@@ -123,6 +123,7 @@ type hintResult struct {
 	Calls, Outputs, CallsTried, OutputsTried        int
 	Mutations, Tried, Accepted, Rejected, Undecided int
 	PublicMutations, PublicTried, PublicUndecided   int
+	FromConstraints, FromConstraintsTried           int
 	NotChecked                                      []notCheckedResult
 }
 
@@ -551,21 +552,27 @@ type (
 	// jsonHint is what -mutate did with the calls of one hint, with one
 	// witness.
 	jsonHint struct {
-		Hint            string           `json:"hint"`
-		InGnark         bool             `json:"in_gnark,omitempty"`
-		Calls           int              `json:"calls"`
-		CallsTried      int              `json:"calls_tried"`
-		Outputs         int              `json:"hint_outputs"`
-		OutputsTried    int              `json:"hint_outputs_tried"`
-		Mutations       int              `json:"mutations"`
-		Tried           int              `json:"tried"`
-		Accepted        int              `json:"accepted"`
-		Rejected        int              `json:"rejected"`
-		Undecided       int              `json:"undecided"`
-		PublicMutations int              `json:"public_mutations"`
-		PublicTried     int              `json:"public_tried"`
-		PublicUndecided int              `json:"public_undecided"`
-		NotChecked      []jsonNotChecked `json:"not_checked"`
+		Hint            string `json:"hint"`
+		InGnark         bool   `json:"in_gnark,omitempty"`
+		Calls           int    `json:"calls"`
+		CallsTried      int    `json:"calls_tried"`
+		Outputs         int    `json:"hint_outputs"`
+		OutputsTried    int    `json:"hint_outputs_tried"`
+		Mutations       int    `json:"mutations"`
+		Tried           int    `json:"tried"`
+		Accepted        int    `json:"accepted"`
+		Rejected        int    `json:"rejected"`
+		Undecided       int    `json:"undecided"`
+		PublicMutations int    `json:"public_mutations"`
+		PublicTried     int    `json:"public_tried"`
+		PublicUndecided int    `json:"public_undecided"`
+
+		// The part of Mutations and Tried that was made from the constraints
+		// around the calls. Each is left out when it is 0.
+		FromConstraints      int `json:"constraint_mutations,omitempty"`
+		FromConstraintsTried int `json:"constraint_tried,omitempty"`
+
+		NotChecked []jsonNotChecked `json:"not_checked"`
 	}
 
 	// jsonNotChecked is one reason why calls of a hint, or replacements of
@@ -704,7 +711,11 @@ func (r *packageResult) json(importPath string) jsonPackage {
 						PublicMutations: h.PublicMutations,
 						PublicTried:     h.PublicTried,
 						PublicUndecided: h.PublicUndecided,
-						NotChecked:      []jsonNotChecked{},
+
+						FromConstraints:      h.FromConstraints,
+						FromConstraintsTried: h.FromConstraintsTried,
+
+						NotChecked: []jsonNotChecked{},
 					}
 					for _, n := range h.NotChecked {
 						jh.NotChecked = append(jh.NotChecked, jsonNotChecked(n))

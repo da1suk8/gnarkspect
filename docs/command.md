@@ -617,7 +617,7 @@ The two checks of `-mutate` have these, looked at in this order:
 | `undecided` | Replacements were tried, and under every one a hint failed or the solver made no call with the inputs it is about, so that the constraints did not decide it. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. `hints` in `mutations` says which of the two it was, hint by hint ([`hint-failed`, `call-not-made`](hint-mutation.md#how-far-it-went-in-each-hint)). |
 | `no-gnark-hints` | Every hint call the run saw is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
 | `calls-not-seen` | Every hint call of the circuit was made without the run seeing it; `hint_calls_not_seen` counts them. |
-| `mutate-runs` | Of `free-public-output` alone: the run reached `-mutate-runs` before the first replacement that moves a public input. Those are tried after the ones that keep the witness as it is. |
+| `mutate-runs` | Of `free-public-output` alone: the run reached `-mutate-runs` before the first replacement that moves a public input. There are such replacements before the first one [made from the constraints](hint-mutation.md#replacements-made-from-the-constraints), and after the others that keep the witness as it is. |
 | `nothing-to-try` | The library had no replacement for what the hints of the circuit returned. No circuit is known to end here. |
 
 Where one witness of a circuit could be used and another could not, the
@@ -700,6 +700,13 @@ five outputs, no two of them are changed together
   `no-gnark-hints` going away is `hint-checked-more`, and each reason the
   hint gains for some of its calls, as `many-outputs`, is
   `hint-checked-less`, though more was checked. A run with another allow file has other findings accepted.
+- Releases before v0.20.0 make no replacement
+  [from the constraints](hint-mutation.md#replacements-made-from-the-constraints).
+  From a run of one of them to a run of a later release, the reasons
+  `constraints-not-read`, `many-constraints` and `many-directions` are
+  `hint-checked-less` for each hint that has one, and the exit status is 1,
+  though no less was checked. Make the old document again with the later
+  release.
 
 ### What -compare refuses
 
