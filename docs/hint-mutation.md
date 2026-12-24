@@ -85,7 +85,9 @@ func init() {
   `-external-circuit` the witnesses are those of the external
   test package, and with `-circuit` those of the package itself: a run with
   `-circuit` and `-mutate` stops when only the external test package
-  declares the function.
+  declares the function, and one with `-external-circuit` and `-mutate`
+  when only the package itself does. Each error names the package the
+  function has to be in.
 
 ```bash
 gnarkspect -mutate -output Quotient

@@ -207,6 +207,14 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   not otherwise: without it the report has no `#` line for it, and the types
   with a `Define` method that it declares are named as
   [passed over](report.md#types-that-were-passed-over).
+- The entries of an [allow file](#accepting-a-finding) under that `#` line
+  are looked at in a run that has the external test package, like those of
+  any package, and in no other. A run where it does not declare the function
+  does not look at them, nor does a run with `-circuit`, which is of the
+  circuits of `rec`; a run with `-external-circuit` does, and does not look
+  at those under `# example.org/zkapp/rec`. An entry that is not looked at
+  is not said to match nothing either, so the file that one of these runs
+  takes serves the others.
 - Only what the function returns is checked. No type of the external test
   package is compiled from its zero value, and a type of it that has a
   `Define` method and that the function does not account for is named as
@@ -408,9 +416,11 @@ gnarkspect -allow gnarkspect.allow
   `==` line, and after one it is about the package all the same.
 - The entry stands for every type of that name that the run names under the
   package: the type of the package itself, and the one of its external test
-  package if that has a type of the same name. A type of the external test
-  package is also accepted by an entry under the `#` line that names that
-  package, `# example.org/zkapp/rec_test [example.org/zkapp/rec.test]`.
+  package if that has a type of the same name. In a run that has the
+  external test package, because it declares `GnarkspectCircuits`, a type of
+  it is also accepted by an entry under the `#` line that names that
+  package, `# example.org/zkapp/rec_test [example.org/zkapp/rec.test]`. In
+  any other run the entries under that line are not looked at.
 - A report prints no `passed over` line, and its `note:` lines are not read.
   So a report that is saved as the file accepts none of these types: a type
   is accepted by a line that someone wrote for it.

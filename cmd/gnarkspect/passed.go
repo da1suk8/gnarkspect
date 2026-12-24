@@ -323,7 +323,9 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 // name: each that an entry names is marked as allowed. An entry stands for
 // every type of its package with that name, the one of the external test
 // package included. An entry under the name the report has for the external
-// test package itself (externalPath) stands for the type of that one alone.
+// test package itself (externalPath) stands for the type of that one alone,
+// in a run that checks that package: listed are the packages whose sections
+// of the allow file the run looks at (allowSections).
 //
 // An entry that names no type of left is stale, like an entry about a finding
 // that is not there: the type is gone, or the run makes a circuit of it now,
@@ -349,17 +351,15 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 	}
 	// about returns the package of the run an entry is under, and whether
 	// the entry is under the name of that package's external test package:
-	// it is then about the types of that one alone.
+	// it is then about the types of that one alone. listed has an external
+	// test package only when the run checks it (allowSections), so an entry
+	// under the name of one that gives the run nothing is under no package
+	// of the run.
 	about := func(e *allowEntry) (p *listedPackage, external bool) {
-		if p = inRun[e.pkg]; p != nil {
-			return p, false
+		if p = inRun[e.pkg]; p != nil && p.tests != nil {
+			return p.tests, true
 		}
-		for _, p := range listed {
-			if externalTest(p) != nil && externalPath(p.ImportPath) == e.pkg {
-				return p, true
-			}
-		}
-		return nil, false
+		return p, false
 	}
 	names := func(t passedType, p *listedPackage, external bool, name string) bool {
 		return t.Package == p.ImportPath && t.Name == name && (!external || t.Reason == passedExternalTest)

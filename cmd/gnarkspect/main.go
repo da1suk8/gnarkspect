@@ -523,15 +523,6 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			inTests[t.declaredIn()] = append(inTests[t.declaredIn()], t.Name)
 		}
 	}
-	// The packages an entry of the allow file can be about: those of the
-	// run, and the external test package of each that has one.
-	sections := make([]*listedPackage, 0, len(pkgs))
-	for _, p := range pkgs {
-		sections = append(sections, p)
-		if ext := externalTest(p); ext != nil {
-			sections = append(sections, ext)
-		}
-	}
 	targets, err := chooseTargets(pkgs, len(listed)-len(pkgs), o)
 	if err != nil {
 		// A module whose circuits are all in test files, or all generic, has
@@ -544,7 +535,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		// have it, and every one about a circuit of a package of the run,
 		// which has none. It says so here, having no report to say it after.
 		if errors.Is(err, errNoCircuits) && !named {
-			assignAllowed(allowed, sections, nil, o.mutate)
+			assignAllowed(allowed, pkgs, nil, o.mutate)
 			left := notGiven(passed, newAccounted(), unknown)
 			allowPassed(allowed, pkgs, passed, left, newAccounted())
 			lines := passedLines(notAllowed(left), newSources(pkgs).shown)
@@ -565,11 +556,15 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			return 0, err
 		}
 	}
+	sections := allowSections(pkgs, targets, len(o.externals) > 0)
 	assignAllowed(allowed, sections, targets, o.mutate)
 	if o.mutate {
 		witnessed := false
 		for _, t := range targets {
 			witnessed = witnessed || t.witnessed
+		}
+		if !witnessed && len(o.externals) > 0 {
+			return 0, fmt.Errorf("-mutate needs a witness to solve a circuit with, and package %s gives none. Declare %s in a _test.go file of that package, the external test package: a key is the name a circuit is reported under, and the values are that circuit with its inputs set", targets[0].pkg.Name, witnessesDecl)
 		}
 		if !witnessed {
 			return 0, fmt.Errorf("-mutate needs a witness to solve a circuit with, and no package gives one. Declare %s in a _test.go file of the package: a key is the name a circuit is reported under, and the values are that circuit with its inputs set", witnessesDecl)
@@ -835,7 +830,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	found := passed
 	passed = notGiven(found, given, unknown)
 	if !named {
-		allowPassed(allowed, pkgs, found, passed, given)
+		allowPassed(allowed, sections, found, passed, given)
 	}
 	if len(passed) > 0 {
 		if o.json {
@@ -985,6 +980,17 @@ func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target,
 			if t.witnessed, err = declaresIn(ext.Dir, ext.TestGoFiles, witnessesFunc, witnessesDecl); err != nil {
 				return nil, err
 			}
+			// The witnesses of the package itself are for its own circuits,
+			// and would go unused here without a word.
+			if p := pkgs[0]; !t.witnessed {
+				own, err := declaresIn(p.Dir, concat(p.GoFiles, p.TestGoFiles), witnessesFunc, witnessesDecl)
+				if err != nil {
+					return nil, err
+				}
+				if own {
+					return nil, fmt.Errorf("%s: %s is declared in package %s, and its witnesses are for the circuits of that package, which -circuit names; for a circuit named with -external-circuit it has to be in package %s_test, in a _test.go file of the same directory", p.ImportPath, witnessesFunc, p.Name, p.Name)
+				}
+			}
 		}
 		for _, s := range o.externals {
 			c, err := circuitOf(s, t.flag())
@@ -1047,6 +1053,26 @@ func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target,
 		return nil, fmt.Errorf("%wno type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by %s or named with -circuit", errNoCircuits, where, circuitsFunc)
 	}
 	return targets, nil
+}
+
+// allowSections returns the packages whose sections of the allow file the
+// run looks at: the ones it checks. They are the packages it was given, and
+// each external test package that has a target. An external test package
+// that gives the run nothing is no more in it than a package the run was not
+// given, and an entry about it is not looked at; nor is one about the package
+// itself in a run of the circuits -external-circuit names, which external
+// says, where the package is not in the run.
+func allowSections(pkgs []*listedPackage, targets []*target, external bool) []*listedPackage {
+	var sections []*listedPackage
+	if !external {
+		sections = append(sections, pkgs...)
+	}
+	for _, t := range targets {
+		if t.pkg.tests != nil {
+			sections = append(sections, t.pkg)
+		}
+	}
+	return sections
 }
 
 // witnessed says whether a run with -mutate has witnesses for the circuits

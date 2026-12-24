@@ -329,7 +329,7 @@ func GnarkspectCircuits(n int) map[string]frontend.Circuit { return nil }
 				"x_test.go": xType,
 			},
 			args: []string{"-mutate", "-external-circuit", "wrapper"},
-			want: []string{ext + " wrapper"},
+			err:  "example.org/p: GnarkspectWitnesses is declared in package p, and its witnesses are for the circuits of that package, which -circuit names; for a circuit named with -external-circuit it has to be in package p_test, in a _test.go file of the same directory",
 		},
 		{
 			name:  "-external-circuit, and no external test package",
@@ -506,7 +506,8 @@ func TestAllowPassedExternal(t *testing.T) {
 		stale   string
 	}{
 		{name: "under the package", pkg: rec, listed: []*listedPackage{p}, allowed: []bool{true, true}},
-		{name: "under the external test package", pkg: externalPath(rec), listed: []*listedPackage{p}, allowed: []bool{true, false}},
+		{name: "under the external test package", pkg: externalPath(rec), listed: []*listedPackage{p, externalTest(p)}, allowed: []bool{true, false}},
+		{name: "under the external test package, which the run does not check", pkg: externalPath(rec), listed: []*listedPackage{p}, allowed: []bool{false, false}},
 		{name: "under a directory that is not in the run", pkg: rec + "_test", listed: []*listedPackage{p}, allowed: []bool{false, false}},
 		{
 			name: "under a directory that is in the run", pkg: rec + "_test", listed: []*listedPackage{p, other}, allowed: []bool{false, false},
@@ -1337,6 +1338,34 @@ func GnarkspectWitnesses() map[string][]frontend.Circuit {
 	write(t, filepath.Join(dir, "own", "division_test.go"), strings.Replace(externalDivision, "package div_test", "package own_test", 1))
 	write(t, filepath.Join(dir, "own", "fn_test.go"), strings.Replace(externalDivisionFunc, "package div_test", "package own_test", 1))
 
+	// inner: the external test package has a circuit and no function, and
+	// the package gives witnesses for its own circuit. bare: the same, and
+	// no witnesses anywhere.
+	for _, pkg := range []string{"inner", "bare"} {
+		write(t, filepath.Join(dir, pkg, pkg+".go"), named(extPlain, pkg))
+		write(t, filepath.Join(dir, pkg, "held_test.go"), "package "+pkg+`_test
+
+import "github.com/consensys/gnark/frontend"
+
+type held struct {
+	X frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *held) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, 1)
+	return nil
+}
+`)
+	}
+	write(t, filepath.Join(dir, "inner", "own_test.go"), `package inner
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit {
+	return map[string][]frontend.Circuit{"Plain": {&Plain{X: 2, Y: 2}}}
+}
+`)
+
 	// keys: the external test package gives a witness under the name of a
 	// circuit of the package.
 	write(t, filepath.Join(dir, "keys", "keys.go"), named(extPlain, "keys"))
@@ -1803,18 +1832,21 @@ func TestRunExternalCircuit(t *testing.T) {
 	})
 
 	// In a run without the flag the type is passed over, and an entry of the
-	// allow file accepts that under either name of where it is.
-	stdout, _, code := runOnce(t, "./rec")
-	if want := "note: example.org/target/rec: declared in package rec_test; "; code != exitFindings || !strings.Contains(stdout, want) {
-		t.Errorf("exit status %d, and the report lacks %q:\n%s", code, want, stdout)
+	// allow file accepts that under the name of the package, whose run names
+	// the type. The external test package is not in that run, and an entry
+	// under its name is not looked at, whatever it says.
+	without, _, code := runOnce(t, "./rec")
+	if want := "note: example.org/target/rec: declared in package rec_test; "; code != exitFindings || !strings.Contains(without, want) {
+		t.Errorf("exit status %d, and the report lacks %q:\n%s", code, want, without)
 	}
-	for _, section := range []string{"example.org/target/rec", extName("rec")} {
-		file := filepath.Join(t.TempDir(), "allow.txt")
-		write(t, file, "# "+section+"\npassed over: wrapper\n")
-		stdout, stderr, code := runOnce(t, "-allow", file, "./rec")
-		if code != exitFindings || stderr != "" || strings.Contains(stdout, "note: ") || strings.Contains(stdout, "# "+extName("rec")) {
-			t.Errorf("with the type accepted under %s: exit status %d\n%s%s", section, code, stdout, stderr)
-		}
+	file := filepath.Join(t.TempDir(), "allow.txt")
+	write(t, file, "# example.org/target/rec\npassed over: wrapper\n")
+	if stdout, stderr, code := runOnce(t, "-allow", file, "./rec"); code != exitFindings || stderr != "" || strings.Contains(stdout, "note: ") || strings.Contains(stdout, "# "+extName("rec")) {
+		t.Errorf("with the type accepted under the package: exit status %d\n%s%s", code, stdout, stderr)
+	}
+	write(t, file, "# "+extName("rec")+"\npassed over: wrapper\npassed over: nothing\n")
+	if stdout, stderr, code := runOnce(t, "-allow", file, "./rec"); code != exitFindings || stderr != "" || stdout != without {
+		t.Errorf("with entries under the external test package: exit status %d, standard error %q, and the report is\n%s\nwant that of a run without the file\n%s", code, stderr, stdout, without)
 	}
 
 	// The document names the package as the report does.
@@ -1979,6 +2011,19 @@ func TestRunExternalMutate(t *testing.T) {
 			t.Errorf("exit status %d, want %d", code, exitFindings)
 		}
 	})
+	// The witnesses of the package are for its circuits: a circuit named
+	// with -external-circuit is one of the external test package, and the
+	// run stops with where its witnesses go, the package having some or not.
+	t.Run("-external-circuit, witnesses in the package alone", func(t *testing.T) {
+		wantRun(t, []string{"-mutate", "-external-circuit", "held", "./inner"}, exitError, "",
+			"gnarkspect: example.org/target/inner: GnarkspectWitnesses is declared in package inner, and its witnesses are for the circuits of that package, which -circuit names; for a circuit named with -external-circuit it has to be in package inner_test, in a _test.go file of the same directory\n")
+		wantRun(t, []string{"-mutate", "-external-circuit", "held", "./bare"}, exitError, "",
+			"gnarkspect: -mutate needs a witness to solve a circuit with, and package bare_test gives none. Declare func GnarkspectWitnesses() map[string][]frontend.Circuit in a _test.go file of that package, the external test package: a key is the name a circuit is reported under, and the values are that circuit with its inputs set\n")
+		// Named with -circuit, the circuit of the package has its witnesses.
+		if stdout, stderr, code := runOnce(t, "-mutate", "-circuit", "Plain", "./inner"); code != exitClean || !strings.Contains(stdout, "gnarkspect: witness 1 of 1: ") {
+			t.Errorf("exit status %d for -circuit Plain ./inner:\n%s%s", code, stdout, stderr)
+		}
+	})
 	// With -gnark-hints the two calls of gnark's own are mutated too.
 	t.Run("-gnark-hints", func(t *testing.T) {
 		stdout, stderr, code := runOnce(t, "-mutate", "-gnark-hints", "./div")
@@ -2041,5 +2086,161 @@ func TestRunExternalBesideDirectories(t *testing.T) {
 	}
 	if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
 		t.Errorf("the module was modified:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// An entry of the allow file is looked at when the run checks the package
+// its section names, and not otherwise: the section of the external test
+// package in a run of the package's circuits, the section of the package in
+// a run of the external test package's, and the section of an external test
+// package that gives the run nothing. One file then serves all of them.
+func TestRunExternalAllowSections(t *testing.T) {
+	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
+		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
+	}
+	dir := targetModule(t)
+	externalFunctionModule(t, dir)
+	// gone: as rec, without the function. Its allow file was saved while
+	// the external test package had it.
+	write(t, filepath.Join(dir, "gone", "gone.go"), named(extOuter, "gone"))
+	write(t, filepath.Join(dir, "gone", "outer_test.go"), named(extWrapper, "gone"))
+	write(t, filepath.Join(dir, "part", "part.go"), named(extPlain, "part"))
+	write(t, filepath.Join(dir, "part", "part_test.go"), `package part_test
+
+import "github.com/consensys/gnark/frontend"
+
+type given struct {
+	X frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *given) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, 1)
+	return nil
+}
+
+type spare struct {
+	X frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *spare) Define(api frontend.API) error {
+	api.AssertIsEqual(c.X, 2)
+	return nil
+}
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"given": &given{}}
+}
+`)
+	enter(t, dir)
+	files := t.TempDir()
+
+	const allowed = "gnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 2 secret inputs: 0 unconstrained, 1 allowed; no hints\n"
+	own, ext := "# example.org/target/both\n== Same\n", "# "+extName("both")+"\n== Same\n"
+	saved := filepath.Join(files, "saved.txt")
+	report, _, _ := runOnce(t, "./both")
+	write(t, saved, report)
+
+	t.Run("the saved report, in a run of both", func(t *testing.T) {
+		stdout, stderr, code := runOnce(t, "-allow", saved, "./both")
+		if code != exitClean || stderr != "" || !strings.Contains(stdout, own+allowed+ext+allowed) {
+			t.Errorf("exit status %d:\n%s%s", code, stdout, stderr)
+		}
+	})
+	t.Run("the saved report, with -circuit", func(t *testing.T) {
+		wantRun(t, []string{"-allow", saved, "-circuit", "Same", "./both"}, exitClean, own+allowed+plainRun, "")
+	})
+	t.Run("the saved report, with -external-circuit", func(t *testing.T) {
+		wantRun(t, []string{"-allow", saved, "-external-circuit", "Same", "./both"}, exitClean, ext+allowed+plainRun, "")
+	})
+	t.Run("the section of an external test package that is not in the run", func(t *testing.T) {
+		file := filepath.Join(files, "gone.txt")
+		write(t, file, "# "+extName("gone")+"\n== wrapper\n"+filepath.FromSlash("gone/outer_test.go")+":13: unconstrained-input: secret input \"Loose\" (wire 3) appears in no constraint\n== left\nskipped: not there any more\npassed over: wrapper\npassed over: nothing\n")
+		without, _, _ := runOnce(t, "./gone")
+		stdout, stderr, code := runOnce(t, "-allow", file, "./gone")
+		if code != exitFindings || stderr != "" || stdout != without {
+			t.Errorf("exit status %d, standard error %q, and the report is\n%s\nwant %d, nothing, and the report of a run without the file\n%s", code, stderr, stdout, exitFindings, without)
+		}
+		document, _, code := runOnce(t, "-json", "-allow", file, "./gone")
+		if code != exitFindings || strings.Contains(document, "stale_allow_entries") || !strings.Contains(document, `"exit_status": 1`) {
+			t.Errorf("exit status %d, and the document is\n%s", code, document)
+		}
+	})
+
+	// part: the function of the external test package gives a circuit of one
+	// of its two types. The package is in the run, so an entry of its section
+	// that says the other is passed over is read: it takes the note away, and
+	// one that names no such type is an error.
+	t.Run("a passed over entry under an external test package that is in the run", func(t *testing.T) {
+		const note = "note: example.org/target/part: declared in package part_test; "
+		if stdout, _, code := runOnce(t, "./part"); code != exitClean || !strings.Contains(stdout, note) || !strings.Contains(stdout, "# "+extName("part")+"\n== given\n") {
+			t.Fatalf("exit status %d, and the report is\n%s", code, stdout)
+		}
+		file := filepath.Join(files, "part.txt")
+		write(t, file, "# "+extName("part")+"\npassed over: spare\n")
+		if stdout, stderr, code := runOnce(t, "-allow", file, "./part"); code != exitClean || stderr != "" || strings.Contains(stdout, "note: ") {
+			t.Errorf("exit status %d:\n%s%s", code, stdout, stderr)
+		}
+		write(t, file, "# "+extName("part")+"\npassed over: nothing\n")
+		wantStale := file + ":2: " + extName("part") + " has no type nothing that the run passes over; delete the line\n"
+		if _, stderr, code := runOnce(t, "-allow", file, "./part"); code != exitError || !strings.Contains(stderr, wantStale) {
+			t.Errorf("exit status %d, standard error\n%s\nwant %d and %q", code, stderr, exitError, wantStale)
+		}
+	})
+
+	// A section the run does check is read as before: an entry of it that
+	// matches nothing is an error, whichever flag named the circuit.
+	stale := filepath.Join(files, "stale.txt")
+	write(t, stale, own+"x.go:1: unconstrained-input: secret input \"Gone\" (wire 9) appears in no constraint\n"+
+		ext+"x.go:1: unconstrained-input: secret input \"Gone\" (wire 9) appears in no constraint\n")
+	for _, c := range []struct {
+		args  []string
+		wants []string
+	}{
+		{[]string{"./both"}, []string{"Same in example.org/target/both has no finding", "Same in " + extName("both") + " has no finding"}},
+		{[]string{"-circuit", "Same", "./both"}, []string{"Same in example.org/target/both has no finding"}},
+		{[]string{"-external-circuit", "Same", "./both"}, []string{"Same in " + extName("both") + " has no finding"}},
+	} {
+		t.Run("an entry that matches nothing, "+strings.Join(c.args, " "), func(t *testing.T) {
+			_, stderr, code := runOnce(t, append([]string{"-allow", stale}, c.args...)...)
+			if code != exitError || strings.Count(stderr, "; delete the line\n") != len(c.wants) {
+				t.Errorf("exit status %d, standard error\n%s", code, stderr)
+			}
+			for _, want := range c.wants {
+				if !strings.Contains(stderr, want+" unconstrained-input: \"Gone\"; delete the line\n") {
+					t.Errorf("standard error lacks %q:\n%s", want, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestExternalAllowSections(t *testing.T) {
+	p, q := &listedPackage{ImportPath: "example.org/p", XTestGoFiles: []string{"x_test.go"}}, &listedPackage{ImportPath: "example.org/q", XTestGoFiles: []string{"x_test.go"}}
+	ext := externalTest(p)
+	names := func(pkgs []*listedPackage) string {
+		var s []string
+		for _, p := range pkgs {
+			s = append(s, p.ImportPath)
+		}
+		return strings.Join(s, ", ")
+	}
+	for _, c := range []struct {
+		name     string
+		targets  []*target
+		external bool
+		want     string
+	}{
+		{"both in the run", []*target{{pkg: p}, {pkg: ext}, {pkg: q}}, false, "example.org/p, example.org/q, " + externalPath("example.org/p")},
+		{"no external test package in the run", []*target{{pkg: p}, {pkg: q}}, false, "example.org/p, example.org/q"},
+		{"a package with nothing to check beside its external test package", []*target{{pkg: ext}}, false, "example.org/p, example.org/q, " + externalPath("example.org/p")},
+		{"-external-circuit", []*target{{pkg: ext}}, true, externalPath("example.org/p")},
+	} {
+		pkgs := []*listedPackage{p, q}
+		if c.external {
+			pkgs = pkgs[:1]
+		}
+		if got := names(allowSections(pkgs, c.targets, c.external)); got != c.want {
+			t.Errorf("%s: the sections of %s are looked at, want %s", c.name, got, c.want)
+		}
 	}
 }
