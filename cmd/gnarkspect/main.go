@@ -661,6 +661,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			ResultFile: t.resultFile,
 		}
 		if p := t.pkg.tests; p != nil {
+			data.External = true
 			data.WitnessesOf = p.Name
 			if exports[p] {
 				data.Tested = p.ImportPath
@@ -734,8 +735,17 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	// One go test for all the packages: it builds them together and runs them
 	// side by side. vet is off because it would report on the module's own
 	// code, which is not what was asked.
+	// The test of an external test package has a name of its own, and is
+	// asked for only in a run that has one.
+	tests := testName
+	for _, t := range targets {
+		if t.pkg.tests != nil {
+			tests = "(" + testName + "|" + externalTestName + ")"
+			break
+		}
+	}
 	out, testErr := g.run(nil, concat([]string{"test"}, goFlags,
-		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + testName + "$"}, importPaths)...)
+		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + tests + "$"}, importPaths)...)
 
 	src := newSources(pkgs)
 	// The packages of the report, in the order the go command listed them
@@ -825,8 +835,8 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	// line that counts the circuits, which is the last one. They are not
 	// findings and not errors: the exit status is what it is without them.
 	// One that the allow file accepts has no line, and is in the document
-	// with that said. A run with -circuit has found none, and does not look
-	// at the entries about them.
+	// with that said. A run with -circuit or -external-circuit has found
+	// none, and does not look at the entries about them.
 	found := passed
 	passed = notGiven(found, given, unknown)
 	if !named {
@@ -1839,12 +1849,24 @@ func isDefineSignature(t *ast.FuncType, api map[string]bool) bool {
 	return ok && res.Name == "error"
 }
 
-const testName = "TestGnarkspectGenerated"
+// testName is the test a generated file declares in a package, and
+// externalTestName the one it declares in an external test package. They
+// are two names because the two are compiled into one test binary, and a
+// file of the external test package that imports the package it tests with
+// a dot has every exported name of that package's test files as its own:
+// one name for both would be declared twice there.
+const (
+	testName         = "TestGnarkspectGenerated"
+	externalTestName = testName + "External"
+)
 
-// exportedInTests is the one name a generated file exports. The test of an
-// external test package reads it from the package it tests, which is the
-// only way a type of that package's test files is told from a type of the
-// same name that one of its functions declares.
+// exportedInTests is the one name a generated file exports beside its test,
+// and only the file of a package does: the generated test of an external
+// test package exports its test and nothing else, so the two share no
+// exported name. The test of an external test package reads it from the
+// package it tests, which is the only way a type of that package's test
+// files is told from a type of the same name that one of its functions
+// declares.
 const exportedInTests = "GnarkspectGeneratedInTests"
 
 // exportTemplate declares it, in a file that imports reflect as
@@ -1896,6 +1918,10 @@ type testData struct {
 	// package to read them from; empty when the package has no such type.
 	Export bool
 	Tested string
+
+	// External says that the test is the one of an external test package,
+	// which is named externalTestName.
+	External bool
 
 	// WitnessesOf, in the test of an external test package, is the name of
 	// the package it tests, for what is said of a witness that is under the
@@ -2106,7 +2132,7 @@ type (
 	}
 )
 
-func ` + testName + `(t *gnarkspectTesting.T) {
+func {{if .External}}` + externalTestName + `{{else}}` + testName + `{{end}}(t *gnarkspectTesting.T) {
 	var result gnarkspectResult
 	allowed := map[string][]gnarkspectAllowed{
 {{range .Allowed}}		{{printf "%q" .Label}}: {

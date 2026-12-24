@@ -250,7 +250,10 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   the `#` line they are under.
 - The go command builds the tests of `rec` and of `rec_test` into one test
   binary. When either does not compile, neither has a report, and both have
-  `error: the generated test did not run`.
+  `error: the generated test did not run`. The files of `rec_test` can
+  import `rec` under its name or with a dot (`. "example.org/zkapp/rec"`):
+  the tests the command generates for the two packages share no exported
+  name.
 
 For one run, `-external-circuit` names the circuits of the external test
 package as `-circuit` names those of the package: a type name, or an
@@ -435,7 +438,8 @@ gnarkspect -allow gnarkspect.allow
   ```
 
 - Four entries are not judged: one about a package the run does not check;
-  any of them in a run with `-circuit`, which names no type as passed over;
+  any of them in a run with `-circuit` or `-external-circuit`, which names
+  no type as passed over;
   one about a type that may be accounted for by a `GnarkspectCircuits`
   that did not return, which the run does not name either; and one that
   names no type the run found in a package with a file that does not parse.
