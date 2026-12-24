@@ -38,7 +38,8 @@ go mod edit -replace github.com/da1suk8/gnarkspect=/path/to/gnarkspect
 ```
 
 **2. Add one test file** next to the circuit, in the circuit's package, as
-`gnarkspect_test.go`:
+`gnarkspect_test.go`. For a circuit that is declared in an external test
+package, that package is the one its file names, `package circuit_test`:
 
 ```go
 package circuit // the package the circuit is in

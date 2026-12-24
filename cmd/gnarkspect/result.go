@@ -43,11 +43,16 @@ type packageResult struct {
 	// Asked says that the function returned, so that these are all there
 	// is. Where it did not, by failing or because the test did not get that
 	// far, what it accounts for is not known.
-	Given        []string
-	GivenInTests []string
-	GivenGeneric []string
-	GivenOf      []givenType
-	Asked        bool
+	//
+	// GivenInTested is what the function of an external test package adds:
+	// the types of the package it tests with a Define in a test file that
+	// it returns a circuit of, told by what they are as well.
+	Given         []string
+	GivenInTests  []string
+	GivenInTested []string
+	GivenGeneric  []string
+	GivenOf       []givenType
+	Asked         bool
 
 	// WitnessesFailed says that the package's GnarkspectWitnesses did not
 	// return, so that no circuit of the package was solved. Errors has why.

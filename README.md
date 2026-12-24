@@ -93,6 +93,11 @@ circuits of such a type, so the run names the types themselves, in `note:`
 lines after the last package: where each is declared, and what to write to
 have it checked. They are in
 [Types that were passed over](docs/report.md#types-that-were-passed-over).
+One of them is a type declared in an external test package, the test files
+that say `package circuit_test`: a `GnarkspectCircuits` function declared in
+that package gives its circuits, and the report has them under a `#` line of
+their own,
+[`# example.org/zkapp/circuit_test [example.org/zkapp/circuit.test]`](docs/command.md#circuits-of-an-external-test-package).
 A type that is not there to be checked, one that a test wraps a gadget in,
 is said to be so by a `passed over` line in the `-allow` file, and is then
 [no longer named](docs/command.md#a-type-that-is-not-there-to-be-checked).
@@ -123,7 +128,9 @@ The rest of the command is in [docs/command.md](docs/command.md):
   A circuit with a slice of inputs has to be sized first, and the command
   reports an empty slice as an error instead of a report on the wrong circuit.
   `-circuit` names a circuit for one run, and a `GnarkspectCircuits` function
-  in the package says once how its circuits are made.
+  in the package says once how its circuits are made. A circuit declared in
+  an external test package (`package circuit_test`) has
+  [`-external-circuit` and a function of its own](docs/command.md#circuits-of-an-external-test-package).
 - [Flags](docs/command.md#flags): the builder, the curve, and how much is
   printed.
 - [Accepting a finding](docs/command.md#accepting-a-finding),

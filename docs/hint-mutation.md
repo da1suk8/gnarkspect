@@ -71,9 +71,23 @@ func init() {
   `solver.WithHints`, and registered nowhere, is registered for the run in an
   `init` of a `_test.go` file, as above. A hint the solver lacks is an error
   that names it.
-- Like `GnarkspectCircuits`, the function is in the package itself, not in
-  `package x_test`; it needs nothing from gnarkspect; and it is compiled
-  whenever the package's tests are.
+- Like `GnarkspectCircuits`, the function is in the package whose circuits
+  it is for; it needs nothing from gnarkspect; and it is compiled whenever
+  the package's tests are. The circuits of an
+  [external test package](command.md#circuits-of-an-external-test-package),
+  `package x_test`, get their witnesses from a `GnarkspectWitnesses`
+  declared in that package beside its `GnarkspectCircuits`, and those of the
+  package from one declared in `package x`. A key of one that names a
+  circuit of the other is an error under the package that declares it. A
+  `GnarkspectWitnesses` in an external test package that declares no
+  `GnarkspectCircuits` has no circuit to be for: a run with `-mutate` stops
+  with an error when the package it tests has a circuit to check. With
+  `-external-circuit` the witnesses are those of the external
+  test package, and with `-circuit` those of the package itself: a run with
+  `-circuit` and `-mutate` stops when only the external test package
+  declares the function, and one with `-external-circuit` and `-mutate`
+  when only the package itself does. Each error names the package the
+  function has to be in.
 
 ```bash
 gnarkspect -mutate -output Quotient

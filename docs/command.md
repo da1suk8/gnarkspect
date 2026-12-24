@@ -73,8 +73,9 @@ of `go.mod`.
 
 | Flag | |
 |---|---|
-| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type that is not generic and has its `Define` method in a non-test file, and what `GnarkspectCircuits` returns. |
-| `-import` | `[name=]path`: the package a name stands for in a `-circuit` expression, for a name the files of the package do not settle. Without `name=` it is the name the package has. May be repeated. |
+| `-circuit` | A type name (`Transfer`) or an expression (`'NewMerkle(3)'`, `'&Merkle{Path: make([]frontend.Variable, 3)}'`). May be repeated. Needs exactly one package, whose `GnarkspectCircuits` is then not called. Default: every type that is not generic and has its `Define` method in a non-test file, and what `GnarkspectCircuits` returns, the one of the package and the one of its [external test package](#circuits-of-an-external-test-package). |
+| `-external-circuit` | Like `-circuit`, for a circuit of the package's [external test package](#circuits-of-an-external-test-package): a type name (`wrapper`) or an expression written as in a file of that package (`'newWrapper(3)'`, `'&rec.Outer{}'`). May be repeated. Needs exactly one package, and does not go with `-circuit`. |
+| `-import` | `[name=]path`: the package a name stands for in a `-circuit` or `-external-circuit` expression, for a name the files of the package do not settle. Without `name=` it is the name the package has. May be repeated. |
 | `-builder` | `r1cs` (Groth16, the default) or `scs` (PLONK). |
 | `-curve` | The curve whose scalar field the circuit is compiled over, as gnark-crypto names it: `bn254` (the default), `bls12-381`, `bw6-761`, and so on. |
 | `-allow` | A file of findings to accept as they are, of circuits to leave out, and of types that are passed over on purpose. See [Accepting a finding](#accepting-a-finding), [Leaving a circuit out](#leaving-a-circuit-out) and [A type that is not there to be checked](#a-type-that-is-not-there-to-be-checked). |
@@ -134,9 +135,11 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   compiled from their zero value. A type is no longer compiled from its zero
   value once the function returns a circuit of that type, or uses the type's
   name as a key.
-- It is Go, in the package itself (`package merkle`, not `package merkle_test`).
-  It can use what the package does not export, and return a circuit that is
-  defined in a `_test.go` file.
+- It is Go, in the package itself (`package merkle`). It can use what the
+  package does not export, and return a circuit that is defined in a
+  `_test.go` file. A function of the same name in `package merkle_test` is
+  called as well, for the circuits of that package:
+  [Circuits of an external test package](#circuits-of-an-external-test-package).
 - It needs nothing from gnarkspect, so the module does not have to require
   gnarkspect, and it is compiled every time the package's tests are: a
   constructor that changes breaks the build there, not the next check.
@@ -149,6 +152,139 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   [not there to be checked](#a-type-that-is-not-there-to-be-checked).
 
 [`example/circuits_test.go`](../example/circuits_test.go) is one such function.
+
+### Circuits of an external test package
+
+The `_test.go` files of a directory that say `package rec_test` are the
+external test package of `rec`: another package, which imports `rec` like
+any other and sees only what `rec` exports. A circuit type that is declared
+there is one the package itself cannot name, so no `GnarkspectCircuits` of
+`package rec` can return it and no `-circuit` expression can give it. The
+command calls a `GnarkspectCircuits` that the external test package
+declares, in the same way. Here `rec` has a circuit `Outer`, which a
+function in `package rec` sizes, and its external test package has
+`wrapper`:
+
+```go
+// rec/circuits_test.go
+package rec_test
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{
+		"wrapper": newWrapper(3),
+	}
+}
+```
+
+```bash
+gnarkspect ./rec
+```
+
+```
+# example.org/zkapp/rec
+== Outer
+gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 unconstrained; no hints
+# example.org/zkapp/rec_test [example.org/zkapp/rec.test]
+== wrapper
+gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 4 secret inputs: 1 unconstrained; no hints
+rec/outer_test.go:12: unconstrained-input: secret input "Salt" (wire 5) appears in no constraint
+gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
+gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked
+```
+
+- The circuits are reported under a `#` line of their own, with the name
+  the go command gives the external test package:
+  `example.org/zkapp/rec_test [example.org/zkapp/rec.test]`. It is not the
+  import path `example.org/zkapp/rec_test`, which is the one of a directory
+  `rec_test` and may be a package of the module as well. The same name is the
+  `package` of the [JSON document](#json-output), and the `#` line an
+  [accepted finding](#accepting-a-finding) of such a circuit goes under.
+  The two packages are counted as two in the last line.
+- The external test package is in the run when it declares the function, and
+  not otherwise: without it the report has no `#` line for it, and the types
+  with a `Define` method that it declares are named as
+  [passed over](report.md#types-that-were-passed-over).
+- The entries of an [allow file](#accepting-a-finding) under that `#` line
+  are looked at in a run that has the external test package, like those of
+  any package, and in no other. A run where it does not declare the function
+  does not look at them, nor does a run with `-circuit`, which is of the
+  circuits of `rec`; a run with `-external-circuit` does, and does not look
+  at those under `# example.org/zkapp/rec`. An entry that is not looked at
+  is not said to match nothing either, so the file that one of these runs
+  takes serves the others.
+- Only what the function returns is checked. No type of the external test
+  package is compiled from its zero value, and a type of it that has a
+  `Define` method and that the function does not account for is named as
+  passed over.
+- The function gives the circuits of its own package and stands in for no
+  type of `rec`. A type of `rec` that is compiled from its zero value still
+  is, under `# example.org/zkapp/rec`, when the function returns a circuit
+  of it too, and that circuit is then reported twice: once from its zero
+  value under the package, once as the function made it under the external
+  test package. A type of `rec` that has to be sized is sized by a
+  `GnarkspectCircuits` in `package rec` itself. When only the function of
+  `rec_test` is there, and returns `"Outer": rec.New(3)` as well, the
+  report has
+
+  ```
+  # example.org/zkapp/rec
+  == Outer
+  error: Proof: empty []frontend.Variable. gnark leaves an empty slice out of the circuit, so a report would not be about the circuit you run. Declare func GnarkspectCircuits() map[string]frontend.Circuit in a _test.go file of package rec itself, and return the circuit from it with the slice sized. The function that package rec_test declares gives the circuits under "# example.org/zkapp/rec_test [example.org/zkapp/rec.test]", and stands in for no type here.
+  # example.org/zkapp/rec_test [example.org/zkapp/rec.test]
+  == Outer
+  gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 unconstrained; no hints
+  ```
+
+  The two are kept apart because a finding is accepted by the package and
+  the circuit it is under: were a circuit of `rec` to move under the other
+  package when a function there returns it, the lines of an allow file
+  about it would stop matching.
+- A type of `rec` whose `Define` is in a `_test.go` file is not compiled
+  from its zero value, so a circuit of it that the function of `rec_test`
+  returns is reported once, and the type is then not named as passed over.
+- A package can have both functions. Each gives the circuits of its own
+  package, and a name can be used in both: the circuits are told apart by
+  the `#` line they are under.
+- The go command builds the tests of `rec` and of `rec_test` into one test
+  binary. When either does not compile, neither has a report, and both have
+  `error: the generated test did not run`.
+
+For one run, `-external-circuit` names the circuits of the external test
+package as `-circuit` names those of the package: a type name, or an
+expression that is compiled in the external test package, where the package
+itself is named as its files import it.
+
+```bash
+gnarkspect -external-circuit 'newWrapper(3)' ./rec
+```
+
+```
+# example.org/zkapp/rec_test [example.org/zkapp/rec.test]
+== newWrapper(3)
+gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 4 secret inputs: 1 unconstrained; no hints
+rec/outer_test.go:12: unconstrained-input: secret input "Salt" (wire 5) appears in no constraint
+gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
+gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
+```
+
+- The run is of the circuits the flag names. The package itself is not in
+  it, the function of the external test package is not called, and no type
+  is named as passed over.
+- A name is looked up in the package the flag is for. `-circuit` is never
+  compiled in the external test package and `-external-circuit` never in
+  the package, also when only one of the two has the name; a name that both
+  have is the type of the package with `-circuit` and the type of the
+  external test package with `-external-circuit`. The two flags do not go
+  together: the circuits of the two packages are two runs.
+- An expression names the package itself by the name the files of the
+  external test package import it under (`rec.New(3)`), or without a name
+  when they import it with a dot (`New(3)`). Other packages are named as
+  for `-circuit`, and `-import` settles a name that the files do not.
+- A circuit that has to be sized and is given by its type name is an error
+  that ends with `Give -external-circuit an expression that sizes it.`
 
 ## Accepting a finding
 
@@ -280,7 +416,11 @@ gnarkspect -allow gnarkspect.allow
   `==` line, and after one it is about the package all the same.
 - The entry stands for every type of that name that the run names under the
   package: the type of the package itself, and the one of its external test
-  package if that has a type of the same name.
+  package if that has a type of the same name. In a run that has the
+  external test package, because it declares `GnarkspectCircuits`, a type of
+  it is also accepted by an entry under the `#` line that names that
+  package, `# example.org/zkapp/rec_test [example.org/zkapp/rec.test]`. In
+  any other run the entries under that line are not looked at.
 - A report prints no `passed over` line, and its `note:` lines are not read.
   So a report that is saved as the file accepts none of these types: a type
   is accepted by a line that someone wrote for it.
@@ -461,6 +601,12 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   means without `-json`. It is in the document because `go run` makes every
   failure a 1.
 - `summary` counts circuits, like the last line of the report.
+- A package has its import path as `package`. An
+  [external test package](#circuits-of-an-external-test-package) has the
+  name its `#` line has, as in
+  `"package": "example.org/zkapp/rec_test [example.org/zkapp/rec.test]"`,
+  and is an entry of `packages` when it is in the run: it declares
+  `GnarkspectCircuits`, or `-external-circuit` names circuits of it.
 - Every circuit has `checks`, which says of each check whether it ran on the
   circuit, and why not when it did not; see
   [Which checks ran](#which-checks-ran). A check that did not run has no
@@ -851,7 +997,11 @@ with its verdict:
   `passed_over` names, in the `old` or `new` of a `gone-circuit` or a
   `new-circuit`, the reason the other document passes over a type of the
   circuit's name in its package, as when a type's `Define` moved to a test
-  file. It is not compared otherwise.
+  file. For a circuit of an
+  [external test package](#circuits-of-an-external-test-package) that is the
+  type the other document passes over as `external-test-package` in the
+  package it tests, as when the function that gives the circuit was added.
+  It is not compared otherwise.
 - Not compared either: whether a finding is about a hint of gnark's own
   (`in_gnark`), but through whether a finding that is new or gone is
   counted. A finding that both documents have is compared by `allowed`
@@ -1059,8 +1209,10 @@ checked, also when other packages loaded.
 
 - It looks for circuit types in a package's non-test files. A circuit defined
   in a `_test.go` file has to be returned by `GnarkspectCircuits` or named with
-  `-circuit`, and so has a circuit of a generic type. The run says which types
-  those are, under
+  `-circuit`, and so has a circuit of a generic type. A circuit whose type is
+  declared in an external test package has to be returned by a
+  `GnarkspectCircuits` of that package or named with `-external-circuit`.
+  The run says which types those are, under
   [Types that were passed over](report.md#types-that-were-passed-over), and
   compiles none of them itself.
 - It finds a circuit type by a method `Define` that is written on the type
