@@ -366,6 +366,14 @@ func (d *cmpDocument) passedOver(id circuitID) string {
 			return t.Reason
 		}
 	}
+	// A circuit of an external test package is in the package the report
+	// names as externalPath says, and a type of it that is passed over is
+	// listed under the package it tests.
+	for _, t := range d.PassedOver {
+		if t.Reason == passedExternalTest && externalPath(t.Package) == id.pkg && t.Type == id.circuit {
+			return t.Reason
+		}
+	}
 	return ""
 }
 

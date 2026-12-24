@@ -298,11 +298,7 @@ func GnarkspectCircuits() (map[string]frontend.Circuit, error) { return nil, nil
 		{name: "nowhere", files: map[string]string{"p.go": "package p\n"}, tests: map[string]string{"p_test.go": "package p\n"}},
 		{name: "the name, on something else", tests: map[string]string{"p_test.go": mentioned}},
 		{name: "beside a test file that does not parse", tests: map[string]string{"a_test.go": broken, "p_test.go": declared}, listed: true},
-		{
-			name:   "in the external test package",
-			xtests: map[string]string{"x_test.go": external},
-			err:    "example.org/p: GnarkspectCircuits is declared in package p_test; it has to be in package p itself",
-		},
+		{name: "in the external test package", xtests: map[string]string{"x_test.go": external}},
 		{
 			name:  "with a parameter",
 			tests: map[string]string{"p_test.go": withParameter},
@@ -1335,8 +1331,8 @@ unconstrained-input: public input "Out" (wire 1) appears in no constraint
 			{
 				name:   "it is in the external test package",
 				args:   []string{"./outside"},
-				code:   exitError,
-				stderr: "example.org/target/outside: GnarkspectCircuits is declared in package outside_test; it has to be in package outside itself, in a _test.go file\n",
+				code:   exitClean,
+				stdout: []string{"# example.org/target/outside\n== Echo\n", "# example.org/target/outside_test [example.org/target/outside.test]\n== Echo\n"},
 			},
 		})
 	})

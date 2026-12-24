@@ -145,12 +145,15 @@ func main() {
 
 type options struct {
 	circuits []string
-	imports  []importFlag // what a name stands for in the -circuit expressions
-	builder  string
-	curve    string
-	lib      string
-	verbose  bool
-	patterns []string
+	// externals are the circuits named with -external-circuit, which are
+	// compiled in the external test package of the one package of the run.
+	externals []string
+	imports   []importFlag // what a name stands for in the -circuit expressions
+	builder   string
+	curve     string
+	lib       string
+	verbose   bool
+	patterns  []string
 
 	allow      string // file of accepted findings
 	gnarkHints bool   // list the unused outputs of gnark's own hints, and mutate those hints
@@ -190,17 +193,30 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		"May be repeated. Needs exactly one package, whose "+circuitsFunc+" is\n"+
 		"then not called.\n"+
 		"Default: every type that is not generic and has its Define(frontend.API)\n"+
-		"error method in a non-test file, and what "+circuitsFunc+" returns.",
+		"error method in a non-test file, and what "+circuitsFunc+" returns: the\n"+
+		"one of the package, and the one of its external test package, whose\n"+
+		"circuits are reported apart.",
 		func(s string) error {
 			o.circuits = append(o.circuits, s)
 			return nil
 		})
+	fs.Func("external-circuit", "circuit of the external test package to check, the files of the package's\n"+
+		"directory that say \"package name_test\": a type name (`wrapper`) or a Go\n"+
+		"expression giving a circuit, written as it would be in one of those files\n"+
+		"(\"newWrapper(8)\", \"&name.Transfer{}\"). The rest is as for -circuit, which it\n"+
+		"does not go with: the two are compiled in two packages, so they are two\n"+
+		"runs. May be repeated. Needs exactly one package, whose external test\n"+
+		"package's "+circuitsFunc+" is then not called.",
+		func(s string) error {
+			o.externals = append(o.externals, s)
+			return nil
+		})
 	var imports []string
-	fs.Func("import", "package a -circuit expression names, as `[name=]path`: the name stands for\n"+
-		"the package at that import path, and is the package's own when none is\n"+
-		"given. For a name that no file of the package imports a package under, or\n"+
-		"that its files import more than one under. The package has to be one the\n"+
-		"module can import as it is. May be repeated.",
+	fs.Func("import", "package a -circuit or -external-circuit expression names, as `[name=]path`:\n"+
+		"the name stands for the package at that import path, and is the package's\n"+
+		"own when none is given. For a name that no file of the package imports a\n"+
+		"package under, or that its files import more than one under. The package\n"+
+		"has to be one the module can import as it is. May be repeated.",
 		func(s string) error {
 			imports = append(imports, s)
 			return nil
@@ -296,7 +312,10 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		}
 		o.imports = append(o.imports, f)
 	}
-	if len(o.imports) > 0 && len(o.circuits) == 0 {
+	if len(o.circuits) > 0 && len(o.externals) > 0 {
+		return nil, errors.New("-circuit names circuits of a package and -external-circuit circuits of its external test package, which are compiled apart: give them in two runs")
+	}
+	if len(o.imports) > 0 && len(o.circuits) == 0 && len(o.externals) == 0 {
 		return nil, fmt.Errorf("-import %s says what a name stands for in a -circuit expression, and there is no -circuit", o.imports[0].arg)
 	}
 	switch {
@@ -364,6 +383,14 @@ type target struct {
 	resultFile string // what the test writes for the command to print
 }
 
+// flag is the flag that names circuits of the target's package.
+func (t *target) flag() string {
+	if t.pkg.tests != nil {
+		return "-external-circuit"
+	}
+	return "-circuit"
+}
+
 // tally counts the circuits of a run, for the line that ends a report of more
 // than one. A circuit that could not be checked is one the report has an
 // "error: " line for, and so is a circuit a package's GnarkspectCircuits
@@ -413,7 +440,12 @@ func (n tally) String() string {
 	return s
 }
 
-const generatedName = "gnarkspect_generated_test.go"
+// The names of the generated tests: that of a package, and that of its
+// external test package, which is shown in the same directory.
+const (
+	generatedName         = "gnarkspect_generated_test.go"
+	generatedExternalName = "gnarkspect_generated_external_test.go"
+)
 
 // check does the work of one invocation. An error means the run did not get
 // as far as a report for every package; otherwise the returned exit status
@@ -467,21 +499,37 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			code = exitError
 		}()
 	}
+	// named says the run is of the circuits it names, with -circuit or with
+	// -external-circuit, and of nothing else of the package.
+	named := len(o.circuits) > 0 || len(o.externals) > 0
 	// The types that have a Define method and that this run does not make a
-	// circuit of. A run with -circuit is of the circuits it names, and
-	// misses none.
+	// circuit of. A run of the circuits it names misses none.
 	var passed []passedType
-	if len(o.circuits) == 0 {
+	if !named {
 		for _, p := range pkgs {
 			passed = append(passed, passedOver(p)...)
 		}
 	}
 	// The ones a generated test can tell from a type of the same name that
-	// a function declares: those of the package's own test files.
+	// a function declares: those of the package's own test files, and for
+	// the test of an external test package the types of that package, under
+	// the name that one has in the run.
 	inTests := map[string][]string{}
 	for _, t := range passed {
-		if t.Reason == passedTestFile {
+		switch {
+		case t.Reason == passedTestFile:
 			inTests[t.Package] = append(inTests[t.Package], t.Name)
+		case t.Reason == passedExternalTest && !t.generic:
+			inTests[t.declaredIn()] = append(inTests[t.declaredIn()], t.Name)
+		}
+	}
+	// The packages an entry of the allow file can be about: those of the
+	// run, and the external test package of each that has one.
+	sections := make([]*listedPackage, 0, len(pkgs))
+	for _, p := range pkgs {
+		sections = append(sections, p)
+		if ext := externalTest(p); ext != nil {
+			sections = append(sections, ext)
 		}
 	}
 	targets, err := chooseTargets(pkgs, len(listed)-len(pkgs), o)
@@ -495,8 +543,8 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		// type that is not among them, unless a file that did not parse may
 		// have it, and every one about a circuit of a package of the run,
 		// which has none. It says so here, having no report to say it after.
-		if errors.Is(err, errNoCircuits) && len(o.circuits) == 0 {
-			assignAllowed(allowed, pkgs, nil, o.mutate)
+		if errors.Is(err, errNoCircuits) && !named {
+			assignAllowed(allowed, sections, nil, o.mutate)
 			left := notGiven(passed, newAccounted(), unknown)
 			allowPassed(allowed, pkgs, passed, left, newAccounted())
 			lines := passedLines(notAllowed(left), newSources(pkgs).shown)
@@ -511,13 +559,13 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		}
 		return 0, err
 	}
-	if len(o.circuits) > 0 {
+	if named {
 		// The circuits are those of one package, as chooseTargets has seen to.
 		if targets[0].imports, err = expressionImports(g, targets[0], o.imports); err != nil {
 			return 0, err
 		}
 	}
-	assignAllowed(allowed, pkgs, targets, o.mutate)
+	assignAllowed(allowed, sections, targets, o.mutate)
 	if o.mutate {
 		witnessed := false
 		for _, t := range targets {
@@ -554,6 +602,22 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	// package already has.
 	replace := map[string]string{}
 	var importPaths []string
+	tested := map[string]bool{}
+	// beside has, for a package, its external test package when that one
+	// gives circuits in this run. exports are the packages among them that
+	// have types with a Define in a test file: the function of the external
+	// test package can return a circuit of one, and its test is told which
+	// types they are by the package itself; see testData.Export.
+	beside := map[*listedPackage]*listedPackage{}
+	exports := map[*listedPackage]bool{}
+	// written are the packages that have a generated test.
+	written := map[*listedPackage]bool{}
+	for _, t := range targets {
+		if p := t.pkg.tests; p != nil && t.listed {
+			beside[p] = t.pkg
+			exports[p] = len(inTests[p.ImportPath]) > 0
+		}
+	}
 	for i, t := range targets {
 		dir := filepath.Join(tmp, fmt.Sprintf("pkg%d", i))
 		if err := os.Mkdir(dir, 0o755); err != nil {
@@ -562,14 +626,26 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		t.testFile = filepath.Join(dir, generatedName)
 		t.resultFile = filepath.Join(dir, "result.json")
 		t.shownAs = filepath.Join(t.pkg.Dir, generatedName)
+		// The test of an external test package is one more file of the same
+		// directory, and is run by the go test of the package it tests.
+		run := t.pkg.ImportPath
+		if t.pkg.tests != nil {
+			t.shownAs = filepath.Join(t.pkg.Dir, generatedExternalName)
+			run = t.pkg.tests.ImportPath
+		}
 		if _, err := os.Stat(t.shownAs); err == nil {
 			return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", t.shownAs)
 		}
 		sizing := sizeInFunc
-		if len(o.circuits) > 0 {
+		switch {
+		case len(o.circuits) > 0:
 			sizing = sizeInFlag
+		case len(o.externals) > 0:
+			sizing = sizeInExternalFlag
+		case !t.listed && beside[t.pkg] != nil:
+			sizing = fmt.Sprintf(sizeBesideExternal, t.pkg.Name, t.pkg.Name, beside[t.pkg].ImportPath)
 		}
-		src, err := renderTest(testData{
+		data := testData{
 			Package:    t.pkg.Name,
 			Curve:      curve,
 			Builder:    o.builder,
@@ -578,16 +654,24 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			Sizing:     sizing,
 			Listed:     t.listed,
 			InTests:    inTests[t.pkg.ImportPath],
+			Export:     exports[t.pkg],
 			Allowed:    t.sortedAllowed(),
 			Skipped:    t.sortedSkipped(),
 			GnarkHints: o.gnarkHints,
 			Each:       o.each,
 			Mutate:     o.mutate && t.witnessed,
-			Partial:    len(o.circuits) > 0,
+			Partial:    named,
 			Outputs:    o.outputs,
 			MaxRuns:    o.mutateRuns,
 			ResultFile: t.resultFile,
-		})
+		}
+		if p := t.pkg.tests; p != nil {
+			data.WitnessesOf = p.Name
+			if exports[p] {
+				data.Tested = p.ImportPath
+			}
+		}
+		src, err := renderTest(data)
 		if err != nil {
 			return 0, err
 		}
@@ -595,7 +679,33 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			return 0, err
 		}
 		replace[t.shownAs] = t.testFile
-		importPaths = append(importPaths, t.pkg.ImportPath)
+		if !tested[run] {
+			tested[run] = true
+			importPaths = append(importPaths, run)
+		}
+		written[t.pkg] = true
+	}
+	// A package that has no circuits of its own to check has no generated
+	// test to say which of its types have their Define in a test file, and
+	// gets a file that says that and nothing else.
+	for i, t := range targets {
+		p := t.pkg.tests
+		if p == nil || !exports[p] || written[p] {
+			continue
+		}
+		shownAs := filepath.Join(p.Dir, generatedName)
+		if _, err := os.Stat(shownAs); err == nil {
+			return 0, fmt.Errorf("%s exists; gnarkspect needs that name for the test it generates", shownAs)
+		}
+		src, err := renderExport(testData{Package: p.Name, InTests: inTests[p.ImportPath]})
+		if err != nil {
+			return 0, err
+		}
+		file := filepath.Join(tmp, fmt.Sprintf("pkg%d", i), "export_"+generatedName)
+		if err := os.WriteFile(file, src, 0o644); err != nil {
+			return 0, err
+		}
+		replace[shownAs] = file
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
@@ -635,14 +745,21 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	src := newSources(pkgs)
 	// The packages of the report, in the order the go command listed them
 	// in: those with circuits, and among them those that did not load.
+	// The target of an external test package comes after that of the package
+	// it tests, as chooseTargets has them.
 	var reported []*target
 	notLoaded := 0
 	for _, p := range listed {
-		switch {
-		case p.notLoaded != "":
+		if p.notLoaded != "" {
 			reported, notLoaded = append(reported, &target{pkg: p}), notLoaded+1
-		case len(reported)-notLoaded < len(targets) && targets[len(reported)-notLoaded].pkg == p:
-			reported = append(reported, targets[len(reported)-notLoaded])
+			continue
+		}
+		for len(reported)-notLoaded < len(targets) {
+			t := targets[len(reported)-notLoaded]
+			if t.pkg != p && t.pkg.tests != p {
+				break
+			}
+			reported = append(reported, t)
 		}
 	}
 	code = exitClean
@@ -671,7 +788,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		if t.listed && !res.Asked {
 			unknown[t.pkg.ImportPath] = true
 		}
-		res.locate(src)
+		res.locate(src.in(t.pkg))
 		res.mutate, res.outputs = o.mutate, len(o.outputs)
 		if o.json {
 			doc.Packages = append(doc.Packages, res.json(t.pkg.ImportPath))
@@ -687,9 +804,9 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			switch {
 			case s.Lacks == "finding":
 				e.stale = fmt.Sprintf("%s in %s has no finding %s", e.circuit, e.pkg, e.finding())
-			case len(o.circuits) == 0:
-				// With -circuit the run is of a part of the package, and the
-				// circuits it does not name are not missed.
+			case !named:
+				// A run of the circuits it names is of a part of the package,
+				// and the circuits it does not name are not missed.
 				e.stale = fmt.Sprintf("%s has no circuit %s", e.pkg, e.circuit)
 			}
 		}
@@ -697,6 +814,9 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			moved[name] = true
 		}
 		given.add(t.pkg.ImportPath, res)
+		if p := t.pkg.tests; p != nil {
+			given.addTested(p.ImportPath, res)
+		}
 		n := res.tally()
 		total.add(n)
 		switch {
@@ -714,7 +834,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	// at the entries about them.
 	found := passed
 	passed = notGiven(found, given, unknown)
-	if len(o.circuits) == 0 {
+	if !named {
 		allowPassed(allowed, pkgs, found, passed, given)
 	}
 	if len(passed) > 0 {
@@ -772,6 +892,8 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			hint = "\n" + witnessesFunc + " has to be declared as " + witnessesDecl + "."
 		case len(o.circuits) > 0:
 			hint = "\nA -circuit expression is compiled inside the package and has to give a frontend.Circuit there."
+		case len(o.externals) > 0:
+			hint = "\nAn -external-circuit expression is compiled inside the external test package and has to give a frontend.Circuit there."
 		case strings.Contains(shown, circuitsFunc):
 			hint = "\n" + circuitsFunc + " has to be declared as " + circuitsDecl + "."
 		}
@@ -821,6 +943,13 @@ func (noCircuits) Error() string { return "" }
 // its own; the others are passed over, so that ./... can be pointed at a whole
 // module. notLoaded is how many packages the run was given besides pkgs,
 // which the go command could not load.
+//
+// The external test package of a package is a package of its own here, with
+// a target of its own, which comes right after that of the package it tests;
+// see externalTest. It has one when it declares GnarkspectCircuits, or when
+// the run names its circuits with -external-circuit. It has no type that is
+// compiled from its zero value, all its files being test files, so without
+// either it has nothing to check and is not in the run.
 func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target, error) {
 	if len(o.circuits) > 0 {
 		if len(pkgs)+notLoaded != 1 {
@@ -829,12 +958,36 @@ func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target,
 		t := &target{pkg: pkgs[0]}
 		if o.mutate {
 			var err error
-			if t.witnessed, err = declares(pkgs[0], witnessesFunc, witnessesDecl); err != nil {
+			if t.witnessed, err = witnessed(pkgs[0], false, true); err != nil {
 				return nil, err
 			}
 		}
 		for _, s := range o.circuits {
-			c, err := newCircuit(s)
+			c, err := circuitOf(s, t.flag())
+			if err != nil {
+				return nil, err
+			}
+			t.circuits = append(t.circuits, c)
+		}
+		return []*target{t}, nil
+	}
+	if len(o.externals) > 0 {
+		if len(pkgs)+notLoaded != 1 {
+			return nil, fmt.Errorf("-external-circuit names circuits of the external test package of one package, and %s matches %d", strings.Join(o.patterns, " "), len(pkgs)+notLoaded)
+		}
+		ext := externalTest(pkgs[0])
+		if ext == nil {
+			return nil, fmt.Errorf("-external-circuit names circuits of the external test package of %s, and that package has none: no _test.go file of its directory says package %s_test", pkgs[0].ImportPath, pkgs[0].Name)
+		}
+		t := &target{pkg: ext}
+		if o.mutate {
+			var err error
+			if t.witnessed, err = declaresIn(ext.Dir, ext.TestGoFiles, witnessesFunc, witnessesDecl); err != nil {
+				return nil, err
+			}
+		}
+		for _, s := range o.externals {
+			c, err := circuitOf(s, t.flag())
 			if err != nil {
 				return nil, err
 			}
@@ -849,23 +1002,39 @@ func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target,
 		if err != nil {
 			return nil, err
 		}
-		if len(names) == 0 && !listed {
-			continue
-		}
-		t := &target{pkg: p, listed: listed}
-		if o.mutate {
-			if t.witnessed, err = declares(p, witnessesFunc, witnessesDecl); err != nil {
+		// What the external test package has to check is what its own
+		// GnarkspectCircuits returns.
+		ext, gives := externalTest(p), false
+		if ext != nil {
+			if gives, err = declaresIn(ext.Dir, ext.TestGoFiles, circuitsFunc, circuitsDecl); err != nil {
 				return nil, err
 			}
 		}
-		for _, name := range names {
-			c, err := newCircuit(name)
-			if err != nil {
-				return nil, err
+		if len(names) > 0 || listed {
+			t := &target{pkg: p, listed: listed}
+			if o.mutate {
+				if t.witnessed, err = witnessed(p, gives, false); err != nil {
+					return nil, err
+				}
 			}
-			t.circuits = append(t.circuits, c)
+			for _, name := range names {
+				c, err := newCircuit(name)
+				if err != nil {
+					return nil, err
+				}
+				t.circuits = append(t.circuits, c)
+			}
+			targets = append(targets, t)
 		}
-		targets = append(targets, t)
+		if gives {
+			t := &target{pkg: ext, listed: true}
+			if o.mutate {
+				if t.witnessed, err = declaresIn(ext.Dir, ext.TestGoFiles, witnessesFunc, witnessesDecl); err != nil {
+					return nil, err
+				}
+			}
+			targets = append(targets, t)
+		}
 	}
 	if len(targets) == 0 {
 		where := pkgs[0].ImportPath
@@ -878,6 +1047,99 @@ func chooseTargets(pkgs []*listedPackage, notLoaded int, o *options) ([]*target,
 		return nil, fmt.Errorf("%wno type in %s has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by %s or named with -circuit", errNoCircuits, where, circuitsFunc)
 	}
 	return targets, nil
+}
+
+// witnessed says whether a run with -mutate has witnesses for the circuits
+// of p: whether p declares GnarkspectWitnesses in its own files.
+//
+// One that the external test package of p declares gives witnesses to the
+// circuits of that package, and to none of p. checked says that this run
+// checks circuits of that package, which is then where the function belongs.
+// A run that checks none stops at it, as it would leave the witnesses
+// unused without a word: always when that package gives no circuits, where
+// the function can only be meant for p, and in a run with -circuit, which
+// named says, when p has no witnesses of its own.
+func witnessed(p *listedPackage, checked, named bool) (bool, error) {
+	if checked {
+		return declaresIn(p.Dir, concat(p.GoFiles, p.TestGoFiles), witnessesFunc, witnessesDecl)
+	}
+	if !named || len(p.XTestGoFiles) == 0 {
+		return declares(p, witnessesFunc, witnessesDecl)
+	}
+	gives, err := declaresIn(p.Dir, p.XTestGoFiles, circuitsFunc, circuitsDecl)
+	if err != nil || !gives {
+		// A file of the external test package that has the name of the
+		// other function and does not parse is not this run's to read.
+		return declares(p, witnessesFunc, witnessesDecl)
+	}
+	own, err := declaresIn(p.Dir, concat(p.GoFiles, p.TestGoFiles), witnessesFunc, witnessesDecl)
+	if err != nil || own {
+		return own, err
+	}
+	outside, err := declaresIn(p.Dir, p.XTestGoFiles, witnessesFunc, witnessesDecl)
+	if err != nil {
+		return false, err
+	}
+	if outside {
+		return false, fmt.Errorf("%s: %s is declared in package %s_test, and its witnesses are for the circuits of that package, which -external-circuit names; for a circuit named with -circuit it has to be in package %s itself, in a _test.go file", p.ImportPath, witnessesFunc, p.Name, p.Name)
+	}
+	return false, nil
+}
+
+// freeNames returns the names an expression uses and does not declare
+// itself, without the ones after a dot and the keys of a composite literal,
+// which may be fields. An expression that does not parse has none.
+func freeNames(expr string) []string {
+	// As in qualifiers: the parser resolves names for a file.
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n\nvar _ = "+expr, 0)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, id := range f.Unresolved {
+		names = append(names, id.Name)
+	}
+	return names
+}
+
+// topLevelOf returns the names that files of a directory declare at their
+// top level. A file that does not parse is read past: it stops the build,
+// and the go command says so.
+func topLevelOf(dir string, files []string) map[string]bool {
+	fset := token.NewFileSet()
+	names := map[string]bool{}
+	for _, name := range files {
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		topLevel(f, names)
+	}
+	return names
+}
+
+// topLevel adds to names what a file declares at its top level: functions,
+// types, variables and constants.
+func topLevel(f *ast.File, names map[string]bool) {
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				names[d.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					names[s.Name.Name] = true
+				case *ast.ValueSpec:
+					for _, id := range s.Names {
+						names[id.Name] = true
+					}
+				}
+			}
+		}
+	}
 }
 
 func concat(parts ...[]string) []string {
@@ -975,9 +1237,18 @@ const (
 	circuitsFunc = "GnarkspectCircuits"
 	circuitsDecl = "func " + circuitsFunc + "() map[string]frontend.Circuit"
 
-	sizeInFunc   = "Declare " + circuitsDecl + " in a _test.go file of the package, and return the circuit from it with the slice sized."
-	sizeInFlag   = "Give -circuit an expression that sizes it."
-	sizeInListed = circuitsFunc + " has to size it."
+	sizeInFunc = "Declare " + circuitsDecl + " in a _test.go file of the package, and return the circuit from it with the slice sized."
+	sizeInFlag = "Give -circuit an expression that sizes it."
+
+	// For a circuit of an external test package that -external-circuit named.
+	sizeInExternalFlag = "Give -external-circuit an expression that sizes it."
+
+	// For a type of a package that is compiled from its zero value while the
+	// external test package gives circuits and the package itself does not:
+	// the function that is there replaces nothing here. The names are those
+	// of the package, twice, and the one the report has for the other.
+	sizeBesideExternal = "Declare " + circuitsDecl + " in a _test.go file of package %s itself, and return the circuit from it with the slice sized. The function that package %s_test declares gives the circuits under \"# %s\", and stands in for no type here."
+	sizeInListed       = circuitsFunc + " has to size it."
 )
 
 // The function a package declares to give the witnesses that -mutate solves
@@ -991,13 +1262,16 @@ const (
 
 var identifier = regexp.MustCompile(`^[\pL_][\pL\pN_]*$`)
 
-func newCircuit(s string) (circuit, error) {
+func newCircuit(s string) (circuit, error) { return circuitOf(s, "-circuit") }
+
+// circuitOf is newCircuit for what was given to flag.
+func circuitOf(s, flag string) (circuit, error) {
 	s = strings.TrimSpace(s)
 	if identifier.MatchString(s) {
 		return circuit{Label: s, Expr: "&" + s + "{}"}, nil
 	}
 	if _, err := parser.ParseExpr(s); err != nil {
-		return circuit{}, fmt.Errorf("-circuit %q is not a Go expression: %v", s, err)
+		return circuit{}, fmt.Errorf("%s %q is not a Go expression: %v", flag, s, err)
 	}
 	return circuit{Label: s, Expr: s}, nil
 }
@@ -1097,6 +1371,9 @@ type sourceNames struct {
 	// imports holds every import of every file that gives the package a name
 	// to be used by. The files of the external test package are among them.
 	imports []fileImport
+
+	// dots holds the packages that a file imports with a dot, by import path.
+	dots map[string]bool
 }
 
 // fileImport is one import of one file. The name is empty when the file gives
@@ -1106,7 +1383,7 @@ type fileImport struct {
 }
 
 func readNames(p *listedPackage) (*sourceNames, error) {
-	names := &sourceNames{declared: map[string]bool{}}
+	names := &sourceNames{declared: map[string]bool{}, dots: map[string]bool{}}
 	fset := token.NewFileSet()
 	read := func(files []string, mode parser.Mode) error {
 		for _, name := range files {
@@ -1124,6 +1401,9 @@ func readNames(p *listedPackage) (*sourceNames, error) {
 				if spec.Name != nil {
 					// A blank import gives the package no name, and a dot
 					// import gives the file the package's names instead.
+					if spec.Name.Name == "." {
+						names.dots[path] = true
+					}
 					if spec.Name.Name == "_" || spec.Name.Name == "." {
 						continue
 					}
@@ -1131,25 +1411,7 @@ func readNames(p *listedPackage) (*sourceNames, error) {
 				}
 				names.imports = append(names.imports, imp)
 			}
-			for _, decl := range f.Decls {
-				switch d := decl.(type) {
-				case *ast.FuncDecl:
-					if d.Recv == nil {
-						names.declared[d.Name.Name] = true
-					}
-				case *ast.GenDecl:
-					for _, spec := range d.Specs {
-						switch s := spec.(type) {
-						case *ast.TypeSpec:
-							names.declared[s.Name.Name] = true
-						case *ast.ValueSpec:
-							for _, id := range s.Names {
-								names.declared[id.Name] = true
-							}
-						}
-					}
-				}
-			}
+			topLevel(f, names.declared)
 		}
 		return nil
 	}
@@ -1191,7 +1453,55 @@ func readNames(p *listedPackage) (*sourceNames, error) {
 // module as it is: gnarkspect is the one thing added to the copy of go.mod,
 // and with -mod=mod the go command would otherwise go and get a module for a
 // path it does not know, and move the versions of others to suit it.
+//
+// An expression that is compiled in the external test package (externalTest)
+// is written the way that package's files are. They see the package they
+// test from outside: under the name one of them imports it by, under its own
+// name when none of them gives it one, or with no name in front when one of
+// them imports it with a dot.
 func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, error) {
+	imports, err := namedImports(g, t, flags)
+	if err != nil {
+		return nil, err
+	}
+	if tested := t.pkg.tests; tested != nil {
+		dot, err := dotImport(t, tested)
+		if err != nil {
+			return nil, err
+		}
+		if dot {
+			imports = append(imports, importSpec{".", tested.ImportPath})
+		}
+	}
+	// In the order of the names, so that the same run generates the same test.
+	sort.Slice(imports, func(i, j int) bool { return imports[i].Name < imports[j].Name })
+	return imports, nil
+}
+
+// dotImport says whether the generated test of an external test package has
+// to import the package it tests with a dot: a file of that package does,
+// and an expression uses, with nothing in front, a name that the tested
+// package exports and the external test package does not declare.
+func dotImport(t *target, tested *listedPackage) (bool, error) {
+	src, err := readNames(t.pkg)
+	if err != nil {
+		return false, err
+	}
+	if !src.dots[tested.ImportPath] {
+		return false, nil
+	}
+	exported := topLevelOf(tested.Dir, concat(tested.GoFiles, tested.CgoFiles, tested.TestGoFiles))
+	for _, c := range t.circuits {
+		for _, name := range freeNames(c.Expr) {
+			if ast.IsExported(name) && exported[name] && !src.declared[name] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func namedImports(g *goTool, t *target, flags []importFlag) ([]importSpec, error) {
 	p := t.pkg
 	// The names to look up, each with the expression it was first seen in.
 	var used []string
@@ -1199,7 +1509,7 @@ func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, 
 	for _, c := range t.circuits {
 		names, err := qualifiers(c.Expr)
 		if err != nil {
-			return nil, fmt.Errorf("-circuit %q: %v", c.Label, err)
+			return nil, fmt.Errorf("%s %q: %v", t.flag(), c.Label, err)
 		}
 		for _, name := range names {
 			if _, ok := usedIn[name]; !ok {
@@ -1272,7 +1582,7 @@ func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, 
 	var specs []importSpec
 	settled := map[string]bool{}
 	for _, name := range need {
-		where := fmt.Sprintf("-circuit %q", usedIn[name])
+		where := fmt.Sprintf("%s %q", t.flag(), usedIn[name])
 		if f, ok := given[name]; ok {
 			specs = append(specs, importSpec{name, f.path})
 			settled[name] = true
@@ -1298,6 +1608,10 @@ func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, 
 		switch {
 		case len(found) == 0 && name == p.Name, len(found) == 1 && found[0] == p.ImportPath:
 			return nil, fmt.Errorf("%s: the expression is compiled inside package %s, where the names of the package are written without %q", where, p.Name, name+".")
+		case len(found) == 0 && p.tests != nil && name == p.tests.Name:
+			// The package the external test package tests, by its own name.
+			specs = append(specs, importSpec{name, p.tests.ImportPath})
+			continue
 		case len(found) == 0:
 			return nil, fmt.Errorf("%s: no file of %s imports a package as %s, and the package declares no %s; say which package it is with -import %s=path", where, p.ImportPath, name, name, name)
 		case len(found) > 1:
@@ -1314,11 +1628,9 @@ func expressionImports(g *goTool, t *target, flags []importFlag) ([]importSpec, 
 			f.name = listed[f.path].name
 		}
 		if !settled[f.name] {
-			return nil, fmt.Errorf("-import %s: no -circuit expression names a package %s", f.arg, f.name)
+			return nil, fmt.Errorf("-import %s: no %s expression names a package %s", f.arg, t.flag(), f.name)
 		}
 	}
-	// In the order of the names, so that the same run generates the same test.
-	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
 	return specs, nil
 }
 
@@ -1371,7 +1683,7 @@ func discover(p *listedPackage) (names []string, listed bool, err error) {
 	}
 	sort.Strings(names)
 
-	if listed, err = declares(p, circuitsFunc, circuitsDecl); err != nil {
+	if listed, err = declaresIn(p.Dir, concat(p.GoFiles, p.TestGoFiles), circuitsFunc, circuitsDecl); err != nil {
 		return nil, false, err
 	}
 	return names, listed, nil
@@ -1383,43 +1695,47 @@ func discover(p *listedPackage) (names []string, listed bool, err error) {
 //
 // The function is looked for in the files of the package and in its test
 // files, which is where it belongs: the generated test is one more test file
-// of the package. A file is parsed only if it has the name in it: the others
-// are not this command's to complain about.
+// of the package. One that the external test package declares is that
+// package's (externalTest), and this answer is for a run that checks nothing
+// there: the function would go unused, and the package would be checked
+// without it, so it is an error.
 func declares(p *listedPackage, name, decl string) (bool, error) {
-	fset := token.NewFileSet()
-	in := func(files []string) (bool, error) {
-		found := false
-		for _, file := range files {
-			path := filepath.Join(p.Dir, file)
-			src, err := os.ReadFile(path)
-			if err != nil {
-				return false, err
-			}
-			if !bytes.Contains(src, []byte(name)) {
-				continue
-			}
-			f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
-			if err != nil {
-				return false, err
-			}
-			declared, err := declaresFunc(fset, f, name, decl)
-			if err != nil {
-				return false, err
-			}
-			found = found || declared
-		}
-		return found, nil
-	}
-	found, err := in(concat(p.GoFiles, p.TestGoFiles))
+	found, err := declaresIn(p.Dir, concat(p.GoFiles, p.TestGoFiles), name, decl)
 	if err != nil {
 		return false, err
 	}
-	// Declared in the external test package, the function would be out of the
-	// generated test's reach, and the package would be checked without it.
-	if declared, err := in(p.XTestGoFiles); err != nil {
+	if declared, err := declaresIn(p.Dir, p.XTestGoFiles, name, decl); err != nil {
 		return false, err
 	} else if declared {
 		return false, fmt.Errorf("%s: %s is declared in package %s_test; it has to be in package %s itself, in a _test.go file", p.ImportPath, name, p.Name, p.Name)
+	}
+	return found, nil
+}
+
+// declaresIn reports whether one of the files of a directory declares the
+// function name. A file is parsed only if it has the name in it: the others
+// are not this command's to complain about.
+func declaresIn(dir string, files []string, name, decl string) (bool, error) {
+	fset := token.NewFileSet()
+	found := false
+	for _, file := range files {
+		path := filepath.Join(dir, file)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Contains(src, []byte(name)) {
+			continue
+		}
+		f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if err != nil {
+			return false, err
+		}
+		declared, err := declaresFunc(fset, f, name, decl)
+		if err != nil {
+			return false, err
+		}
+		found = found || declared
 	}
 	return found, nil
 }
@@ -1499,6 +1815,30 @@ func isDefineSignature(t *ast.FuncType, api map[string]bool) bool {
 
 const testName = "TestGnarkspectGenerated"
 
+// exportedInTests is the one name a generated file exports. The test of an
+// external test package reads it from the package it tests, which is the
+// only way a type of that package's test files is told from a type of the
+// same name that one of its functions declares.
+const exportedInTests = "GnarkspectGeneratedInTests"
+
+// exportTemplate declares it, in a file that imports reflect as
+// gnarkspectReflect and has the types in .InTests.
+const exportTemplate = `// ` + exportedInTests + ` are the types of this package that have their Define in
+// a test file and are not generic, for the generated test of the external
+// test package, whose ` + circuitsFunc + ` may return a circuit of one.
+var ` + exportedInTests + ` = map[gnarkspectReflect.Type]bool{
+{{range .InTests}}	gnarkspectReflect.TypeOf((*{{.}})(nil)).Elem(): true,
+{{end}}}
+`
+
+var exportFile = template.Must(template.New("export").Parse(`// Code generated by gnarkspect. DO NOT EDIT.
+
+package {{.Package}}
+
+import gnarkspectReflect "reflect"
+
+` + exportTemplate))
+
 type testData struct {
 	Package  string
 	Curve    string
@@ -1522,6 +1862,19 @@ type testData struct {
 	// circuit the function returns is of one of these types or of a type
 	// with the same name that a function declares.
 	InTests []string
+
+	// Export has the test declare GnarkspectGeneratedInTests, the types of
+	// InTests under a name that the external test package can read: that
+	// package gives circuits in this run, and may return one of a type of
+	// these. Tested, in the test of that package, is the import path of the
+	// package to read them from; empty when the package has no such type.
+	Export bool
+	Tested string
+
+	// WitnessesOf, in the test of an external test package, is the name of
+	// the package it tests, for what is said of a witness that is under the
+	// name of no circuit: it may be meant for a circuit of that package.
+	WitnessesOf string
 
 	// Allowed holds the findings the allow file accepts in the package.
 	Allowed []allowedCircuit
@@ -1605,7 +1958,8 @@ import (
 	"github.com/consensys/gnark/frontend"
 	gnarkspectBuilder "github.com/consensys/gnark/frontend/cs/{{.Builder}}"
 	gnarkspectLib "` + libModule + `"
-{{if .Imports}}
+{{if .Tested}}	gnarkspectTested {{printf "%q" .Tested}}
+{{end}}{{if .Imports}}
 {{range .Imports}}	{{.Name}} {{printf "%q" .Path}}
 {{end}}{{end}})
 
@@ -1647,7 +2001,7 @@ type (
 		Stale    []gnarkspectStale
 		Outputs  []string
 		Given        []string
-		GivenInTests []string
+		GivenInTests, GivenInTested []string
 		GivenGeneric []string
 		GivenOf      []gnarkspectGivenType
 		Asked        bool
@@ -1894,7 +2248,9 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 			switch {
 			case i < 0 && gnarkspectInTests[typ]:
 				result.GivenInTests = append(result.GivenInTests, name)
-			case i >= 0 && typ.PkgPath() == here:
+{{if .Tested}}			case i < 0 && gnarkspectTested.` + exportedInTests + `[typ]:
+				result.GivenInTested = append(result.GivenInTested, name)
+{{end}}			case i >= 0 && typ.PkgPath() == here:
 				result.GivenGeneric = append(result.GivenGeneric, name[:i])
 			case i >= 0:
 				result.GivenOf = append(result.GivenOf, gnarkspectGivenType{typ.PkgPath(), name[:i]})
@@ -1903,7 +2259,8 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 		result.Given = append(result.Given, labels...)
 		gnarkspectSort.Strings(result.Given)
 		gnarkspectSort.Strings(result.GivenInTests)
-		gnarkspectSort.Strings(result.GivenGeneric)
+{{if .Tested}}		gnarkspectSort.Strings(result.GivenInTested)
+{{end}}		gnarkspectSort.Strings(result.GivenGeneric)
 		gnarkspectSort.Slice(result.GivenOf, func(i, j int) bool {
 			a, b := result.GivenOf[i], result.GivenOf[j]
 			return a.Package < b.Package || (a.Package == b.Package && a.Name < b.Name)
@@ -1962,7 +2319,7 @@ func ` + testName + `(t *gnarkspectTesting.T) {
 	}
 	gnarkspectSort.Strings(unknown)
 	for _, label := range unknown {
-		result.Errors = append(result.Errors, gnarkspectFmt.Sprintf("` + witnessesFunc + `: %q is not the name of a circuit of the package; a key is the name a circuit is reported under, after \"== \"", label))
+		result.Errors = append(result.Errors, gnarkspectFmt.Sprintf("` + witnessesFunc + `: %q is not the name of a circuit of the package; a key is the name a circuit is reported under, after \"== \"{{if .WitnessesOf}}. The package is {{.WitnessesOf}}_test: a witness for a circuit of package {{.WitnessesOf}} is given by a ` + witnessesFunc + ` declared in package {{.WitnessesOf}} itself{{end}}", label))
 	}
 {{end}}	for name := range moved {
 		result.Outputs = append(result.Outputs, name)
@@ -2197,7 +2554,8 @@ func gnarkspectValidName(name string) bool {
 	}
 	return name != ""
 }
-{{if .Listed}}
+{{if .Export}}
+` + exportTemplate + `{{end}}{{if .Listed}}
 // gnarkspectHere is a type of this package, for the path the package's types
 // have in this binary.
 type gnarkspectHere struct{}
@@ -2592,6 +2950,21 @@ func gnarkspectHoldsVariable(t gnarkspectReflect.Type, seen map[gnarkspectReflec
 }
 `))
 
+// renderExport makes the file of a package that has no generated test of its
+// own in the run and whose external test package gives circuits: it says
+// which types of the package have their Define in a test file.
+func renderExport(d testData) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := exportFile.Execute(&buf, d); err != nil {
+		return nil, err
+	}
+	src, err := format.Source(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("generated file does not parse: %v", err)
+	}
+	return src, nil
+}
+
 func renderTest(d testData) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := testTemplate.Execute(&buf, d); err != nil {
@@ -2811,6 +3184,50 @@ type listedPackage struct {
 	// not check, because the go command could not load it. It is empty for
 	// every package of a listing that did not fail; see listPackages.
 	notLoaded string
+
+	// tests is set in the external test package of a package, as
+	// externalTest makes it, and is the package it tests.
+	tests *listedPackage
+
+	// external is what externalTest made of this package, kept so that the
+	// run has one of it.
+	external *listedPackage
+}
+
+// externalTest returns the external test package of p, the files of p's
+// directory that say "package name_test", as a package of its own, or nil
+// when p has no such file.
+//
+// The go command compiles those files as another package, which sees p from
+// outside. Its types have p's import path with _test after it in the test
+// binary, and that is also the path a directory of that name has, whose
+// package is another one. The run therefore names it the way the go command
+// does where it has to tell the two apart (go list -test, the head of a
+// compiler error): "path_test [path.test]"; see externalPath. That is no
+// import path, so no package the go command lists has it, and it is the
+// name the package has in the report, in an allow file and in a document.
+//
+// Every file of it is a test file, so what goes for the test files of a
+// package goes for all of it: its types are passed over until its own
+// GnarkspectCircuits accounts for them or -external-circuit names one.
+func externalTest(p *listedPackage) *listedPackage {
+	if p.external == nil && len(p.XTestGoFiles) > 0 && p.tests == nil {
+		p.external = &listedPackage{
+			Dir:         p.Dir,
+			ImportPath:  externalPath(p.ImportPath),
+			Name:        p.Name + "_test",
+			TestGoFiles: p.XTestGoFiles,
+			Module:      p.Module,
+			tests:       p,
+		}
+	}
+	return p.external
+}
+
+// externalPath is the name a run has for the external test package of the
+// package at an import path.
+func externalPath(path string) string {
+	return path + "_test [" + path + ".test]"
 }
 
 // loadError is an error of the go command about a package: where, when it

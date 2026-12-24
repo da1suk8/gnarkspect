@@ -189,7 +189,7 @@ func TestRunAllowPassed(t *testing.T) {
 	)
 	inTestLine := "note: example.org/target/mix: Define is in a _test.go file: inTest (" + at("mix/mix_test.go", passedMixTest, "type inTest ") + ")\n"
 	outerLine := "note: example.org/target/mix: generic, so a circuit of it needs type arguments: Outer (" + at("mix/mix.go", passedMix, "type Outer[") + ")\n"
-	extLine := "note: example.org/target/mix: declared in package mix_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: ext (" + at("mix/ext_test.go", passedMixExternal, "type ext ") + ")\n"
+	extLine := "note: example.org/target/mix: declared in package mix_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: ext (" + at("mix/ext_test.go", passedMixExternal, "type ext ") + ")\n"
 	onlyLine := "note: example.org/target/only: Define is in a _test.go file: Helper (" + at("only/only_test.go", passedOnlyTest, "type Helper ") + ")\n"
 	whole := "note: 4 types that have a Define method were passed over, and no line of the report is about them." + todo + inTestLine + outerLine + extLine + onlyLine
 

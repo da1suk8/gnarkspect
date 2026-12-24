@@ -2,7 +2,10 @@
 
 One summary line, then one line for each unconstrained input, then the unused
 hint outputs. The command prints the same lines under a `# ` line that names
-the package and a `== ` line that names the circuit:
+the package and a `== ` line that names the circuit. The package is named by
+its import path, and an
+[external test package](command.md#circuits-of-an-external-test-package) as
+the go command names it, `example.org/zkapp/rec_test [example.org/zkapp/rec.test]`:
 
 ```
 gnarkspect: gnark v0.14.0, R1CS, 3 constraints, 2 public and 4 secret inputs: 2 unconstrained; no hints
@@ -222,12 +225,13 @@ the module, the command names those types after the last package:
 note: 3 types that have a Define method were passed over, and no line of the report is about them. To have one checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.
 note: example.org/zkapp/merkle: Define is in a _test.go file: pathCircuit (merkle/path_test.go:14)
 note: example.org/zkapp/rec: generic, so a circuit of it needs type arguments: Outer (rec/outer.go:21)
-note: example.org/zkapp/rec: declared in package rec_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: wrapper (rec/outer_test.go:9)
+note: example.org/zkapp/rec: declared in package rec_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: wrapper (rec/outer_test.go:9)
 ```
 
 The first line says how many types there are and what to do about one. What
 it says to do works for a type of the package itself; when every type named
-is of an external test package, the line ends after the count. Under it is a
+is of an external test package, the line ends after the count, and the line
+of those types says what works for them. Under it is a
 line for each package and each reason, with the types and, in brackets, the
 file and the line each is declared at; a type whose declaration was not found
 has the place of its `Define`. The file is named from the directory the
@@ -241,11 +245,17 @@ command is run in.
   command has no arguments for them. Return an instantiated circuit from
   `GnarkspectCircuits`, as `&Outer[Params]{}`, or give `-circuit` that
   expression.
-- `declared in package rec_test`: the type is in the external test package.
-  `GnarkspectCircuits` is declared in the package itself, and a `-circuit`
-  expression is compiled there, so neither can name the type. A test written
-  in that package can compile it: the [test file](test-file.md), with
-  `package rec_test` at its top.
+- `declared in package rec_test`: the type is in the external test package,
+  the `_test.go` files of the directory that say `package rec_test`. The
+  `GnarkspectCircuits` of the package itself cannot return it, and a
+  `-circuit` expression, which is compiled in the package itself, cannot
+  name it. Return a circuit of it from a `GnarkspectCircuits` that is
+  declared in `package rec_test`, or name it with `-external-circuit`, as
+  `-external-circuit wrapper ./rec`:
+  [Circuits of an external test package](command.md#circuits-of-an-external-test-package).
+  The type is named under the package it tests, as the two share a
+  directory. No type of an external test package is compiled from its zero
+  value.
 
 A type is not named when `GnarkspectCircuits` returns a circuit of it, or
 uses the type's name as a key, which is the rule a type stops being compiled
@@ -254,14 +264,19 @@ the run: a generic type declared in one package is accounted for by a
 circuit of it that another package returns. A generic type is known by its
 name alone: a type that a function declares under the same name, and that
 has type arguments, counts as it. A type that is not generic is known by
-what it is, whatever a function calls a type of its own. When the `GnarkspectCircuits` of a package
+what it is, whatever a function calls a type of its own. The function of an
+external test package accounts in the same way for the types of that
+package. It also accounts for a type of the package it tests whose `Define`
+is in a `_test.go` file, by returning a circuit of that type. When the `GnarkspectCircuits` of a package
 did not return, because it failed (`error: GnarkspectCircuits: ...`) or
 because the generated test did not run
 (`error: the generated test did not run`), the run does not know what it
 returns: no type of that package is named but those of its external test
 package, and no generic type that a package of the run declares in a
 non-test file, since that function may be the one that returns a circuit of
-it. A package that the go command
+it. When the function that did not return is the one of an external test
+package, no type of that package is named, and no type of the package it
+tests either. A package that the go command
 [could not load](command.md#a-package-that-does-not-load) may have the
 function, and the run does not know what it returns either: no such generic
 type is named. A package without the function has its types named all the same. A run with `-circuit` is of the

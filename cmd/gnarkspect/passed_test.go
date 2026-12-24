@@ -255,14 +255,14 @@ func TestPassedLines(t *testing.T) {
 	}
 	want = []string{
 		"note: 2 types that have a Define method were passed over, and no line of the report is about them.",
-		"note: example.org/zk/rec: declared in package rec_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: wrapper (src/ext_test.go:9), second (src/ext_test.go:20)",
+		"note: example.org/zk/rec: declared in package rec_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: wrapper (src/ext_test.go:9), second (src/ext_test.go:20)",
 	}
 	if got := passedLines(outside, shown); !reflect.DeepEqual(got, want) {
 		t.Errorf("passedLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	want = []string{
 		"note: 1 type that has a Define method was passed over, and no line of the report is about it.",
-		"note: example.org/zk/rec: declared in package rec_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: wrapper (src/ext_test.go:9)",
+		"note: example.org/zk/rec: declared in package rec_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: wrapper (src/ext_test.go:9)",
 	}
 	if got := passedLines(outside[:1], shown); !reflect.DeepEqual(got, want) {
 		t.Errorf("passedLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -283,7 +283,7 @@ func TestPassedLines(t *testing.T) {
 		"note: 6 types that have a Define method were passed over, and no line of the report is about them. To have one checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.",
 		"note: example.org/zk/rec: Define is in a _test.go file: inner (src/outer_test.go:5)",
 		"note: example.org/zk/rec: generic, so a circuit of it needs type arguments: Outer (src/outer.go:21), Inner (src/outer.go:40)",
-		"note: example.org/zk/rec: declared in package rec_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: wrapper (src/ext_test.go:9)",
+		"note: example.org/zk/rec: declared in package rec_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: wrapper (src/ext_test.go:9)",
 		"note: example.org/zk/merkle: Define is in a _test.go file: pathCircuit (src/path_test.go:14), rootCircuit (src/root_test.go:40)",
 	}
 	got := passedLines(several, shown)
@@ -740,7 +740,7 @@ func TestRunPassedOver(t *testing.T) {
 	const todo = " To have one checked, return a circuit of it from GnarkspectCircuits, in a _test.go file of its package, or give -circuit an expression for it.\n"
 	mixLines := "note: example.org/target/mix: Define is in a _test.go file: inTest (" + at("mix/mix_test.go", passedMixTest, "type inTest ") + ")\n" +
 		"note: example.org/target/mix: generic, so a circuit of it needs type arguments: Outer (" + at("mix/mix.go", passedMix, "type Outer[") + ")\n" +
-		"note: example.org/target/mix: declared in package mix_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: ext (" + at("mix/ext_test.go", passedMixExternal, "type ext ") + ")\n"
+		"note: example.org/target/mix: declared in package mix_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: ext (" + at("mix/ext_test.go", passedMixExternal, "type ext ") + ")\n"
 	onlyLine := "note: example.org/target/only: Define is in a _test.go file: Helper (" + at("only/only_test.go", passedOnlyTest, "type Helper ") + ")\n"
 	whole := "note: 4 types that have a Define method were passed over, and no line of the report is about them." + todo + mixLines + onlyLine
 
@@ -932,7 +932,7 @@ func TestRunPassedOver(t *testing.T) {
 			code: exitError,
 			stderr: "gnarkspect: no type in example.org/target/outside has a Define(frontend.API) error method; a circuit defined in a _test.go file has to be returned by GnarkspectCircuits or named with -circuit\n" +
 				"note: 1 type that has a Define method was passed over, and no line of the report is about it.\n" +
-				"note: example.org/target/outside: declared in package outside_test, which GnarkspectCircuits and -circuit do not reach; a test written in that package does: Ext (" + at("outside/ext_test.go", passedOutsideTest, "type Ext ") + ")\n",
+				"note: example.org/target/outside: declared in package outside_test; to have one checked, return a circuit of it from a GnarkspectCircuits declared in that package, or give -external-circuit an expression for it: Ext (" + at("outside/ext_test.go", passedOutsideTest, "type Ext ") + ")\n",
 			notStdouts: []string{"note:"},
 		},
 		{

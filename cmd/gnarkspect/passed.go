@@ -28,9 +28,10 @@ const (
 	// circuit, and so can a -circuit expression.
 	passedGeneric = "generic"
 
-	// The Define is written in the external test package, name_test. Neither
-	// GnarkspectCircuits, which is declared in the package itself, nor a
-	// -circuit expression, which is compiled there, can name the type.
+	// The Define is written in the external test package, name_test, generic
+	// or not. That package's own GnarkspectCircuits can return a circuit of
+	// the type, and -external-circuit can name it; the function of the
+	// package itself and -circuit cannot.
 	passedExternalTest = "external-test-package"
 )
 
@@ -43,6 +44,9 @@ type passedType struct {
 	PackageName string
 	Name        string
 	Reason      string
+
+	// generic says the type has type parameters, whatever the reason.
+	generic bool
 
 	// Where the type is declared, or its Define when the declaration is not
 	// in the files that were read.
@@ -140,7 +144,7 @@ func passedOver(p *listedPackage) []passedType {
 				}
 				pos := fset.Position(at)
 				passed = append(passed, passedType{
-					Package: p.ImportPath, PackageName: p.Name, Name: name, Reason: why,
+					Package: p.ImportPath, PackageName: p.Name, Name: name, Reason: why, generic: generic,
 					file: pos.Filename, line: pos.Line, column: pos.Column,
 				})
 			}
@@ -207,9 +211,16 @@ unwrap:
 // each set by the import path of the package the names are of. labels are
 // the names a function gives its circuits, which stand for a type of its own
 // package with that name. inTests are the types with a Define in a test file
-// that a function returned a circuit of, which only the function of their
-// package can do. generic are the generic types some function, of any
+// that a function returned a circuit of, as the function of their package
+// says it. generic are the generic types some function, of any
 // package, returned an instantiated circuit of.
+//
+// An external test package is a package of its own in all three, under the
+// name the run has for it (externalPath), which is no import path: its
+// function accounts for its types, and the function of the package it tests
+// does not. Its function can also return a circuit of a type of the package
+// it tests, which it sees from outside like any other package, and what it
+// says of those types is kept under that package's path.
 type accounted struct {
 	labels, inTests, generic map[string]map[string]bool
 }
@@ -240,18 +251,41 @@ func (a accounted) add(pkg string, res *packageResult) {
 	}
 }
 
+// addTested takes what the generated test of an external test package said
+// its function accounts for in the package it tests, which is tested: the
+// types with a Define in a test file that it returned a circuit of.
+func (a accounted) addTested(tested string, res *packageResult) {
+	for _, name := range res.GivenInTested {
+		if a.inTests[tested] == nil {
+			a.inTests[tested] = map[string]bool{}
+		}
+		a.inTests[tested][name] = true
+	}
+}
+
 // has says whether a function accounted for t: by giving a circuit the
 // type's name, which is the rule a type compiled from its zero value is
 // dropped by, or by returning a circuit of the type. A type that is not
 // generic was told by what it is; a generic one by its name.
 func (a accounted) has(t passedType) bool {
-	if a.labels[t.Package][t.Name] {
+	pkg := t.declaredIn()
+	if a.labels[pkg][t.Name] {
 		return true
 	}
-	if t.Reason == passedGeneric {
-		return a.generic[t.Package][t.Name]
+	if t.Reason == passedGeneric || (t.Reason == passedExternalTest && t.generic) {
+		return a.generic[pkg][t.Name]
 	}
-	return a.inTests[t.Package][t.Name]
+	return a.inTests[pkg][t.Name]
+}
+
+// declaredIn is the package that declares the type, by the name the run has
+// for it: the import path the type is named under, or the name of that
+// package's external test package.
+func (t passedType) declaredIn() string {
+	if t.Reason == passedExternalTest {
+		return externalPath(t.Package)
+	}
+	return t.Package
 }
 
 // notGiven returns the passed-over types that are still to be said: the
@@ -261,8 +295,12 @@ func (a accounted) has(t passedType) bool {
 // it could return is said to be missing. That goes for the types of its own
 // package, and for the generic types that any package of the run declares in
 // a non-test file, which the function of another package can return a
-// circuit of. A type of an external test package is out of every such
-// function's reach and stays.
+// circuit of. A type of an external test package is one of that package:
+// its own function accounts for it, and the function of the package it
+// tests is not asked about it. The other way around it is: the function of
+// an external test package can return a circuit of a type of the package it
+// tests, so where that function did not say, none of those types is said
+// to be missing either.
 func notGiven(passed []passedType, given accounted, unknown map[string]bool) []passedType {
 	someUnknown := false
 	for _, is := range unknown {
@@ -271,7 +309,7 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 	var left []passedType
 	for _, t := range passed {
 		elsewhere := t.Reason == passedGeneric && !strings.HasSuffix(t.file, "_test.go")
-		if t.Reason != passedExternalTest && (given.has(t) || unknown[t.Package] || (elsewhere && someUnknown)) {
+		if given.has(t) || unknown[t.declaredIn()] || unknown[externalPath(t.Package)] || (elsewhere && someUnknown) {
 			continue
 		}
 		left = append(left, t)
@@ -284,7 +322,8 @@ func notGiven(passed []passedType, given accounted, unknown map[string]bool) []p
 // run, and left the ones of them that notGiven kept, which the report would
 // name: each that an entry names is marked as allowed. An entry stands for
 // every type of its package with that name, the one of the external test
-// package included.
+// package included. An entry under the name the report has for the external
+// test package itself (externalPath) stands for the type of that one alone.
 //
 // An entry that names no type of left is stale, like an entry about a finding
 // that is not there: the type is gone, or the run makes a circuit of it now,
@@ -308,14 +347,31 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 	for _, p := range listed {
 		inRun[p.ImportPath] = p
 	}
+	// about returns the package of the run an entry is under, and whether
+	// the entry is under the name of that package's external test package:
+	// it is then about the types of that one alone.
+	about := func(e *allowEntry) (p *listedPackage, external bool) {
+		if p = inRun[e.pkg]; p != nil {
+			return p, false
+		}
+		for _, p := range listed {
+			if externalTest(p) != nil && externalPath(p.ImportPath) == e.pkg {
+				return p, true
+			}
+		}
+		return nil, false
+	}
+	names := func(t passedType, p *listedPackage, external bool, name string) bool {
+		return t.Package == p.ImportPath && t.Name == name && (!external || t.Reason == passedExternalTest)
+	}
 	for _, e := range entries {
-		p := inRun[e.pkg]
+		p, outside := about(e)
 		if p == nil || !e.passed {
 			continue
 		}
 		found, unknown := false, false
 		for i := range left {
-			if left[i].Package == e.pkg && left[i].Name == e.name {
+			if names(left[i], p, outside, e.name) {
 				left[i].allowed, found = true, true
 			}
 		}
@@ -326,7 +382,7 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 		// itself, in its external test package.
 		own, external := false, false
 		for _, t := range all {
-			if t.Package != e.pkg || t.Name != e.name {
+			if !names(t, p, outside, e.name) {
 				continue
 			}
 			if t.Reason == passedExternalTest {
@@ -338,7 +394,7 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 				unknown = true
 			}
 		}
-		if p.unparsed && !own || p.unparsedExternal && !external {
+		if p.unparsed && !own && !outside || p.unparsedExternal && !external {
 			continue
 		}
 		if !unknown {
@@ -348,11 +404,12 @@ func allowPassed(entries []*allowEntry, listed []*listedPackage, all, left []pas
 	// After the entries about the types, which say whether the file has the
 	// line already.
 	for _, e := range entries {
-		if inRun[e.pkg] == nil || !e.skip || e.stale == "" {
+		p, outside := about(e)
+		if p == nil || !e.skip || e.stale == "" {
 			continue
 		}
 		for _, t := range left {
-			if t.Package == e.pkg && t.Name == e.circuit && !t.allowed {
+			if names(t, p, outside, e.circuit) && !t.allowed {
 				e.advice = fmt.Sprintf(`. %s is a type the run passes over, and not a circuit of the report: the line that says it is not there to be checked is "%s: %s", under the "# " line of its package`, t.Name, passedWord, t.Name)
 				break
 			}
@@ -436,7 +493,7 @@ func passedLines(passed []passedType, shown func(string) string) []string {
 		case passedGeneric:
 			why = "generic, so a circuit of it needs type arguments"
 		case passedExternalTest:
-			why = fmt.Sprintf("declared in package %s_test, which %s and -circuit do not reach; a test written in that package does", names[g.pkg], circuitsFunc)
+			why = fmt.Sprintf("declared in package %s_test; to have one checked, return a circuit of it from a %s declared in that package, or give -external-circuit an expression for it", names[g.pkg], circuitsFunc)
 		}
 		lines = append(lines, fmt.Sprintf("note: %s: %s: %s", g.pkg, why, strings.Join(types[g], ", ")))
 	}

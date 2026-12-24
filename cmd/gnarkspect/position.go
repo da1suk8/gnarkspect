@@ -56,6 +56,31 @@ type sources struct {
 	names map[string]string                   // of the files, as they are printed
 	files map[string]*ast.File                // by path; nil for one that does not parse
 	calls map[funcName][]token.Pos            // see hintCalls; nil until asked for
+
+	// external is set while the findings of an external test package are
+	// located; see in.
+	external *listedPackage
+}
+
+// in says which package's findings are located next, and returns s.
+//
+// A finding names a type or a hint by the import path it has in the test
+// binary. For those of an external test package that is the path of the
+// package it tests with _test after it, which a directory of that name has
+// as well. While p is an external test package (externalTest), that path
+// stands for p; for any other package it stands for the directory.
+func (s *sources) in(p *listedPackage) *sources {
+	s.external = nil
+	if p.tests != nil {
+		s.external = p
+	}
+	return s
+}
+
+// own says whether an import path of the test binary stands for the
+// external test package whose findings are being located.
+func (s *sources) own(importPath string) bool {
+	return s.external != nil && importPath == s.external.tests.ImportPath+"_test"
 }
 
 // funcName names a function declared at the top level of a package: the
@@ -113,7 +138,11 @@ func (s *sources) declared(steps []fieldStep) (token.Pos, bool) {
 	if from < 0 {
 		return token.NoPos, false
 	}
-	types := s.typesOf(steps[from].Pkg)
+	pkg := steps[from].Pkg
+	if s.own(pkg) {
+		pkg = s.external.ImportPath
+	}
+	types := s.typesOf(pkg)
 	spec := types[steps[from].Type]
 	if spec == nil {
 		return token.NoPos, false
@@ -209,6 +238,8 @@ func embeddedName(expr ast.Expr) string {
 // package's own test files are read as well: a circuit may be defined in one.
 // A package the run was not pointed at has none, and a file that does not
 // parse is passed over; either way the answer is a place less, not an error.
+// The external test package whose findings are being located is asked for
+// by the name the run has for it, and its files are all test files.
 func (s *sources) typesOf(importPath string) map[string]*ast.TypeSpec {
 	if types, ok := s.types[importPath]; ok {
 		return types
@@ -216,6 +247,9 @@ func (s *sources) typesOf(importPath string) map[string]*ast.TypeSpec {
 	types := map[string]*ast.TypeSpec{}
 	s.types[importPath] = types
 	p := s.pkgs[importPath]
+	if p == nil && s.external != nil && s.external.ImportPath == importPath {
+		p = s.external
+	}
 	if p == nil {
 		return types
 	}
@@ -292,9 +326,21 @@ func (s *sources) hintCalls(hint string) []position {
 			s.callsIn(path+"_test", p.Dir, p.XTestGoFiles)
 		}
 	}
+	// The calls of a hint of the external test package are in its files, and
+	// not in those of a directory that has the same path.
+	var files map[string]bool
+	if s.own(fn.Pkg) {
+		files = map[string]bool{}
+		for _, name := range s.external.TestGoFiles {
+			files[filepath.Join(s.external.Dir, name)] = true
+		}
+	}
 	var at []position
 	for _, pos := range s.calls[fn] {
 		p := s.fset.Position(pos)
+		if files != nil && !files[p.Filename] {
+			continue
+		}
 		at = append(at, position{File: s.shown(p.Filename), Line: p.Line, Column: p.Column})
 	}
 	return at
