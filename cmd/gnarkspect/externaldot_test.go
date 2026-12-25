@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -65,7 +66,7 @@ func TestExternalTestSharesNoExportedName(t *testing.T) {
 	}
 
 	external := data
-	external.Package, external.External, external.WitnessesOf, external.Tested = "rec_test", true, "rec", "example.org/zk/rec"
+	external.Package, external.External, external.WitnessesOf, external.Tested = "rec_test", externalTestName, "rec", "example.org/zk/rec"
 	if got := strings.Join(exported(external), " "); got != externalTestName {
 		t.Errorf("the generated test of an external test package declares the exported names %q, want %q alone", got, externalTestName)
 	}
@@ -244,4 +245,214 @@ func TestRunExternalDotImport(t *testing.T) {
 	if after := snapshot(t, dir); !reflect.DeepEqual(after, before) {
 		t.Errorf("the run left the module changed: its files are\n%v\nand were\n%v", after, before)
 	}
+}
+
+// The name of the test of an external test package is one that no file of
+// the run has, so that the go command, asked for it, runs no test of the
+// module: the fixed name, or that name with the first number that is free.
+// A run whose files have the name of the package's generated test in them is
+// given that one name for both, which is what a release before the second
+// name did.
+func TestExternalTestNameIn(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"no file", nil, "TestGnarkspectGeneratedExternal"},
+		{"files without the names", []string{"package a\n\nfunc TestOther(t *testing.T) {}\n", "package a_test\n"}, "TestGnarkspectGeneratedExternal"},
+		{"a test of the name", []string{"package a\n", "package a\n\nfunc TestGnarkspectGeneratedExternal(t *testing.T) {}\n"}, "TestGnarkspectGeneratedExternal2"},
+		{"the name in a comment", []string{"package a\n\n// not TestGnarkspectGeneratedExternal\n"}, "TestGnarkspectGeneratedExternal2"},
+		{"the name and the next", []string{"package a\n\nvar TestGnarkspectGeneratedExternal2 = 1\n", "package a_test\n\nfunc TestGnarkspectGeneratedExternal(t *testing.T) {}\n"}, "TestGnarkspectGeneratedExternal3"},
+		{"the next alone, which has the name in it", []string{"package a\n\nconst TestGnarkspectGeneratedExternal2 = 1\n"}, "TestGnarkspectGeneratedExternal3"},
+		{"a longer name", []string{"package a\n\nfunc TestGnarkspectGeneratedExternally(t *testing.T) {}\n"}, "TestGnarkspectGeneratedExternal2"},
+		{"the name of the package's test", []string{"package a_test\n\nfunc TestGnarkspectGenerated(t *testing.T) {}\n"}, "TestGnarkspectGenerated"},
+		{"the name of the package's test, at the end of a file", []string{"package a_test\n\nvar _ = TestGnarkspectGenerated"}, "TestGnarkspectGenerated"},
+		{"both names", []string{"package a\n\nfunc TestGnarkspectGeneratedExternal(t *testing.T) {}\n", "package a_test\n\nfunc TestGnarkspectGenerated(t *testing.T) {}\n"}, "TestGnarkspectGenerated"},
+	} {
+		var files [][]byte
+		for _, f := range c.files {
+			files = append(files, []byte(f))
+		}
+		if got := externalTestNameIn(files); got != c.want {
+			t.Errorf("%s: the test of an external test package is named %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// dotByName is an external test package that imports the package it tests
+// by its name and gives a circuit of its type.
+const dotByName = `package PKG_test
+
+import (
+	"github.com/consensys/gnark/frontend"
+
+	"example.org/target/PKG"
+)
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"sized": &PKG.Base{}}
+}
+`
+
+// A module can have a test of its own with the name the command gives the
+// test of an external test package. The command does not run it: the report
+// and the exit status are those of the release that had one name for both
+// generated tests, which asked the go command for that one name.
+func TestRunExternalOwnTestName(t *testing.T) {
+	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
+		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
+	}
+	const (
+		base  = "gnarkspect: gnark v0.9.0, R1CS, 1 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n"
+		ran   = "the-module's-own-test-ran"
+		fails = "\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" +
+			"func NAME(t *testing.T) {\n\tos.WriteFile(\"" + ran + "\", nil, 0o644)\n\tt.Fatal(\"the module's own test ran\")\n}\n"
+	)
+	// ownTest is a test of the module: it leaves a file in the directory of
+	// its package, and fails.
+	ownTest := func(pkg, name string) string {
+		return "package " + pkg + strings.ReplaceAll(fails, "NAME", name)
+	}
+	dir := targetModule(t)
+	notRun := func(t *testing.T, pkgs ...string) {
+		t.Helper()
+		for _, pkg := range pkgs {
+			if _, err := os.Stat(filepath.Join(dir, pkg, ran)); err == nil {
+				t.Errorf("the run ran the test that package %s declares", pkg)
+			}
+		}
+	}
+	// taken: a function in the external test package, and a test of the
+	// name in the package, which fails when it is run.
+	write(t, filepath.Join(dir, "taken", "taken.go"), named(dotBase, "taken"))
+	write(t, filepath.Join(dir, "taken", "ext_test.go"), named(dotByName, "taken"))
+	write(t, filepath.Join(dir, "taken", "in_test.go"), ownTest("taken", "TestGnarkspectGeneratedExternal"))
+	// exits: no external test package, and a test of the name that ends the
+	// test binary.
+	write(t, filepath.Join(dir, "exits", "exits.go"), named(dotBase, "exits"))
+	write(t, filepath.Join(dir, "exits", "a_test.go"), `package exits
+
+import (
+	"os"
+	"testing"
+)
+
+func TestGnarkspectGeneratedExternal(t *testing.T) { os.Exit(3) }
+`)
+	// clean: a function in the external test package, and the name nowhere.
+	write(t, filepath.Join(dir, "clean", "clean.go"), named(dotBase, "clean"))
+	write(t, filepath.Join(dir, "clean", "ext_test.go"), named(dotByName, "clean"))
+	// outside: the test of the name is in an external test package that is
+	// not in the run.
+	write(t, filepath.Join(dir, "outside", "outside.go"), named(dotBase, "outside"))
+	write(t, filepath.Join(dir, "outside", "own_test.go"), ownTest("outside_test", "TestGnarkspectGeneratedExternal"))
+	// dottaken: the external test package imports the package with a dot,
+	// and the package's test file has the name, which is then a name of the
+	// external test package's files too.
+	write(t, filepath.Join(dir, "dottaken", "dottaken.go"), named(dotBase, "dottaken"))
+	write(t, filepath.Join(dir, "dottaken", "ext_test.go"), named(dotFunc, "dottaken"))
+	write(t, filepath.Join(dir, "dottaken", "in_test.go"), ownTest("dottaken", "TestGnarkspectGeneratedExternal"))
+	// third: the external test package imports with a dot another package,
+	// which is not in the run and exports the name.
+	write(t, filepath.Join(dir, "exporter", "exporter.go"), "package exporter\n\nfunc TestGnarkspectGeneratedExternal() {}\n\nfunc Other() {}\n")
+	write(t, filepath.Join(dir, "third", "third.go"), named(dotBase, "third"))
+	write(t, filepath.Join(dir, "third", "ext_test.go"), `package third_test
+
+import (
+	"github.com/consensys/gnark/frontend"
+
+	. "example.org/target/exporter"
+	"example.org/target/third"
+)
+
+var _ = Other
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"sized": &third.Base{}}
+}
+`)
+	// old: the external test package, which is in the run, has a test of
+	// the name the package's generated test has.
+	write(t, filepath.Join(dir, "old", "old.go"), named(dotBase, "old"))
+	write(t, filepath.Join(dir, "old", "ext_test.go"), named(dotByName, "old"))
+	write(t, filepath.Join(dir, "old", "own_test.go"), ownTest("old_test", "TestGnarkspectGenerated"))
+	// oldout: the same test in an external test package that is not in the
+	// run.
+	write(t, filepath.Join(dir, "oldout", "oldout.go"), named(dotBase, "oldout"))
+	write(t, filepath.Join(dir, "oldout", "own_test.go"), ownTest("oldout_test", "TestGnarkspectGenerated"))
+	// twice: both packages declare GnarkspectCircuits, and the external test
+	// package imports the package with a dot, which Go refuses.
+	write(t, filepath.Join(dir, "twice", "twice.go"), named(dotBase, "twice"))
+	write(t, filepath.Join(dir, "twice", "ext_test.go"), named(dotFunc, "twice"))
+	write(t, filepath.Join(dir, "twice", "own_test.go"), `package twice
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"own": &Base{}}
+}
+`)
+	enter(t, dir)
+
+	both := func(pkg string) string {
+		return "# example.org/target/" + pkg + "\n== Base\n" + base + "# " + extName(pkg) + "\n== sized\n" + base
+	}
+	counted := func(circuits, packages int) string {
+		return plainRun + fmt.Sprintf("gnarkspect: %d circuits in %d packages: 0 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked\n", circuits, packages)
+	}
+
+	// The module of the report that found this, with what the release with
+	// one name printed for it.
+	t.Run("a test of the name in a package with an external test package and in one without", func(t *testing.T) {
+		wantRun(t, []string{"./taken", "./exits"}, exitClean,
+			both("taken")+"# example.org/target/exits\n== Base\n"+base+counted(3, 3), "")
+		notRun(t, "taken")
+	})
+	t.Run("a test of the name in an external test package that is not in the run", func(t *testing.T) {
+		wantRun(t, []string{"./clean", "./outside"}, exitClean,
+			both("clean")+"# example.org/target/outside\n== Base\n"+base+counted(3, 3), "")
+		notRun(t, "outside")
+	})
+	t.Run("the name in the package, which the external test package imports with a dot", func(t *testing.T) {
+		wantRun(t, []string{"./dottaken"}, exitClean, both("dottaken")+counted(2, 2), "")
+		notRun(t, "dottaken")
+	})
+	t.Run("the name in another package that the external test package imports with a dot", func(t *testing.T) {
+		wantRun(t, []string{"./third"}, exitClean, both("third")+counted(2, 2), "")
+	})
+
+	// A module with a test of the name of the package's generated test in
+	// an external test package that is in the run did not compile with one
+	// name for both, and does not now: its test is not run in place of that.
+	t.Run("the name of the package's generated test in the external test package", func(t *testing.T) {
+		stdout, stderr, code := runOnce(t, "./old")
+		wantOut := "# example.org/target/old\nerror: the generated test did not run\n# " + extName("old") + "\nerror: the generated test did not run\n"
+		if code != exitError || !strings.HasPrefix(stdout, wantOut) || !strings.Contains(stderr, "TestGnarkspectGenerated redeclared in this block") || strings.Contains(stderr, "the module's own test ran") {
+			t.Errorf("exit status %d, want %d; the report is\n%s\nand standard error\n%s", code, exitError, stdout, stderr)
+		}
+		notRun(t, "old")
+	})
+	// In an external test package that is not in the run, such a test has
+	// always been left to the go command, and the report is the same.
+	t.Run("the name of the package's generated test in an external test package that is not in the run", func(t *testing.T) {
+		wantRun(t, []string{"./oldout"}, exitClean, "# example.org/target/oldout\n== Base\n"+base+plainRun, "")
+	})
+
+	// A module that Go itself refuses: the function in both packages, with a
+	// dot import. The run says why under the compiler's error.
+	t.Run("the function in both packages, with a dot import", func(t *testing.T) {
+		_, stderr, code := runOnce(t, "./twice")
+		for _, want := range []string{
+			"GnarkspectCircuits already declared through dot-import of package twice",
+			"\nA package and its external test package cannot both declare the function when a file of the external test package imports the package with a dot: to Go the two are then one name, declared twice.\n",
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("standard error lacks %q:\n%s", want, stderr)
+			}
+		}
+		if code != exitError || strings.Contains(stderr, "has to be declared as") {
+			t.Errorf("exit status %d, want %d, and standard error\n%s", code, exitError, stderr)
+		}
+	})
 }

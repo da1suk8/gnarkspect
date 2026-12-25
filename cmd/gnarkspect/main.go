@@ -607,6 +607,15 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	exports := map[*listedPackage]bool{}
 	// written are the packages that have a generated test.
 	written := map[*listedPackage]bool{}
+	// externalName is the name of the test of an external test package, in
+	// a run that has one.
+	externalName := ""
+	for _, t := range targets {
+		if t.pkg.tests != nil {
+			externalName = g.externalTestNameFor(pkgs, targets)
+			break
+		}
+	}
 	for _, t := range targets {
 		if p := t.pkg.tests; p != nil && t.listed {
 			beside[p] = t.pkg
@@ -661,7 +670,7 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			ResultFile: t.resultFile,
 		}
 		if p := t.pkg.tests; p != nil {
-			data.External = true
+			data.External = externalName
 			data.WitnessesOf = p.Name
 			if exports[p] {
 				data.Tested = p.ImportPath
@@ -738,11 +747,8 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	// The test of an external test package has a name of its own, and is
 	// asked for only in a run that has one.
 	tests := testName
-	for _, t := range targets {
-		if t.pkg.tests != nil {
-			tests = "(" + testName + "|" + externalTestName + ")"
-			break
-		}
+	if externalName != "" && externalName != testName {
+		tests = "(" + testName + "|" + externalName + ")"
 	}
 	out, testErr := g.run(nil, concat([]string{"test"}, goFlags,
 		[]string{"-vet=off", "-count=1", "-timeout=0", "-run=^" + tests + "$"}, importPaths)...)
@@ -893,6 +899,10 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 		}
 		hint := ""
 		switch {
+		// The function is declared as it should be, in a package and in its
+		// external test package, and a dot import makes the two one name.
+		case strings.Contains(shown, circuitsFunc+" already declared through dot-import"), strings.Contains(shown, witnessesFunc+" already declared through dot-import"):
+			hint = "\nA package and its external test package cannot both declare the function when a file of the external test package imports the package with a dot: to Go the two are then one name, declared twice."
 		case strings.Contains(shown, witnessesFunc):
 			hint = "\n" + witnessesFunc + " has to be declared as " + witnessesDecl + "."
 		case len(o.circuits) > 0:
@@ -1850,7 +1860,8 @@ func isDefineSignature(t *ast.FuncType, api map[string]bool) bool {
 }
 
 // testName is the test a generated file declares in a package, and
-// externalTestName the one it declares in an external test package. They
+// externalTestName the one it declares in an external test package, unless
+// a file of the run has that name already; see externalTestNameFor. They
 // are two names because the two are compiled into one test binary, and a
 // file of the external test package that imports the package it tests with
 // a dot has every exported name of that package's test files as its own:
@@ -1859,6 +1870,109 @@ const (
 	testName         = "TestGnarkspectGenerated"
 	externalTestName = testName + "External"
 )
+
+// externalTestNameFor chooses the name of the test of an external test
+// package for a run of pkgs, from the files a test of that name could be
+// declared in or collide with:
+//
+//   - every Go file of the packages of the run, test files and those of the
+//     external test packages included. The go command is asked for the name
+//     in each of those packages, and would run a test of the module's own
+//     that has it;
+//   - every Go file of a package that a file of an external test package of
+//     the run imports with a dot. Its exported names are names of that file,
+//     and the generated test cannot declare one of them.
+//
+// Files the go command leaves out of the build are not compiled into the
+// tests, and are not read. A file that cannot be read, and a package that
+// cannot be listed, stop the go command later on, and are passed by here.
+func (g *goTool) externalTestNameFor(pkgs []*listedPackage, targets []*target) string {
+	var files [][]byte
+	read := func(p *listedPackage, lists ...[]string) {
+		for _, name := range concat(lists...) {
+			if src, err := os.ReadFile(filepath.Join(p.Dir, name)); err == nil {
+				files = append(files, src)
+			}
+		}
+	}
+	inRun := map[string]bool{}
+	for _, p := range pkgs {
+		inRun[p.ImportPath] = true
+		read(p, p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles)
+	}
+	var dotted []string
+	for _, t := range targets {
+		if t.pkg.tests == nil {
+			continue
+		}
+		for _, name := range t.pkg.TestGoFiles {
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(t.pkg.Dir, name), nil, parser.ImportsOnly)
+			if err != nil {
+				continue
+			}
+			for _, spec := range f.Imports {
+				if spec.Name == nil || spec.Name.Name != "." {
+					continue
+				}
+				if path, err := strconv.Unquote(spec.Path.Value); err == nil && !inRun[path] {
+					inRun[path] = true
+					dotted = append(dotted, path)
+				}
+			}
+		}
+	}
+	if len(dotted) > 0 {
+		if out, err := g.run(nil, append([]string{"list", "-e", "-json"}, dotted...)...); err == nil {
+			if listed, err := decodeListing(out.stdout); err == nil {
+				for _, p := range listed {
+					read(p, p.GoFiles, p.CgoFiles)
+				}
+			}
+		}
+	}
+	return externalTestNameIn(files)
+}
+
+// externalTestNameIn chooses the name from the text of the files: the first
+// of externalTestName, externalTestName2, externalTestName3 and so on that
+// is in none of them, anywhere. A file that has the name in a comment is
+// taken to have it, which costs a number and nothing else.
+//
+// When a file has testName itself, as a word, the name is testName: the two
+// generated tests then have one name and the go command is asked for one,
+// as before there was a second. What such a module got then, a test of its
+// own run or two tests that do not compile together, it gets still, and no
+// test of it runs that did not.
+func externalTestNameIn(files [][]byte) string {
+	in := func(name string, word bool) bool {
+		for _, src := range files {
+			for at := 0; ; {
+				i := bytes.Index(src[at:], []byte(name))
+				if i < 0 {
+					break
+				}
+				at += i + len(name)
+				if !word || at == len(src) || !identByte(src[at]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if in(testName, true) {
+		return testName
+	}
+	name := externalTestName
+	for n := 2; in(name, false); n++ {
+		name = externalTestName + strconv.Itoa(n)
+	}
+	return name
+}
+
+// identByte says whether b can be a byte of a Go name after its first.
+func identByte(b byte) bool {
+	return b == '_' || b >= 0x80 || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
 
 // exportedInTests is the one name a generated file exports beside its test,
 // and only the file of a package does: the generated test of an external
@@ -1919,9 +2033,9 @@ type testData struct {
 	Export bool
 	Tested string
 
-	// External says that the test is the one of an external test package,
-	// which is named externalTestName.
-	External bool
+	// External, in the test of an external test package, is the name of
+	// that test, which externalTestNameFor chose for the run.
+	External string
 
 	// WitnessesOf, in the test of an external test package, is the name of
 	// the package it tests, for what is said of a witness that is under the
@@ -2132,7 +2246,7 @@ type (
 	}
 )
 
-func {{if .External}}` + externalTestName + `{{else}}` + testName + `{{end}}(t *gnarkspectTesting.T) {
+func {{if .External}}{{.External}}{{else}}` + testName + `{{end}}(t *gnarkspectTesting.T) {
 	var result gnarkspectResult
 	allowed := map[string][]gnarkspectAllowed{
 {{range .Allowed}}		{{printf "%q" .Label}}: {

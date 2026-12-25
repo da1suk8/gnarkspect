@@ -247,13 +247,31 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   returns is reported once, and the type is then not named as passed over.
 - A package can have both functions. Each gives the circuits of its own
   package, and a name can be used in both: the circuits are told apart by
-  the `#` line they are under.
+  the `#` line they are under. Not when a file of `rec_test` imports `rec`
+  with a dot: the function of `rec` is then a name of that file as well, to
+  Go the two are one name declared twice, and the module does not compile.
+  The run ends with exit status 2 and the compiler's error.
 - The go command builds the tests of `rec` and of `rec_test` into one test
   binary. When either does not compile, neither has a report, and both have
   `error: the generated test did not run`. The files of `rec_test` can
   import `rec` under its name or with a dot (`. "example.org/zkapp/rec"`):
   the tests the command generates for the two packages share no exported
   name.
+- The test the command generates for a package is named
+  `TestGnarkspectGenerated`, and the go command is asked for that name. The
+  one for an external test package is named
+  `TestGnarkspectGeneratedExternal`, or that with a number after it
+  (`…External2`) when the name is anywhere in a Go file of the packages of
+  the run or of a package that `rec_test` imports with a dot: it is a name
+  that none of those files has, so the go command, asked for it, runs no
+  test of the module's own. A module that has the word
+  `TestGnarkspectGenerated` itself in one of those files gets that one name
+  for both generated tests, which then do not compile together where
+  `rec_test` imports `rec` with a dot. A test of the module's own with that
+  name does not compile beside a generated test of the same package, `rec`
+  or `rec_test`. In the other of the two, when the command generates no
+  test there, the go command runs it beside the generated test, and what it
+  does is not in the report.
 
 For one run, `-external-circuit` names the circuits of the external test
 package as `-circuit` names those of the package: a type name, or an
