@@ -263,18 +263,20 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   asked for both, but for the exception that follows. The second name is
   `TestGnarkspectGeneratedExternal`, or that with a number after it, the
   first from 2 that gives a name no file has (`…External2`), when a file
-  has the name already, anywhere in its text. The files looked at are the
-  ones the go command builds for the run: the Go files of the packages of
-  the run, with their test files and those of their external test packages,
-  and the files other than test files of a package that an external test
-  package the command generates a test for imports with a dot. A file the
-  go command leaves out of the build, for a build constraint or for its
+  has the name already, anywhere in its text. The files looked at are, of
+  every package the command is given that loaded (`./...` when it is given
+  none), whether the run checks the package or not: its Go files, with its
+  test files and those of its external test package. And, of any other
+  package that an external test package the command generates a test for
+  imports with a dot: its files other than test files. A file the go
+  command leaves out of its package, for a build constraint or for its
   name, is not looked at. No file of those has the name chosen, so the go
   command, asked for it, runs no test of the module's own.
 - The exception: one of those files has `TestGnarkspectGenerated` followed
   by the end of the file or by an ASCII character that is not a letter, a
   digit or an underscore. That is the name itself or a longer one that ends
-  with it, in a comment or a string as well. Both generated tests are then
+  with it, in a comment or a string as well. One such file is enough, in a
+  package the run does not check as well. Both generated tests are then
   named `TestGnarkspectGenerated`, and the go command is asked for that one
   name. A run that generates both does not compile where `rec_test` imports
   `rec` with a dot, and a test of the module's own with that name does not
