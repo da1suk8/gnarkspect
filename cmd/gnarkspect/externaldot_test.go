@@ -268,6 +268,12 @@ func TestExternalTestNameIn(t *testing.T) {
 		{"a longer name", []string{"package a\n\nfunc TestGnarkspectGeneratedExternally(t *testing.T) {}\n"}, "TestGnarkspectGeneratedExternal2"},
 		{"the name of the package's test", []string{"package a_test\n\nfunc TestGnarkspectGenerated(t *testing.T) {}\n"}, "TestGnarkspectGenerated"},
 		{"the name of the package's test, at the end of a file", []string{"package a_test\n\nvar _ = TestGnarkspectGenerated"}, "TestGnarkspectGenerated"},
+		{"a longer name that ends with the name of the package's test", []string{"package a\n\nfunc NotTestGnarkspectGenerated() {}\n"}, "TestGnarkspectGenerated"},
+		{"the name of the package's test in a comment, before a full stop", []string{"package a\n\n// Not TestGnarkspectGenerated.\n"}, "TestGnarkspectGenerated"},
+		{"the name of the package's test in a string", []string{"package a\n\nconst name = \"TestGnarkspectGenerated\"\n"}, "TestGnarkspectGenerated"},
+		{"the name of the package's test before a digit", []string{"package a\n\nfunc TestGnarkspectGenerated2() {}\n"}, "TestGnarkspectGeneratedExternal"},
+		{"the name of the package's test before an underscore", []string{"package a\n\nfunc TestGnarkspectGenerated_x() {}\n"}, "TestGnarkspectGeneratedExternal"},
+		{"the name of the package's test before a character outside ASCII", []string{"package a\n\n// TestGnarkspectGenerated\u3002\n"}, "TestGnarkspectGeneratedExternal"},
 		{"both names", []string{"package a\n\nfunc TestGnarkspectGeneratedExternal(t *testing.T) {}\n", "package a_test\n\nfunc TestGnarkspectGenerated(t *testing.T) {}\n"}, "TestGnarkspectGenerated"},
 	} {
 		var files [][]byte

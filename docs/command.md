@@ -259,19 +259,26 @@ gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused
   name.
 - The test the command generates for a package is named
   `TestGnarkspectGenerated`, and the go command is asked for that name. The
-  one for an external test package is named
-  `TestGnarkspectGeneratedExternal`, or that with a number after it
-  (`…External2`) when the name is anywhere in a Go file of the packages of
-  the run or of a package that `rec_test` imports with a dot: it is a name
-  that none of those files has, so the go command, asked for it, runs no
-  test of the module's own. A module that has the word
-  `TestGnarkspectGenerated` itself in one of those files gets that one name
-  for both generated tests, which then do not compile together where
-  `rec_test` imports `rec` with a dot. A test of the module's own with that
-  name does not compile beside a generated test of the same package, `rec`
-  or `rec_test`. In the other of the two, when the command generates no
-  test there, the go command runs it beside the generated test, and what it
-  does is not in the report.
+  one for an external test package has a second name, and the go command is
+  asked for both, but for the exception that follows. The second name is
+  `TestGnarkspectGeneratedExternal`, or that with a number after it, the
+  first from 2 that gives a name no file has (`…External2`), when a file
+  has the name already, anywhere in its text. The files looked at are the
+  ones the go command builds for the run: the Go files of the packages of
+  the run, with their test files and those of their external test packages,
+  and the files other than test files of a package that an external test
+  package the command generates a test for imports with a dot. A file the
+  go command leaves out of the build, for a build constraint or for its
+  name, is not looked at. No file of those has the name chosen, so the go
+  command, asked for it, runs no test of the module's own.
+- The exception: one of those files has `TestGnarkspectGenerated` followed
+  by the end of the file or by an ASCII character that is not a letter, a
+  digit or an underscore. That is the name itself or a longer one that ends
+  with it, in a comment or a string as well. Both generated tests are then
+  named `TestGnarkspectGenerated`, and the go command is asked for that one
+  name. A run that generates both does not compile where `rec_test` imports
+  `rec` with a dot, and a test of the module's own with that name does not
+  compile beside a generated test of the same package, `rec` or `rec_test`.
 
 For one run, `-external-circuit` names the circuits of the external test
 package as `-circuit` names those of the package: a type name, or an
