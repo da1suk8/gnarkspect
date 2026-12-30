@@ -216,6 +216,16 @@ free-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod
   matches nothing. Keep the flags of the run with the file. A run without
   `-mutate` solves nothing and does not look at the entries of these two
   checks, so one file serves a run with it and a run without.
+- A file written from a run that `-mutate-runs` cut short can hold entries
+  that match nothing once more is tried: where that run listed findings about
+  two outputs of a hint together, a run that tries more can list a finding
+  about one of the two alone in their place, which has another key. That is
+  so with a larger `-mutate-runs`, and for a run with `-gnark-hints` of
+  v0.21.0 or earlier under a later release, where the same `-mutate-runs`
+  tries more ([above](#from-the-command)). The run then lists the finding
+  about the one output, says of each such entry `has no finding
+  free-public-output: "P" with outputs 0, 1 of hint ...; delete the line`,
+  and ends with 2.
 - An entry under a circuit whose witness could not be used is not reported:
   the run has the error to report, and nothing to say about the entry.
 

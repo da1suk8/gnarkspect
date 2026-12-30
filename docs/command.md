@@ -909,8 +909,11 @@ five outputs, no two of them are changed together
   though the circuit is the same. That alone can make lines such as
   `new-finding`, `check-ran-more`, `hint-checked-more` for a hint with
   `mutate-runs`, and `hint-checked-less` for a hint with `call-not-made`,
-  where a replacement that only the later run tried is undecided. As above,
-  such a line does not say that the circuit changed.
+  where a replacement that only the later run tried is undecided. It can
+  also make a `gone-finding` beside a `new-finding`: where the earlier run
+  listed findings about two outputs of a hint together, the later one can
+  list a finding about one of the two alone in their place. As above, such a
+  line does not say that the circuit changed.
 
 ### What -compare refuses
 
