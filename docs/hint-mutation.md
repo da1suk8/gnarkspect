@@ -154,11 +154,20 @@ follows from it.
   from those, that many of the ones
   [made from the constraints](#replacements-made-from-the-constraints): a run
   solves the circuit at most twice as often as the number says, and once more.
+  With `-gnark-hints` the fixed ones of gnark's own hints have that many runs
+  of their own, so the number bounds them and the fixed ones of the other
+  hints each, not the two together, and a run solves the circuit at most three
+  times as often as the number says, and once more.
   A run that leaves some out says so in the line of the witness: `1111 of 1137
   mutations tried (111 of 111 made from the constraints)`.
-  - Of the fixed ones the first are tried, call by call, and the ones that move
-    a public input named with `-output` after all the others. So a run may have
-    tried none of those.
+  - Of the fixed ones of the hints that are not gnark's own, the first are
+    tried: each output alone, call by call, then the pairs, then the ones that
+    move a public input named with `-output`. So a run may have tried none
+    that moves a public input. With `-gnark-hints` the same goes for the fixed
+    ones of gnark's own hints, among themselves.
+  - A run with `-gnark-hints` tries, of the hints that are not gnark's own,
+    the fixed ones that the same run without it tries. The calls of gnark's
+    own hints, however many there are, take no run from them.
   - Of the ones made from the constraints, every hint has as many as every
     other, and so has every call of one hint and every public input moved with
     it, as far as there are any. What one of them leaves is for the others. A
@@ -207,6 +216,16 @@ free-hint-output: output 1 of hint "github.com/da1suk8/gnarkspect/example.divMod
   matches nothing. Keep the flags of the run with the file. A run without
   `-mutate` solves nothing and does not look at the entries of these two
   checks, so one file serves a run with it and a run without.
+- A file written from a run that `-mutate-runs` cut short can hold entries
+  that match nothing once more is tried: where that run listed findings about
+  two outputs of a hint together, a run that tries more can list a finding
+  about one of the two alone in their place, which has another key. That is
+  so with a larger `-mutate-runs`, and for a run with `-gnark-hints` of
+  v0.21.0 or earlier under a later release, where the same `-mutate-runs`
+  tries more ([above](#from-the-command)). The run then lists the finding
+  about the one output, says of each such entry `has no finding
+  free-public-output: "P" with outputs 0, 1 of hint ...; delete the line`,
+  and ends with 2.
 - An entry under a circuit whose witness could not be used is not reported:
   the run has the error to report, and nothing to say about the entry.
 
@@ -414,7 +433,7 @@ other numbers add up to those of the witness.
 | `constraints-not-read` | Calls around which the constraints could not be read, so that no replacement was made from them. The system is not laid out the way gnark lays one out, does not give the values of the wires the calls are given, or does not have as many calls with these inputs as the solver made. A SparseR1CS system does not give the value of a wire that a lookup table or a batch inversion returned and that is in no constraint. | 0 |
 | `many-constraints` | Calls with more constraints around them than were read for them, or none that were. Replacements were made from those that were read: [How much is read](#replacements-made-from-the-constraints) says what that leaves. | 0 |
 | `many-directions` | Calls whose outputs the constraints leave more ways to move together than replacements were made for. | 0 |
-| `mutate-runs` | Calls with replacements that were not tried: there were more than `-mutate-runs`, 1000 unless it is given, of the fixed ones or of the ones made from the constraints. | the replacements not tried, of both kinds; `constraint_mutations` less `constraint_tried` is how many of them were made from the constraints |
+| `mutate-runs` | Calls with replacements that were not tried: there were more than `-mutate-runs`, 1000 unless it is given, of the fixed ones of gnark's own hints, of the fixed ones of the other hints, or of the ones made from the constraints. | the replacements not tried, of both kinds; `constraint_mutations` less `constraint_tried` is how many of them were made from the constraints |
 | `hint-failed` | Calls with replacements under which a hint returned an error or panicked. The solve failed in the hint, which does not say whether the constraints hold. | those replacements, which are undecided |
 | `call-not-made` | Calls with replacements under which the solver made no call with the inputs they are about, so that nothing was replaced. That is a public input named with `-output` that is an input of the call, or a hint before the call that does not return the same values twice. | those replacements, which are undecided |
 
