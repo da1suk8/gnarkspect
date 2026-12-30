@@ -794,7 +794,7 @@ The two checks of `-mutate` have these, looked at in this order:
 | `undecided` | Replacements were tried, and under every one a hint failed or the solver made no call with the inputs it is about, so that the constraints did not decide it. For `free-public-output` those are the replacements that move the public input: an input that the hint itself takes cannot be moved along with what the hint returns. `hints` in `mutations` says which of the two it was, hint by hint ([`hint-failed`, `call-not-made`](hint-mutation.md#how-far-it-went-in-each-hint)). |
 | `no-gnark-hints` | Every hint call the run saw is of a hint of gnark's own. Those are left as they are without `-gnark-hints`, so nothing was replaced. |
 | `calls-not-seen` | Every hint call of the circuit was made without the run seeing it; `hint_calls_not_seen` counts them. |
-| `mutate-runs` | Of `free-public-output` alone: there are replacements that move a public input, and none of them was tried. Of the fixed ones, those that keep the witness as it is come first, and there are `-mutate-runs` or more of them. The ones [made from the constraints](hint-mutation.md#replacements-made-from-the-constraints) have runs of their own, and none that was tried moves a public input. |
+| `mutate-runs` | Of `free-public-output` alone: there are replacements that move a public input, and none of them was tried. Of the fixed ones, `-mutate-runs` or more that keep the witness as it is come before the first that moves a public input ([the order](hint-mutation.md#from-the-command)). The ones [made from the constraints](hint-mutation.md#replacements-made-from-the-constraints) have runs of their own, and none that was tried moves a public input. |
 | `nothing-to-try` | The library had no replacement for what the hints of the circuit returned. No circuit is known to end here. |
 
 Where one witness of a circuit could be used and another could not, the
@@ -900,6 +900,15 @@ five outputs, no two of them are changed together
   changed in the circuit, make the old document again with the later release.
   Documents of releases before v0.18.0 have no `hints`, which is
   `not-comparable` as above.
+- Releases up to v0.21.0 do not try the fixed replacements of gnark's own
+  hints after those of the other hints
+  ([the order](hint-mutation.md#from-the-command)). From a run of one of them
+  to a run of a later release, both with `-gnark-hints` and with more fixed
+  replacements for a witness than `-mutate-runs`, the two can have tried
+  other replacements, though the circuit is the same. That alone can make
+  lines such as `new-finding` and `gone-finding`, `check-ran-more`, and
+  `hint-checked-less` or `hint-checked-more` for a hint with `mutate-runs`.
+  As above, such a line does not say that the circuit changed.
 
 ### What -compare refuses
 

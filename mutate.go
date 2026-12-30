@@ -72,6 +72,11 @@ type MutateOptions struct {
 	// the outputs of a circuit. A circuit that uses a gadget outside the
 	// conditions the gadget states can still leave such a value free, and
 	// this is how to look for that.
+	//
+	// Of the mutations MutateHints has for every call, those of gnark's own
+	// hints are tried after those of the other hints. Where MaxRuns is
+	// reached, the other hints have had the ones they have without GnarkHints,
+	// and gnark's own may have had none.
 	GnarkHints bool
 	// MaxRuns bounds how many mutations are tried; each one is a solve of the
 	// whole system. It bounds two kinds, each on its own: the ones MutateHints
@@ -253,10 +258,12 @@ type MutationReport struct {
 	// Outputs is empty.
 	//
 	// Of the kinds MutateHints has for every call, the mutations that keep
-	// the witness as it is are tried first. A run that MaxRuns cut short may
-	// therefore have tried none of them that moves a public input. When there
-	// is none among those made from the constraints either, it says nothing
-	// about the inputs named in Outputs.
+	// the witness as it is are tried before the ones that move a public
+	// input, for the hints that are not gnark's own and after those for
+	// gnark's own. A run that MaxRuns cut short may therefore have tried none
+	// of them that moves a public input. When there is none among those made
+	// from the constraints either, it says nothing about the inputs named in
+	// Outputs.
 	NbPublicMutations int
 	NbPublicTried     int
 	NbPublicUndecided int
@@ -572,6 +579,11 @@ func quotedList(names []string) string {
 //     plus 1 or itself minus 1: for a result computed from the output, as a
 //     flag is from an inverse.
 //
+// Those are tried for the hints that are not gnark's own, each output alone
+// for every call, then the pairs, then the ones that move a public input, and
+// after them in the same order for gnark's own hints, when
+// MutateOptions.GnarkHints asks for those. MaxRuns bounds them.
+//
 // After all of those come the mutations made from the constraints. Those around
 // a call, as far as they are linear in what it returned, leave its outputs
 // certain ways to move together, and with a public input named in Outputs: two
@@ -672,10 +684,11 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 		}
 	}
 
-	// The mutations of one output come before the pairs, for every call, and
-	// every mutation that keeps the witness before the ones that move a
-	// public input, so that a run cut short by MaxRuns has at least tried
-	// each output alone.
+	// The mutations there are for every call, in the order they are tried in
+	// until MaxRuns is reached: those of the hints that are not gnark's own,
+	// then those of gnark's own. A run that GnarkHints makes longer than
+	// MaxRuns therefore tries, of the hints that are not gnark's, what it
+	// tries without GnarkHints, whatever the hints are called.
 	var (
 		mutations []mutation
 		mutable   []*hintGroup
@@ -685,25 +698,14 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 			mutable = append(mutable, g)
 		}
 	}
-	for _, pairs := range []bool{false, true} {
+	for _, gnarks := range []bool{false, true} {
+		var side []*hintGroup
 		for _, g := range mutable {
-			if pairs {
-				mutations = append(mutations, g.pairMutations()...)
-			} else {
-				mutations = append(mutations, g.singleMutations()...)
+			if g.inGnark() == gnarks {
+				side = append(side, g)
 			}
 		}
-	}
-	byKind := make([][3][]mutation, len(mutable))
-	if len(publics) > 0 {
-		for i, g := range mutable {
-			byKind[i] = g.outputMutations(publics)
-		}
-		for kind := 0; kind < 3; kind++ {
-			for i := range mutable {
-				mutations = append(mutations, byKind[i][kind]...)
-			}
-		}
+		mutations = append(mutations, catalogue(side, publics)...)
 	}
 	derived, refused := derivedMutations(solvedSystemOf(cs, w, solution, groups), mutable, publics, mutations, maxReadTerms, minReadShare)
 	solution = nil // the values of every wire, which nothing needs from here on
@@ -786,6 +788,37 @@ func MutateHints(cs Solvable, w witness.Witness, opts MutateOptions) (*MutationR
 	r.Hints = mutatedHints(groups, opts.GnarkHints, sys, calls)
 	r.Findings = findings(accepted)
 	return r, nil
+}
+
+// catalogue lists the mutations there are for every call of groups, without
+// the constraints. The mutations of one output come before the pairs, for
+// every call, and every mutation that keeps the witness before the ones that
+// move a public input: where MaxRuns cuts the list short, it leaves out pairs
+// before it leaves out an output alone.
+func catalogue(groups []*hintGroup, publics []publicInput) []mutation {
+	var mutations []mutation
+	for _, pairs := range []bool{false, true} {
+		for _, g := range groups {
+			if pairs {
+				mutations = append(mutations, g.pairMutations()...)
+			} else {
+				mutations = append(mutations, g.singleMutations()...)
+			}
+		}
+	}
+	if len(publics) == 0 {
+		return mutations
+	}
+	byKind := make([][3][]mutation, len(groups))
+	for i, g := range groups {
+		byKind[i] = g.outputMutations(publics)
+	}
+	for kind := 0; kind < 3; kind++ {
+		for i := range groups {
+			mutations = append(mutations, byKind[i][kind]...)
+		}
+	}
+	return mutations
 }
 
 // A groupTally counts what MutateHints did with the mutations of one group of
@@ -1546,9 +1579,11 @@ next:
 		seen[s], moved[whole] = true, true
 		kept = append(kept, m)
 	}
-	// Singles were tried before pairs, for every call, and the mutations that
-	// keep the witness before those that move a public input. Put what is
-	// about one call back together, in the order of the calls.
+	// The mutations were tried kind by kind and not call by call: each output
+	// alone for every call, then the pairs, then the ones that move a public
+	// input, for the hints that are not gnark's own and then for gnark's, and
+	// those made from the constraints last. Put what is about one call back
+	// together, in the order of the calls.
 	sort.SliceStable(kept, func(a, b int) bool {
 		return kept[a].group.order < kept[b].group.order
 	})

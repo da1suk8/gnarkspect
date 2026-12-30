@@ -156,9 +156,14 @@ follows from it.
   solves the circuit at most twice as often as the number says, and once more.
   A run that leaves some out says so in the line of the witness: `1111 of 1137
   mutations tried (111 of 111 made from the constraints)`.
-  - Of the fixed ones the first are tried, call by call, and the ones that move
-    a public input named with `-output` after all the others. So a run may have
-    tried none of those.
+  - Of the fixed ones the first are tried. Those of the hints that are not
+    gnark's own come first: each output alone, call by call, then the pairs,
+    then the ones that move a public input named with `-output`. Those of
+    gnark's own hints, which `-gnark-hints` adds, come after all of them, in
+    the same order. So a run may have tried none that moves a public input.
+    A run with `-gnark-hints` tries, of the hints that are not gnark's own,
+    the fixed ones that the same run without it tries, and it may have tried
+    none of gnark's own, not even each output alone.
   - Of the ones made from the constraints, every hint has as many as every
     other, and so has every call of one hint and every public input moved with
     it, as far as there are any. What one of them leaves is for the others. A

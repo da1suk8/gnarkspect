@@ -183,8 +183,8 @@ func (c *circuitResult) mutated(mutate, witnessesFailed, public bool) (status, r
 		return statusNotRun, reasonCallsNotSeen
 	case mutations > 0:
 		// There were replacements, and the run stopped before the first.
-		// Those that keep the witness are tried first, so this is about the
-		// ones that move a public input.
+		// The first replacement of a run keeps the witness, so this is about
+		// the ones that move a public input.
 		return statusNotRun, reasonMutateRuns
 	}
 	return statusNotRun, reasonNothingToTry
