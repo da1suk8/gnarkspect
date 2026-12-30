@@ -3081,10 +3081,11 @@ func TestRunMutate(t *testing.T) {
 			code: exitClean,
 			stdout: []string{
 				"== Shares\n",
-				"gnarkspect: witness 1 of 1: 9 hint calls; 40 of 87 mutations tried: 2 accepted\n",
-				// The 35 of divMod are tried before any of gnark's own hints,
-				// so the run finds what it finds without -gnark-hints.
-				"40 of 87 mutations tried: 2 accepted\n" + freeShares + "; likewise in 1 other call\n" + called,
+				"gnarkspect: witness 1 of 1: 9 hint calls; 75 of 87 mutations tried: 2 accepted\n",
+				// 40 is the limit of each: the 35 of divMod are all tried, as
+				// without -gnark-hints, and 40 of the 52 of gnark's own hints.
+				// So the run finds what it finds without -gnark-hints.
+				"75 of 87 mutations tried: 2 accepted\n" + freeShares + "; likewise in 1 other call\n" + called,
 			},
 			notStdouts: []string{"== Division", "error: ", "left as they are"},
 		},

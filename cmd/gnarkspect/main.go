@@ -263,8 +263,9 @@ func parseFlags(args []string, stderr io.Writer) (*options, error) {
 		})
 	fs.IntVar(&o.mutateRuns, "mutate-runs", 0, "how many replacements -mutate tries with one witness, each a solve of the\n"+
 		"whole system: this many of the ones it has for every hint call, and this\n"+
-		"many of the ones it makes from the constraints. The report says how many\n"+
-		"there were to try. Default: the library's, 1000.")
+		"many of the ones it makes from the constraints. With -gnark-hints, this\n"+
+		"many more of the ones it has for every call of gnark's own hints. The\n"+
+		"report says how many there were to try. Default: the library's, 1000.")
 	fs.BoolVar(&o.each, "each", false, "print every finding on a line of its own. By default the inputs whose names\n"+
 		"differ only in an index share a line, and so do the calls of a hint that\n"+
 		"leave the same outputs unused.")

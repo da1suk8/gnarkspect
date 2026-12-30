@@ -154,16 +154,20 @@ follows from it.
   from those, that many of the ones
   [made from the constraints](#replacements-made-from-the-constraints): a run
   solves the circuit at most twice as often as the number says, and once more.
+  With `-gnark-hints` the fixed ones of gnark's own hints have that many runs
+  of their own, so the number bounds them and the fixed ones of the other
+  hints each, not the two together, and a run solves the circuit at most three
+  times as often as the number says, and once more.
   A run that leaves some out says so in the line of the witness: `1111 of 1137
   mutations tried (111 of 111 made from the constraints)`.
-  - Of the fixed ones the first are tried. Those of the hints that are not
-    gnark's own come first: each output alone, call by call, then the pairs,
-    then the ones that move a public input named with `-output`. Those of
-    gnark's own hints, which `-gnark-hints` adds, come after all of them, in
-    the same order. So a run may have tried none that moves a public input.
-    A run with `-gnark-hints` tries, of the hints that are not gnark's own,
-    the fixed ones that the same run without it tries, and it may have tried
-    none of gnark's own, not even each output alone.
+  - Of the fixed ones of the hints that are not gnark's own, the first are
+    tried: each output alone, call by call, then the pairs, then the ones that
+    move a public input named with `-output`. So a run may have tried none
+    that moves a public input. With `-gnark-hints` the same goes for the fixed
+    ones of gnark's own hints, among themselves.
+  - A run with `-gnark-hints` tries, of the hints that are not gnark's own,
+    the fixed ones that the same run without it tries. The calls of gnark's
+    own hints, however many there are, take no run from them.
   - Of the ones made from the constraints, every hint has as many as every
     other, and so has every call of one hint and every public input moved with
     it, as far as there are any. What one of them leaves is for the others. A
@@ -419,7 +423,7 @@ other numbers add up to those of the witness.
 | `constraints-not-read` | Calls around which the constraints could not be read, so that no replacement was made from them. The system is not laid out the way gnark lays one out, does not give the values of the wires the calls are given, or does not have as many calls with these inputs as the solver made. A SparseR1CS system does not give the value of a wire that a lookup table or a batch inversion returned and that is in no constraint. | 0 |
 | `many-constraints` | Calls with more constraints around them than were read for them, or none that were. Replacements were made from those that were read: [How much is read](#replacements-made-from-the-constraints) says what that leaves. | 0 |
 | `many-directions` | Calls whose outputs the constraints leave more ways to move together than replacements were made for. | 0 |
-| `mutate-runs` | Calls with replacements that were not tried: there were more than `-mutate-runs`, 1000 unless it is given, of the fixed ones or of the ones made from the constraints. | the replacements not tried, of both kinds; `constraint_mutations` less `constraint_tried` is how many of them were made from the constraints |
+| `mutate-runs` | Calls with replacements that were not tried: there were more than `-mutate-runs`, 1000 unless it is given, of the fixed ones of gnark's own hints, of the fixed ones of the other hints, or of the ones made from the constraints. | the replacements not tried, of both kinds; `constraint_mutations` less `constraint_tried` is how many of them were made from the constraints |
 | `hint-failed` | Calls with replacements under which a hint returned an error or panicked. The solve failed in the hint, which does not say whether the constraints hold. | those replacements, which are undecided |
 | `call-not-made` | Calls with replacements under which the solver made no call with the inputs they are about, so that nothing was replaced. That is a public input named with `-output` that is an input of the call, or a hint before the call that does not return the same values twice. | those replacements, which are undecided |
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,11 @@ import (
 // and not the remainder below the divisor, among eight values that gnark's
 // own hint decomposes into 100 bits. With -gnark-hints there are more
 // replacements of what that hint returned than -mutate-runs has runs.
+//
+// And the package flag: a public input that says whether a secret one is
+// zero, computed from gnark's own InvZeroHint called directly and not tied to
+// the secret one, beside a hint of the module that is fully held. The
+// replacement that finds the free flag is one of gnark's own hint.
 func orderModule(t *testing.T, dir string) {
 	write(t, filepath.Join(dir, "div", "circuit.go"), `package div
 
@@ -72,6 +78,54 @@ func (c *Published) Define(api frontend.API) error {
 	return nil
 }
 `)
+	write(t, filepath.Join(dir, "flag", "circuit.go"), `package flag
+
+import (
+	"math/big"
+
+	"github.com/consensys/gnark/constraint/solver"
+	"github.com/consensys/gnark/frontend"
+)
+
+func init() { solver.RegisterHint(inverse) }
+
+func inverse(q *big.Int, in, out []*big.Int) error {
+	out[0].ModInverse(in[0], q)
+	return nil
+}
+
+// Flagged publishes whether X is zero, without the constraint that ties the
+// flag to X.
+type Flagged struct {
+	X, Y frontend.Variable
+	Flag frontend.Variable `+"`"+`gnark:",public"`+"`"+`
+}
+
+func (c *Flagged) Define(api frontend.API) error {
+	inv, err := api.Compiler().NewHint(inverse, 1, c.Y)
+	if err != nil {
+		return err
+	}
+	api.AssertIsEqual(api.Mul(inv[0], c.Y), 1)
+	m, err := api.Compiler().NewHint(solver.InvZeroHint, 1, c.X)
+	if err != nil {
+		return err
+	}
+	t := api.Mul(c.X, m[0])
+	api.AssertIsEqual(c.Flag, api.Sub(1, api.Mul(t, t)))
+	return nil
+}
+`)
+	write(t, filepath.Join(dir, "flag", "witnesses_test.go"), `package flag
+
+import "github.com/consensys/gnark/frontend"
+
+func GnarkspectWitnesses() map[string][]frontend.Circuit {
+	return map[string][]frontend.Circuit{
+		"Flagged": {&Flagged{X: 5, Y: 7, Flag: 0}},
+	}
+}
+`)
 	write(t, filepath.Join(dir, "div", "witnesses_test.go"), `package div
 
 import "github.com/consensys/gnark/frontend"
@@ -86,13 +140,14 @@ func GnarkspectWitnesses() map[string][]frontend.Circuit {
 `)
 }
 
-// TestRunTriesTheModulesHintsBeforeGnarks runs the command with -mutate and
+// TestRunGivesGnarksOwnHintsRunsOfTheirOwn runs the command with -mutate and
 // -gnark-hints on orderModule, under a module path that sorts before the path
 // of gnark and under one that sorts after it. The hints are ordered by their
 // names, which start with the path of their package. Under both, a run that
 // -mutate-runs cuts short says of the hint of the module what the run without
-// -gnark-hints says of it, and finds what that run finds.
-func TestRunTriesTheModulesHintsBeforeGnarks(t *testing.T) {
+// -gnark-hints says of it, and finds what that run finds; and of gnark's own
+// hints it tries -mutate-runs replacements beside those.
+func TestRunGivesGnarksOwnHintsRunsOfTheirOwn(t *testing.T) {
 	if v := os.Getenv("GNARKSPECT_WANT_GNARK"); v != "" {
 		t.Skipf("scripts/test-gnark-versions.sh runs the command on gnark %s itself", v)
 	}
@@ -208,10 +263,13 @@ func TestRunTriesTheModulesHintsBeforeGnarks(t *testing.T) {
 				{"Published", 71, freePublic + divMod + "#0,1"},
 			} {
 				w := with[circuit.name]
-				if w.Mutations <= 1000 || w.Tried != 1000 {
-					t.Errorf("%s: %d of %d replacements tried, want 1000 of more", circuit.name, w.Tried, w.Mutations)
+				own, gnarks := split(t, w, divMod)
+				// gnark's own hints have more than 1000, and 1000 runs of
+				// their own beside the ones of the hint of the module.
+				if w.Mutations <= 1000+circuit.mutations || gnarks != 1000 || w.Tried != 1000+circuit.mutations {
+					t.Errorf("%s: %d of %d replacements tried, %d of them of gnark's own hints; want %d of more, 1000 of them of gnark's",
+						circuit.name, w.Tried, w.Mutations, gnarks, 1000+circuit.mutations)
 				}
-				own, _ := split(t, w, divMod)
 				alone, _ := split(t, without[circuit.name], divMod)
 				if !reflect.DeepEqual(own, alone) {
 					t.Errorf("%s: with -gnark-hints the hint has\n%+v\nand without\n%+v", circuit.name, own, alone)
@@ -229,11 +287,12 @@ func TestRunTriesTheModulesHintsBeforeGnarks(t *testing.T) {
 			}
 
 			// With fewer runs than the hint of the module has replacements,
-			// none goes to a hint of gnark's own.
+			// it has that many, and gnark's own hints have as many.
 			cut := witnesses(t, exitClean, "-gnark-hints", "-mutate-runs", "12", "-circuit", "Division", "./div")
 			own, gnarks := split(t, cut["Division"], divMod)
-			if own.Tried != 12 || own.Mutations != 17 || gnarks != 0 {
-				t.Errorf("with 12 runs: %d of %d replacements of the hint tried and %d of gnark's own hints, want 12 of 17 and 0", own.Tried, own.Mutations, gnarks)
+			if own.Tried != 12 || own.Mutations != 17 || gnarks != 12 || cut["Division"].Tried != 24 {
+				t.Errorf("with 12 runs: %d of %d replacements of the hint tried and %d of gnark's own hints, %d in all; want 12 of 17, 12 and 24",
+					own.Tried, own.Mutations, gnarks, cut["Division"].Tried)
 			}
 
 			// The text report of the same run lists the finding.
@@ -243,8 +302,42 @@ func TestRunTriesTheModulesHintsBeforeGnarks(t *testing.T) {
 			}
 			want := " mutations tried: 1 accepted\n" +
 				`free-hint-output: outputs 0, 1 of hint "` + divMod + `" can be 2, 7 in place of 3, 2 with every constraint still satisfied (inputs 17, 5)` + "\n"
-			if !strings.Contains(stdout.String(), "; 1000 of ") || !strings.Contains(stdout.String(), want) {
-				t.Errorf("the report does not have %q after \"; 1000 of \":\n%s", want, stdout.String())
+			if !strings.Contains(stdout.String(), "; 1017 of ") || !strings.Contains(stdout.String(), want) {
+				t.Errorf("the report does not have %q after \"; 1017 of \":\n%s", want, stdout.String())
+			}
+
+			// The free flag is found by the 13th of the 18 replacements of
+			// InvZeroHint: after each output alone and the ones that set
+			// Flag to what the output is set to, the fourth that sets it to
+			// 1. So it is found from 13 runs on, whatever the module is
+			// called and however many replacements its own hint has. With
+			// one limit for the hints of both, the module's hint, which has
+			// 18 as well and whose name sorts after gnark's here, left that
+			// replacement the 22nd place.
+			const free = "free-public-output:Flag@github.com/consensys/gnark/constraint/solver.InvZeroHint#0"
+			sweep := []int{5, 12, 13, 22, 30, 36}
+			if !c.before {
+				sweep = nil
+				for n := 5; n <= 36; n++ {
+					sweep = append(sweep, n)
+				}
+			}
+			for _, n := range sweep {
+				code := exitClean
+				if n >= 13 {
+					code = exitFindings
+				}
+				w := witnesses(t, code, "-gnark-hints", "-output", "Flag", "-mutate-runs", strconv.Itoa(n), "./flag")["Flagged"]
+				if listed := strings.Contains(" "+keys(w)+" ", " "+free+" "); listed != (n >= 13) {
+					t.Errorf("with %d runs: findings %q; %s listed: %v, want %v", n, keys(w), free, listed, n >= 13)
+				}
+				tried := 2 * n
+				if tried > 36 {
+					tried = 36
+				}
+				if w.Mutations != 36 || w.Tried != tried {
+					t.Errorf("with %d runs: %d of %d replacements tried, want %d of 36", n, w.Tried, w.Mutations, tried)
+				}
 			}
 		})
 	}
