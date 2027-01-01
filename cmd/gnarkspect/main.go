@@ -862,12 +862,14 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 	}
 	// The document also names the types of the packages of the module that
 	// the run was not given; see outside.go. The list is there when the run
-	// looked, with nothing in it when there is no such type. A run of the
+	// looked, with nothing in it when there is no such type. A generic type
+	// that a function of the run returned a circuit of is accounted for, as
+	// one of a package of the run is, and is not in it. A run of the
 	// circuits it names is of those alone and does not look, and a run that
 	// the go command did not list every package for says so and has no
 	// list. The text report has no line about them.
 	if o.json && !named {
-		beyond, err := g.outside(listed, targets[0].pkg.Module.GoMod)
+		beyond, err := g.outside(listed, targets[0].pkg.Module.GoMod, given)
 		if err != nil {
 			fmt.Fprintf(stderr, "gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run: %s\n", strings.TrimSuffix(err.Error(), "\n"))
 		} else {

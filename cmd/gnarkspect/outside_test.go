@@ -354,13 +354,34 @@ func (c *Gen[T]) Define(api frontend.API) error { return nil }
 
 	// The list goes by where a type is declared. A package whose circuits
 	// are those its GnarkspectCircuits returns, of types of other packages,
-	// is not in it, and a type stays in it when a package of the run returns
-	// a circuit of it. The types that a run given their package neither
-	// compiles nor names as passed over are not in it either.
+	// is not in it. A type that is not generic stays in it when a package of
+	// the run returns a circuit of it: a run given the type's package as
+	// well compiles it from its zero value too. A generic type is accounted
+	// for by such a circuit, as a passed-over one of a package of the run
+	// is, and is not in the list then; it is when the function that may
+	// return one did not return. The types that a run given their package
+	// neither compiles nor names as passed over are not in it either.
 	const (
 		givesPath  = "example.org/target/gives"
 		unseenPath = "example.org/target/unseen"
 	)
+	for name, body := range map[string]string{
+		"givesgen":    `return map[string]frontend.Circuit{"Gen of a variable": &agg.Gen[frontend.Variable]{}}`,
+		"givesfailed": "var none *agg.Gen[frontend.Variable]\n\t_ = *none\n\treturn nil",
+	} {
+		write(t, filepath.Join(dir, name, name+".go"), "package "+name+"\n")
+		write(t, filepath.Join(dir, name, name+"_test.go"), "package "+name+`
+
+import (
+	"example.org/target/agg"
+	"github.com/consensys/gnark/frontend"
+)
+
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	`+body+`
+}
+`)
+	}
 	write(t, filepath.Join(dir, "gives", "gives.go"), "package gives\n")
 	write(t, filepath.Join(dir, "gives", "gives_test.go"), `package gives
 
@@ -411,6 +432,21 @@ func (c *Dotted) Define(api API) error { return nil }
 			t.Fatalf("the run is not of the one circuit Vote:\n%s", stdout)
 		}
 		if got, want := entry(list(t, doc, stdout), aggPath), (&outside{Package: aggPath, Types: aggTypes("")}); !reflect.DeepEqual(got, want) {
+			t.Errorf("not_in_run has\n%+v\nwant\n%+v\n%s", got, want, stdout)
+		}
+
+		// The generic type: the one input of its circuit is in no
+		// constraint, which is a finding.
+		doc, stdout, _ = runJSON(t, exitFindings, "./givesgen")
+		if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 1 || doc.Packages[0].Circuits[0].Circuit != "Gen of a variable" {
+			t.Fatalf("the run is not of the one circuit of Gen:\n%s", stdout)
+		}
+		all := aggTypes("")
+		if got, want := entry(list(t, doc, stdout), aggPath), (&outside{Package: aggPath, Types: []outsideType{all[0], all[2], all[3]}}); !reflect.DeepEqual(got, want) {
+			t.Errorf("not_in_run has\n%+v\nwant\n%+v\n%s", got, want, stdout)
+		}
+		doc, stdout, _ = runJSON(t, exitError, "./givesfailed")
+		if got, want := entry(list(t, doc, stdout), aggPath), (&outside{Package: aggPath, Types: all}); !reflect.DeepEqual(got, want) {
 			t.Errorf("not_in_run has\n%+v\nwant\n%+v\n%s", got, want, stdout)
 		}
 	})

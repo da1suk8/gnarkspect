@@ -55,11 +55,20 @@ type outsideType struct {
 // path or the directory of one: a run can be given a package through a
 // symbolic link to its directory, under the path of the link.
 //
+// given is what the GnarkspectCircuits functions of the run account for. A
+// type they account for is left out, by the rule a passed-over type of a
+// package of the run is left out by (accounted.has): the run has a circuit
+// of it, and a run that was given its package as well would have no line
+// more about it. That is a generic type a function of the run returned an
+// instantiated circuit of. A type that is not generic stays when a function
+// returned a circuit of it, since a run given its package compiles it from
+// its zero value as well.
+//
 // An error says that the go command did not list every package, so that
 // what is returned would not be all there is: the command failed, or it
 // says of the pattern itself that it could not follow it, as it does for a
 // directory it cannot read.
-func (g *goTool) outside(listed []*listedPackage, gomod string) ([]outsidePackage, error) {
+func (g *goTool) outside(listed []*listedPackage, gomod string, given accounted) ([]outsidePackage, error) {
 	// -find lists the packages without what they import, and -e lists one
 	// that has an error as well: neither is built here.
 	out, err := g.runIn(filepath.Dir(gomod), nil, "list", "-e", "-find", "-json", "./...")
@@ -77,9 +86,9 @@ func (g *goTool) outside(listed []*listedPackage, gomod string) ([]outsidePackag
 		}
 		return p.Dir
 	}
-	given, dirs := map[string]bool{}, map[string]bool{}
+	inRun, dirs := map[string]bool{}, map[string]bool{}
 	for _, p := range listed {
-		given[p.ImportPath] = true
+		inRun[p.ImportPath] = true
 		if p.Dir != "" {
 			dirs[resolved(p)] = true
 		}
@@ -91,10 +100,10 @@ func (g *goTool) outside(listed []*listedPackage, gomod string) ([]outsidePackag
 	}
 	var found []outsidePackage
 	for _, p := range all {
-		if given[p.ImportPath] || p.Module == nil || !p.Module.Main || dirs[resolved(p)] {
+		if inRun[p.ImportPath] || p.Module == nil || !p.Module.Main || dirs[resolved(p)] {
 			continue
 		}
-		if o := definedOutside(p); len(o.Types) > 0 || len(o.Unparsed) > 0 {
+		if o := definedOutside(p, given); len(o.Types) > 0 || len(o.Unparsed) > 0 {
 			found = append(found, o)
 		}
 	}
@@ -104,10 +113,11 @@ func (g *goTool) outside(listed []*listedPackage, gomod string) ([]outsidePackag
 // definedOutside returns the types of a package that have a Define method:
 // the ones a run that was given the package would compile from their zero
 // value (discover), and the ones it would name as passed over (passedOver).
-// A package none of whose files has the word Define has none, and is not
-// parsed. A file that cannot be read is named whatever the others have: the
-// go command lists such a file as invalid and among no other files.
-func definedOutside(p *listedPackage) outsidePackage {
+// Of the latter, the ones given accounts for are left out. A package none
+// of whose files has the word Define has none, and is not parsed. A file
+// that cannot be read is named whatever the others have: the go command
+// lists such a file as invalid and among no other files.
+func definedOutside(p *listedPackage, given accounted) outsidePackage {
 	o := outsidePackage{Package: p.ImportPath}
 	fset := token.NewFileSet()
 	var own []*ast.File
@@ -198,6 +208,9 @@ func definedOutside(p *listedPackage) outsidePackage {
 	}
 	// The others: in a test file, generic, or of the external test package.
 	for _, t := range passedOver(p) {
+		if given.has(t) {
+			continue
+		}
 		o.Types = append(o.Types, outsideType{Name: t.Name, file: t.file, line: t.line, column: t.column})
 	}
 	sort.SliceStable(o.Types, func(i, j int) bool {

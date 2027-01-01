@@ -867,11 +867,15 @@ gnarkspect -json ./circuit
   out, by a line of it or by its name (`_plan9.go`), is not read, as in a
   package of the run. The types that neither of those searches finds, which
   the end of that section lists, are not in `types` either.
-- The list goes by where a type is declared. A package whose circuits are
-  the ones its `GnarkspectCircuits` returns, of types declared in other
-  packages, is not in it. A type that is in it can be the type of a circuit
-  of the run, when a package of the run returns a circuit of it from its
-  `GnarkspectCircuits`.
+- A package whose circuits are the ones its `GnarkspectCircuits` returns,
+  of types declared in other packages, is not in the list.
+- A generic type is not in the list when a package of the run returns a
+  circuit of it from its `GnarkspectCircuits`: it is accounted for, as a
+  [passed-over](report.md#types-that-were-passed-over) type of a package of
+  the run is. When that function did not return, the type is in the list.
+  A type that is not generic is in the list also when a package of the run
+  returns a circuit of it: a run that is given the type's package as well
+  compiles the type from its zero value too, and has that circuit besides.
 - `not_read`, a list of the package that is not there otherwise, names the
   files of it that were not read for what they declare: a file that cannot
   be read, and in a package where a file has the word `Define`, each file
