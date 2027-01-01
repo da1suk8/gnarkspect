@@ -858,15 +858,19 @@ gnarkspect -json ./circuit
   given through a symbolic link to its directory is not among them either.
 - None of them is loaded or compiled, and a package that does not compile is
   listed like any other.
-- `types` has the types that a run given the package would compile from
-  their zero value or name as
-  [passed over](report.md#types-that-were-passed-over), found the same way,
-  by reading the source. A type of an external test package is under the
-  package it tests. Each has its `type` and the `position` it is declared
-  at, written like that of an input. A file that a build constraint leaves
-  out, by a line of it or by its name (`_plan9.go`), is not read, as in a
-  package of the run. The types that neither of those searches finds, which
-  the end of that section lists, are not in `types` either.
+- `types` has the types that the two searches of a run find in the source
+  of the package: the ones a run given the package would compile from their
+  zero value, and the ones it would name as
+  [passed over](report.md#types-that-were-passed-over) unless a
+  `GnarkspectCircuits` accounts for them. The package's own
+  `GnarkspectCircuits` is not called, so a type of a test file that it
+  returns a circuit of is in the list. A type of an external test package
+  is under the package it tests. Each has its `type` and the `position` it
+  is declared at, written like that of an input. A file that a build
+  constraint leaves out, by a line of it or by its name (`_plan9.go`), is
+  not read, as in a package of the run. The types that neither of those
+  searches finds, which the end of that section lists, are not in `types`
+  either.
 - A package whose circuits are the ones its `GnarkspectCircuits` returns,
   of types declared in other packages, is not in the list.
 - A generic type is not in the list when a package of the run returns a
@@ -890,8 +894,9 @@ gnarkspect -json ./circuit
 - A run with `-circuit` or `-external-circuit` is of the circuits it names,
   and its document has no `not_in_run`.
 - When the go command does not list every package of the module, because it
-  fails or because it cannot read a directory, the document has no
-  `not_in_run`, and standard error says so:
+  fails, because it cannot read a directory, or because a directory with Go
+  files has a name that no import path can have (`has space`), the document
+  has no `not_in_run`, and standard error says so:
   `gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run:`
   and the go command's error.
 - The list is not a finding and not an error: `summary` does not count it,

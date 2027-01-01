@@ -418,6 +418,18 @@ type Dotted struct {
 func (c *Dotted) Define(api API) error { return nil }
 `)
 	write(t, filepath.Join(dir, "unseen", "c.go"), "package unseen\n\nimport \"C\"\n"+frontend+circuit("WithC"))
+	// A package that is not in the run is not built, and its own
+	// GnarkspectCircuits is not called: a type of a test file that the
+	// function returns a circuit of is in the list, though a run given the
+	// package has the circuit and passes over nothing.
+	const ownPath = "example.org/target/owngives"
+	own := "package owngives\n" + frontend + circuit("hidden") + `
+func GnarkspectCircuits() map[string]frontend.Circuit {
+	return map[string]frontend.Circuit{"h": &hidden{}}
+}
+`
+	write(t, filepath.Join(dir, "owngives", "owngives.go"), "package owngives\n")
+	write(t, filepath.Join(dir, "owngives", "owngives_test.go"), own)
 	t.Run("where a type is declared", func(t *testing.T) {
 		doc, stdout, _ := runJSON(t, exitClean, "./pay")
 		if entry(list(t, doc, stdout), givesPath) != nil {
@@ -425,6 +437,14 @@ func (c *Dotted) Define(api API) error { return nil }
 		}
 		if got, want := entry(list(t, doc, stdout), unseenPath), (&outside{Package: unseenPath, Types: []outsideType{typeAt("Base", "unseen/base.go", base)}}); !reflect.DeepEqual(got, want) {
 			t.Errorf("not_in_run has\n%+v\nwant\n%+v\n%s", got, want, stdout)
+		}
+
+		if got, want := entry(list(t, doc, stdout), ownPath), (&outside{Package: ownPath, Types: []outsideType{typeAt("hidden", "owngives/owngives_test.go", own)}}); !reflect.DeepEqual(got, want) {
+			t.Errorf("not_in_run has\n%+v\nwant\n%+v\n%s", got, want, stdout)
+		}
+		doc, stdout, _ = runJSON(t, exitClean, "./owngives")
+		if len(doc.Packages) != 1 || len(doc.Packages[0].Circuits) != 1 || doc.Packages[0].Circuits[0].Circuit != "h" || strings.Contains(stdout, "passed_over") {
+			t.Errorf("the run given the package is not of the one circuit h with no type passed over:\n%s", stdout)
 		}
 
 		doc, stdout, _ = runJSON(t, exitClean, "./gives")
@@ -492,6 +512,26 @@ func (c *Dotted) Define(api API) error { return nil }
 			t.Fatal(err)
 		}
 		defer os.Chmod(closed, 0o755)
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"-json", "./pay"}, &stdout, &stderr); code != exitClean {
+			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
+		}
+		var doc document
+		if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+			t.Fatalf("stdout is not the document: %v\n%s", err, stdout.String())
+		}
+		none(t, doc, stdout.String())
+		if want := "gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run: go list ./...: "; !strings.HasPrefix(stderr.String(), want) || strings.Count(stderr.String(), "\n") != 1 {
+			t.Errorf("standard error is %q, want one line that starts with %q", stderr.String(), want)
+		}
+	})
+
+	// The go command says the same of a directory with Go files whose name
+	// no import path can have, and the run answers the same way.
+	t.Run("a directory whose name no import path can have", func(t *testing.T) {
+		spaced := filepath.Join(dir, "has space")
+		write(t, filepath.Join(spaced, "spaced.go"), "package spaced\n"+frontend+circuit("Spaced"))
+		defer os.RemoveAll(spaced)
 		var stdout, stderr bytes.Buffer
 		if code := run([]string{"-json", "./pay"}, &stdout, &stderr); code != exitClean {
 			t.Errorf("exit status %d, want %d\nstderr:\n%s", code, exitClean, stderr.String())
