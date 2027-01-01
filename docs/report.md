@@ -116,6 +116,10 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - After those, a run in which a circuit has a summary line says what no
   circuit was checked for, and that a circuit without a finding is not
   shown to be sound; see [Checks that did not run](#checks-that-did-not-run).
+- A run that is given some of the packages of a module has no line about
+  the types of the others. With `-json`, the document names the ones that
+  have a `Define` method:
+  [Packages the run was not given](command.md#packages-the-run-was-not-given).
 - A run of the command on more than one circuit, or in which
   [a package did not load](command.md#a-package-that-does-not-load), ends
   with a line that counts them:

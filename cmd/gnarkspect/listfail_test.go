@@ -271,6 +271,7 @@ const listFailsDocument = `{
 		"not_checked": 3,
 		"skipped": 0
 	},
+	"not_in_run": [],
 	"packages": [
 		{
 			"package": "example.org/target/other",

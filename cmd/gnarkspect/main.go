@@ -74,7 +74,9 @@
 // prints every finding on a line of its own. The report of a sparse system
 // with an unconstrained public input has one line more, which starts with
 // "note: " and says what that finding means under PLONK. -json prints one
-// JSON document in place of the report; see result.go.
+// JSON document in place of the report; see result.go. The document of a
+// run on a part of the module names the types with a Define method that are
+// in the packages the run was not given; see outside.go.
 //
 // When the go command cannot load some of the packages, the run checks the
 // others and names each that did not load in the report, as a package with an
@@ -856,6 +858,21 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			for _, line := range passedLines(notAllowed(passed), src.shown) {
 				fmt.Fprintln(stdout, line)
 			}
+		}
+	}
+	// The document also names the types of the packages of the module that
+	// the run was not given; see outside.go. The list is there when the run
+	// looked, with nothing in it when there is no such type. A run of the
+	// circuits it names is of those alone and does not look, and a run that
+	// the go command did not list every package for says so and has no
+	// list. The text report has no line about them.
+	if o.json && !named {
+		beyond, err := g.outside(listed, targets[0].pkg.Module.GoMod)
+		if err != nil {
+			fmt.Fprintf(stderr, "gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run: %s\n", strings.TrimSuffix(err.Error(), "\n"))
+		} else {
+			list := outsideJSON(beyond, src.shown)
+			doc.NotInRun = &list
 		}
 	}
 	// After them come the checks that ran on no circuit of the run, and what
@@ -3307,10 +3324,17 @@ type output struct {
 func (o output) all() string { return o.stdout + o.stderr }
 
 func (g *goTool) run(env []string, args ...string) (output, error) {
+	return g.runIn("", env, args...)
+}
+
+// runIn runs the go command in dir, or in the current directory when dir is
+// empty.
+func (g *goTool) runIn(dir string, env []string, args ...string) (output, error) {
 	if g.verbose {
 		fmt.Fprintf(g.stderr, "%s go %s\n", strings.Join(env, " "), strings.Join(args, " "))
 	}
 	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
 	// -modfile cannot be combined with a workspace. A module that only builds
 	// inside its workspace will fail here, with the go command's own message.
 	cmd.Env = append(append(os.Environ(), "GOWORK=off"), env...)
@@ -3329,7 +3353,11 @@ type listedPackage struct {
 	CgoFiles     []string // the ones that import "C"
 	TestGoFiles  []string // of the package itself
 	XTestGoFiles []string // of its external test package
-	Module       *struct {
+	// The files the go command could not read or whose package clause or
+	// imports it refuses. One that it could read is among the other files
+	// as well.
+	InvalidGoFiles []string
+	Module         *struct {
 		Path  string
 		Main  bool
 		GoMod string
