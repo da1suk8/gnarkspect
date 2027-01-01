@@ -2188,6 +2188,238 @@ skipped: nothing to see
 				"not_checked": 4,
 				"skipped": 1
 			},
+			"not_in_run": [
+				{
+					"package": "example.org/target/deep/cube",
+					"types": [
+						{
+							"type": "wide",
+							"position": {
+								"file": "deep/cube/circuits_test.go",
+								"line": 5,
+								"column": 6
+							}
+						},
+						{
+							"type": "Cube",
+							"position": {
+								"file": "deep/cube/cube.go",
+								"line": 6,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/first",
+					"types": [
+						{
+							"type": "First",
+							"position": {
+								"file": "first/first.go",
+								"line": 5,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/fixed",
+					"types": [
+						{
+							"type": "Scaled",
+							"position": {
+								"file": "fixed/fixed.go",
+								"line": 10,
+								"column": 6
+							}
+						},
+						{
+							"type": "Listed",
+							"position": {
+								"file": "fixed/fixed.go",
+								"line": 26,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/indexed",
+					"types": [
+						{
+							"type": "Batch",
+							"position": {
+								"file": "indexed/indexed.go",
+								"line": 15,
+								"column": 6
+							}
+						},
+						{
+							"type": "Loop",
+							"position": {
+								"file": "indexed/indexed.go",
+								"line": 44,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/made",
+					"types": [
+						{
+							"type": "Sum",
+							"position": {
+								"file": "made/made.go",
+								"line": 10,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/named",
+					"types": [
+						{
+							"type": "Pair",
+							"position": {
+								"file": "named/circuit.go",
+								"line": 6,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/nested",
+					"types": [
+						{
+							"type": "Table",
+							"position": {
+								"file": "nested/nested.go",
+								"line": 16,
+								"column": 6
+							}
+						},
+						{
+							"type": "Head",
+							"position": {
+								"file": "nested/nested.go",
+								"line": 39,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/outside",
+					"types": [
+						{
+							"type": "Echo",
+							"position": {
+								"file": "outside/outside.go",
+								"line": 5,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/panics",
+					"types": [
+						{
+							"type": "Echo",
+							"position": {
+								"file": "panics/panics.go",
+								"line": 5,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/shaped",
+					"types": [
+						{
+							"type": "Echo",
+							"position": {
+								"file": "shaped/shaped.go",
+								"line": 5,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/typed",
+					"types": [
+						{
+							"type": "Echo",
+							"position": {
+								"file": "typed/typed.go",
+								"line": 5,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/where",
+					"types": [
+						{
+							"type": "Places",
+							"position": {
+								"file": "where/where.go",
+								"line": 14,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/wide",
+					"types": [
+						{
+							"type": "Wide",
+							"position": {
+								"file": "wide/wide.go",
+								"line": 12,
+								"column": 6
+							}
+						}
+					]
+				},
+				{
+					"package": "example.org/target/zk",
+					"types": [
+						{
+							"type": "Session",
+							"position": {
+								"file": "zk/circuit.go",
+								"line": 6,
+								"column": 6
+							}
+						},
+						{
+							"type": "Product",
+							"position": {
+								"file": "zk/circuit.go",
+								"line": 18,
+								"column": 6
+							}
+						},
+						{
+							"type": "Pair",
+							"position": {
+								"file": "zk/circuits_test.go",
+								"line": 5,
+								"column": 6
+							}
+						}
+					]
+				}
+			],
 			"packages": [
 				{
 					"package": "example.org/target/hints",

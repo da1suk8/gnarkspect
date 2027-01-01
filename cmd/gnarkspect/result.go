@@ -490,10 +490,15 @@ type (
 	jsonReport struct {
 		// ExitStatus is the status the command exits with. It is in the
 		// document because `go run` makes every failure a 1.
-		ExitStatus int           `json:"exit_status"`
-		Summary    jsonSummary   `json:"summary"`
-		Packages   []jsonPackage `json:"packages"`
-		Stale      []jsonStale   `json:"stale_allow_entries,omitempty"`
+		ExitStatus int         `json:"exit_status"`
+		Summary    jsonSummary `json:"summary"`
+		// NotInRun are the packages of the module that the run was not
+		// given and that have a type with a Define method; see outside.go.
+		// The list is empty when the run looked and found none, and not in
+		// the document when the run did not look.
+		NotInRun *[]jsonOutside `json:"not_in_run,omitempty"`
+		Packages []jsonPackage  `json:"packages"`
+		Stale    []jsonStale    `json:"stale_allow_entries,omitempty"`
 		// Unmoved are the names given with -output that no circuit with a
 		// witness has.
 		Unmoved []string `json:"outputs_not_found,omitempty"`

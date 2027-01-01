@@ -85,6 +85,9 @@ about a hint lists where the source calls the hint. The last two lines are
 about the run: [what no circuit was checked for](docs/report.md#checks-that-did-not-run),
 and that a circuit without a finding is not thereby sound. To check less than the
 whole module, name the packages, as for `go test`: `./circuit`, `./zk/...`.
+The report of such a run has no line about the types of the other packages;
+with `-json`, the document names the ones that have a `Define` method, as
+[`not_in_run`](docs/command.md#packages-the-run-was-not-given).
 
 Not every type with a `Define` method has a zero value the command can
 compile: one whose `Define` is written in a `_test.go` file is not looked for,
@@ -139,7 +142,8 @@ The rest of the command is in [docs/command.md](docs/command.md):
   with a file named by `-allow`.
 - [JSON output](docs/command.md#json-output), for a program to read. It says
   of every circuit [which checks ran](docs/command.md#which-checks-ran) on
-  it, and why one did not.
+  it, and why one did not, and which types with a `Define` method are in the
+  [packages the run was not given](docs/command.md#packages-the-run-was-not-given).
 - [Comparing two runs](docs/command.md#comparing-two-runs): what changed
   between two documents of `-json`, what is worse and what is better, for
   a pull request against its base.

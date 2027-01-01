@@ -703,6 +703,9 @@ gnarkspect -json -circuit OneHintOutputUnused -circuit OneInputUnused .
   		}
   	]
   ```
+- `not_in_run` lists the packages of the module that the run was not given
+  and that have a type with a `Define` method; see
+  [Packages the run was not given](#packages-the-run-was-not-given).
 - A run that fails before it has anything to report prints no document. The
   reason is on standard error, and the exit status is 2.
 
@@ -809,6 +812,97 @@ comes from how the command was run, `no-mutate` or `no-output` for want of
 the flag, is said there once for the run and not under each circuit. A
 circuit without a summary line has its `skipped` line or its `error:` lines
 there, and no line about checks.
+
+### Packages the run was not given
+
+A run is of the packages it is given, and its document says nothing of the
+circuits of the others. So that the document is not read as one about every
+circuit of the module, `not_in_run` names the types that have a `Define`
+method in the packages the run was not given. This is from a run on
+`./circuit` in a module that has the package `merkle` as well:
+
+```bash
+gnarkspect -json ./circuit
+```
+
+```json
+	"not_in_run": [
+		{
+			"package": "example.org/zkapp/merkle",
+			"types": [
+				{
+					"type": "Merkle",
+					"position": {
+						"file": "merkle/merkle.go",
+						"line": 8,
+						"column": 6
+					}
+				},
+				{
+					"type": "pathCircuit",
+					"position": {
+						"file": "merkle/path_test.go",
+						"line": 14,
+						"column": 6
+					}
+				}
+			]
+		}
+	],
+```
+
+- The packages are the ones the go command lists for `./...` in the
+  directory of the module's `go.mod`, less the ones the run was given. A
+  nested module, a directory named `testdata` and a directory whose name
+  starts with `_` or `.` have no package among them. A package the run was
+  given through a symbolic link to its directory is not among them either.
+- None of them is loaded or compiled, and a package that does not compile is
+  listed like any other.
+- `types` has the types that the two searches of a run find in the source
+  of the package: the ones a run given the package would compile from their
+  zero value, and the ones it would name as
+  [passed over](report.md#types-that-were-passed-over) unless a
+  `GnarkspectCircuits` accounts for them. The package's own
+  `GnarkspectCircuits` is not called, so a type of a test file that it
+  returns a circuit of is in the list. A type of an external test package
+  is under the package it tests. Each has its `type` and the `position` it
+  is declared at, written like that of an input. A file that a build
+  constraint leaves out, by a line of it or by its name (`_plan9.go`), is
+  not read, as in a package of the run. The types that neither of those
+  searches finds, which the end of that section lists, are not in `types`
+  either.
+- A package whose circuits are the ones its `GnarkspectCircuits` returns,
+  of types declared in other packages, is not in the list.
+- A generic type is not in the list when a package of the run returns a
+  circuit of it from its `GnarkspectCircuits`: it is accounted for, as a
+  [passed-over](report.md#types-that-were-passed-over) type of a package of
+  the run is. When that function did not return, the type is in the list.
+  A type that is not generic is in the list also when a package of the run
+  returns a circuit of it: a run that is given the type's package as well
+  compiles the type from its zero value too, and has that circuit besides.
+- `not_read`, a list of the package that is not there otherwise, names the
+  files of it that were not read for what they declare: a file that cannot
+  be read, and in a package where a file has the word `Define`, each file
+  that does not parse. What such a file declares is not known and not in
+  `types`, which is then not all the package may have, and is `[]` when no
+  type was found.
+- The list comes after `summary` and before `packages`. It is `[]` when the
+  run looked and no such package has such a type or such a file, as in a run
+  on `./...` in the directory of `go.mod`. A document without `not_in_run`
+  is of a run that did not look, for one of the two reasons below, or of a
+  release that does not have the field.
+- A run with `-circuit` or `-external-circuit` is of the circuits it names,
+  and its document has no `not_in_run`.
+- When the go command does not list every package of the module, because it
+  fails, because it cannot read a directory, or because a directory with Go
+  files has a name that no import path can have (`has space`), the document
+  has no `not_in_run`, and standard error says so:
+  `gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run:`
+  and the go command's error.
+- The list is not a finding and not an error: `summary` does not count it,
+  the exit status is what it is without it, and
+  [`-compare`](#comparing-two-runs) does not compare it.
+- The text report has no line about these packages.
 
 ## Comparing two runs
 
@@ -1036,9 +1130,9 @@ with its verdict:
   of a circuit; where a finding is, its wire, its values and how many
   findings have its key; the numbers of a witness and of a hint but through
   the reasons; the text of `errors`; `stale_allow_entries`,
-  `outputs_not_found` and `summary`. A stale entry or an output not found
-  makes the exit status of its run 2, which is compared as the table says:
-  not when the other run ends with 2 as well.
+  `outputs_not_found`, `not_in_run` and `summary`. A stale entry or an
+  output not found makes the exit status of its run 2, which is compared as
+  the table says: not when the other run ends with 2 as well.
   `passed_over` names, in the `old` or `new` of a `gone-circuit` or a
   `new-circuit`, the reason the other document passes over a type of the
   circuit's name in its package, as when a type's `Define` moved to a test
