@@ -74,9 +74,10 @@
 // prints every finding on a line of its own. The report of a sparse system
 // with an unconstrained public input has one line more, which starts with
 // "note: " and says what that finding means under PLONK. -json prints one
-// JSON document in place of the report; see result.go. The document of a
-// run on a part of the module names the types with a Define method that are
-// in the packages the run was not given; see outside.go.
+// JSON document in place of the report; see result.go. A run on a part of
+// the module names, in the report and in the document, the types with a
+// Define method that are in the packages the run was not given; see
+// outside.go.
 //
 // When the go command cannot load some of the packages, the run checks the
 // others and names each that did not load in the report, as a package with an
@@ -860,21 +861,35 @@ func check(o *options, stdout, stderr io.Writer) (code int, err error) {
 			}
 		}
 	}
-	// The document also names the types of the packages of the module that
-	// the run was not given; see outside.go. The list is there when the run
-	// looked, with nothing in it when there is no such type. A generic type
-	// that a function of the run returned a circuit of is accounted for, as
-	// one of a package of the run is, and is not in it. A run of the
-	// circuits it names is of those alone and does not look, and a run that
-	// the go command did not list every package for says so and has no
-	// list. The text report has no line about them.
-	if o.json && !named {
+	// After them, the run names the types of the packages of the module that
+	// it was not given; see outside.go. The document has them in a list,
+	// which is there when the run looked, with nothing in it when there is
+	// no such type. The report has lines that count them and name the first
+	// few, and no line when there is none. A generic type that a function of
+	// the run returned a circuit of is accounted for, as one of a package of
+	// the run is, and is not among them. A run of the circuits it names is
+	// of those alone and does not look, and a run that the go command did
+	// not list every package for has not seen them all: the document then
+	// has no list, and the report one line that says the run did not look.
+	switch {
+	case named && !o.json:
+		fmt.Fprintln(stdout, outsideNamedRun)
+	case named:
+	default:
 		beyond, err := g.outside(listed, targets[0].pkg.Module.GoMod, given)
-		if err != nil {
+		switch {
+		case err != nil && o.json:
 			fmt.Fprintf(stderr, "gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run: %s\n", strings.TrimSuffix(err.Error(), "\n"))
-		} else {
+		case err != nil:
+			fmt.Fprintln(stdout, outsideNotListed)
+			fmt.Fprintf(stderr, "gnarkspect: the packages of the module that the run was not given could not be listed, so the report does not name the types in them: %s\n", strings.TrimSuffix(err.Error(), "\n"))
+		case o.json:
 			list := outsideJSON(beyond, src.shown)
 			doc.NotInRun = &list
+		default:
+			for _, line := range outsideLines(beyond, src.shown) {
+				fmt.Fprintln(stdout, line)
+			}
 		}
 	}
 	// After them come the checks that ran on no circuit of the run, and what

@@ -227,7 +227,7 @@ func (c *Gen[T]) Define(api frontend.API) error { return nil }
 		if code := run([]string{"./pay"}, &stdout, &stderr); code != exitClean {
 			t.Errorf("exit status %d, want %d", code, exitClean)
 		}
-		if strings.Contains(stdout.String(), "agg") || !strings.Contains(stdout.String(), "# example.org/target/pay\n== Plain\n") || stderr.Len() > 0 {
+		if strings.Contains(apartFromNotGiven(t, stdout.String()), "agg") || !strings.Contains(stdout.String(), "# example.org/target/pay\n== Plain\n") || stderr.Len() > 0 {
 			t.Errorf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 		}
 	})
