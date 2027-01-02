@@ -117,6 +117,7 @@ func runOnce(t *testing.T, args ...string) (stdout, stderr string, code int) {
 func wantRun(t *testing.T, args []string, code int, stdout, stderr string) {
 	t.Helper()
 	out, err, got := runOnce(t, args...)
+	out = apartFromNotGiven(t, out)
 	if got != code {
 		t.Errorf("gnarkspect %s: exit status %d, want %d", strings.Join(args, " "), got, code)
 	}
@@ -1580,6 +1581,7 @@ func TestRunExternalFunction(t *testing.T) {
 	// report, and the go command's own lines say where.
 	t.Run("an external test package that does not compile", func(t *testing.T) {
 		stdout, stderr, code := runOnce(t, "./broken")
+		stdout = apartFromNotGiven(t, stdout)
 		if want := "# example.org/target/broken\nerror: the generated test did not run\n# " + extName("broken") + "\nerror: the generated test did not run\n"; code != exitError || stdout != want {
 			t.Errorf("exit status %d, printed\n%s\nwant %d and\n%s", code, stdout, exitError, want)
 		}
@@ -1841,7 +1843,7 @@ func TestRunExternalCircuit(t *testing.T) {
 	}
 	file := filepath.Join(t.TempDir(), "allow.txt")
 	write(t, file, "# example.org/target/rec\npassed over: wrapper\n")
-	if stdout, stderr, code := runOnce(t, "-allow", file, "./rec"); code != exitFindings || stderr != "" || strings.Contains(stdout, "note: ") || strings.Contains(stdout, "# "+extName("rec")) {
+	if stdout, stderr, code := runOnce(t, "-allow", file, "./rec"); code != exitFindings || stderr != "" || strings.Contains(apartFromNotGiven(t, stdout), "note: ") || strings.Contains(stdout, "# "+extName("rec")) {
 		t.Errorf("with the type accepted under the package: exit status %d\n%s%s", code, stdout, stderr)
 	}
 	write(t, file, "# "+extName("rec")+"\npassed over: wrapper\npassed over: nothing\n")
@@ -2177,7 +2179,7 @@ func GnarkspectCircuits() map[string]frontend.Circuit {
 		}
 		file := filepath.Join(files, "part.txt")
 		write(t, file, "# "+extName("part")+"\npassed over: spare\n")
-		if stdout, stderr, code := runOnce(t, "-allow", file, "./part"); code != exitClean || stderr != "" || strings.Contains(stdout, "note: ") {
+		if stdout, stderr, code := runOnce(t, "-allow", file, "./part"); code != exitClean || stderr != "" || strings.Contains(apartFromNotGiven(t, stdout), "note: ") {
 			t.Errorf("exit status %d:\n%s%s", code, stdout, stderr)
 		}
 		write(t, file, "# "+extName("part")+"\npassed over: nothing\n")
