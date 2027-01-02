@@ -113,13 +113,13 @@ unconstrained-input: secret input "Proof_Path_2" (wire 6) appears in no constrai
 - After the last package, the command names the types it
   [passed over](#types-that-were-passed-over): the ones that have a `Define`
   method and that it made no circuit of.
+- After those, a run that is given some of the packages of a module counts
+  the types with a `Define` method that the other packages declare, and
+  names the first of them; see
+  [Packages the run was not given](#packages-the-run-was-not-given).
 - After those, a run in which a circuit has a summary line says what no
   circuit was checked for, and that a circuit without a finding is not
   shown to be sound; see [Checks that did not run](#checks-that-did-not-run).
-- A run that is given some of the packages of a module has no line about
-  the types of the others. With `-json`, the document names the ones that
-  have a `Define` method:
-  [Packages the run was not given](command.md#packages-the-run-was-not-given).
 - A run of the command on more than one circuit, or in which
   [a package did not load](command.md#a-package-that-does-not-load), ends
   with a line that counts them:
@@ -171,8 +171,10 @@ gnarkspect: 5 circuits in 1 package: 1 with unconstrained inputs, 1 with unused 
   summary line, with findings or without. It leads to
   [What no finding says](checks.md#what-no-finding-says), which has what each
   check has shown when it ran and found nothing.
-- Both come after the types that were passed over and before the line that
-  counts the circuits. Where the report has no such line, they are its last
+- Both come after the types that were passed over and the lines about the
+  [packages the run was not given](#packages-the-run-was-not-given), and
+  before the line that counts the circuits. Where the report has no such
+  line, they are its last
   lines: in a run on one circuit in which every package loaded, and in a run
   that stops because a generated test did not run
   (`error: the generated test did not run`).
@@ -215,6 +217,111 @@ gnarkspect: not checked for free hint outputs or free public outputs: no-witness
   reached, how many of their calls and outputs, and what they left out and
   why, is in the `-json` document alone:
   [How far it went in each hint](hint-mutation.md#how-far-it-went-in-each-hint).
+
+## Packages the run was not given
+
+A run is of the packages it is given. So that its report is not read as one
+about every circuit of the module, a run that was given some of the packages
+says how many types with a `Define` method the other packages declare, and
+names the first of them. The lines come after the types that were passed
+over and before the lines about the run. These are the ones of
+`gnarkspect ./circuit` in a module that has the package `merkle` as well:
+
+```
+note: 2 types that have a Define method are declared in 1 package of the module that the run was not given: 1 in non-test files and 1 in _test.go files. -json lists every such type, under not_in_run. To have a run look at a package, give it to the run; a run on ./... in the directory of go.mod is given every package that is counted here.
+note: example.org/zkapp/merkle: not given to the run: Merkle (merkle/merkle.go:8), pathCircuit (merkle/path_test.go:14)
+```
+
+The packages and the types are the ones the `-json` document lists as
+[`not_in_run`](command.md#packages-the-run-was-not-given), which has the
+rules: the packages the go command lists for `./...` in the directory of the
+module's `go.mod`, less the ones the run was given, and in them the types
+that a run given the package would compile from their zero value or name as
+[passed over](#types-that-were-passed-over). None of those packages is
+loaded or compiled.
+
+- The first line counts the types and the packages that declare them, the
+  types of non-test files apart from those of `_test.go` files. A type of a
+  non-test file is one that a run given its package compiles from its zero
+  value, or passes over as generic. A type of a test file is one that such a
+  run has a circuit of only when a `GnarkspectCircuits` returns one or
+  `-circuit` names it; a type that a test wraps a gadget in is among them.
+- Under it is a line for each package, with its types and, in brackets, the
+  file and the line each is declared at; a type whose declaration was not
+  found has the place of its `Define`. The file is named from the directory
+  the command is run in.
+- The lines say where a type is declared, and that the run was not given
+  its package. They do not say that the report has nothing about the type:
+  a type that is not generic is counted and named also when a package of
+  the run returns a circuit of it from its `GnarkspectCircuits`, and the
+  report then has that circuit under the package that returns it. A generic
+  type that such a circuit accounts for is not counted.
+- A run on `./...` in the directory of `go.mod` is given every package that
+  the first line counts. It is not given what the go command does not list
+  there, and no line counts that either: a nested module, a directory named
+  `testdata`, a directory whose name starts with `_` or `.`, and a file that
+  a build constraint leaves out.
+- A run that was given every package the go command lists has no such
+  line.
+
+The lines stop naming, so that the report of a run on one package of a large
+module stays short. What they do not name is counted, and the `-json`
+document lists all of it:
+
+- At most 5 packages have a line: first the ones that have a type in a
+  non-test file, in the order the go command lists them, then the others.
+- A line names at most 5 types, those of non-test files first, and counts
+  the others: `, and 7 more`.
+- The packages without a line are counted in a last line, with their types:
+
+  ```
+  note: and 72 more packages that the run was not given, which have 29 of those types in non-test files and 395 in _test.go files
+  ```
+
+  The first line counts the types of every package, with a line or without.
+
+A file that could not be read for what it declares, because it cannot be
+read or does not parse, has a line after the first:
+
+```
+note: 3 files of 2 packages of the module that the run was not given could not be read, and the types declared there are not known: broken/broken.go, broken/other.go, shut/shut.go
+```
+
+The types of such a package are not all known, which is not the same as
+none: the first line counts the ones that were found, and a package in which
+none was found is in this line alone. When no type was found in any package,
+this is the only line. It names at most 5 files and counts the others:
+`, and 2 more, which -json lists under not_read`.
+
+A run that did not look says so in one line, in the same place:
+
+- A run with `-circuit` or `-external-circuit` is of the circuits it names:
+
+  ```
+  note: the run is of the circuits that -circuit or -external-circuit names: the other types that have a Define method, in the package and in the other packages of the module, were not looked for.
+  ```
+
+- When the go command does not list every package of the module, the run
+  has not seen them all, and counts none:
+
+  ```
+  note: the packages of the module that the run was not given could not be listed, so the types that have a Define method in them are not known; standard error says why.
+  ```
+
+  Standard error has
+  `gnarkspect: the packages of the module that the run was not given could not be listed, so the report does not name the types in them:`
+  and the go command's error.
+
+A run that finds no circuit at all to check has no report, and none of these
+lines on either stream.
+
+The lines are not findings and not errors. They are not counted in the last
+line and they do not change the exit status. An allow file does not read
+them, so a report that is saved as the allow file still reads as one, and no
+line of an allow file and no flag takes them out of the report: an entry
+about a package the run was not given is not looked at. Where CI has a job
+for each package, the report of each job has the lines about the packages of
+the other jobs; one job on `./...` has none.
 
 ## Types that were passed over
 

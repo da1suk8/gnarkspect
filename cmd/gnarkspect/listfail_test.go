@@ -220,6 +220,11 @@ func TestRunListFails(t *testing.T) {
 			if code != tc.code {
 				t.Errorf("exit status %d, want %d", code, tc.code)
 			}
+			// Apart from the lines about the packages the run was not
+			// given.
+			report := apartFromNotGiven(t, stdout.String())
+			stdout.Reset()
+			stdout.WriteString(report)
 			if stdout.String() != tc.stdout {
 				t.Errorf("stdout is %q, want %q", stdout.String(), tc.stdout)
 			}

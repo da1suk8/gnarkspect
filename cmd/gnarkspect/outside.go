@@ -13,11 +13,13 @@ import (
 )
 
 // A run is of the packages it was given. The module may have others, and a
-// document that says nothing of them reads as one about every circuit of the
-// module. So the JSON document of a run that was given packages by a pattern
-// names the types with a Define method that are declared in the other
-// packages of the module, in a list that is empty when there are none and
-// missing when the run did not look. The text report does not have them.
+// report that says nothing of them reads as one about every circuit of the
+// module. So a run that was given packages by a pattern names the types with
+// a Define method that are declared in the other packages of the module. The
+// JSON document has them in a list that is empty when there are none and
+// missing when the run did not look. The text report has lines about them
+// that count every type and name the first few (outsideLines), no line when
+// there are none, and one line that says so when the run did not look.
 //
 // The other packages are the ones the go command lists for ./... in the
 // directory of the module's go.mod and that the patterns of the run did not
@@ -251,4 +253,158 @@ func outsideJSON(found []outsidePackage, shown func(string) string) []jsonOutsid
 		all = append(all, j)
 	}
 	return all
+}
+
+// How much of the packages the run was not given the text report names: the
+// module of a run on one package may have hundreds of types, and the lines
+// about them are not what the run was asked for. What is past a bound is
+// counted, and the JSON document has all of it.
+const (
+	outsidePackagesNamed = 5
+	outsideTypesNamed    = 5
+	outsideFilesNamed    = 5
+)
+
+// What the text report says in place of those lines when the run did not
+// look: in a run of the circuits it names, and when the go command did not
+// list every package of the module.
+const (
+	outsideNamedRun  = "note: the run is of the circuits that -circuit or -external-circuit names: the other types that have a Define method, in the package and in the other packages of the module, were not looked for."
+	outsideNotListed = "note: the packages of the module that the run was not given could not be listed, so the types that have a Define method in them are not known; standard error says why."
+)
+
+// outsideLines is what the text report says about the packages of the module
+// that the run was not given: nothing when found is empty, and otherwise
+//
+//   - one line that counts the types with a Define method, those of non-test
+//     files apart from those of _test.go files, and the packages they are in,
+//     and says how a run gets to look at them;
+//   - when a file could not be read, one line that counts such files and
+//     their packages and names the first outsideFilesNamed: the types of
+//     their packages are not all known, which is not the same as none;
+//   - a line for each of the first outsidePackagesNamed packages that have a
+//     type, with the first outsideTypesNamed types and where each is
+//     declared, and the number of the others. The packages that have a type
+//     in a non-test file come before the others, and in a line the types of
+//     non-test files before those of test files: a type of a non-test file
+//     is one that a run given the package compiles from its zero value or
+//     passes over as generic, and a type of a test file is more often one a
+//     test wraps a gadget in;
+//   - one line that counts the packages without a line, and their types.
+//
+// The lines say where the types are declared and that the run was not given
+// their packages, and no more than that: the run may have a circuit of such
+// a type all the same, returned by a GnarkspectCircuits of a package it was
+// given (see outside).
+//
+// Every line starts with "note: ", so a report that is saved as an allow
+// file still reads as one. shown names a file the way the rest of the report
+// does.
+func outsideLines(found []outsidePackage, shown func(string) string) []string {
+	inTest := func(t outsideType) bool { return strings.HasSuffix(t.file, "_test.go") }
+	// count is a number with its noun: "1 package", "3 packages".
+	count := func(n int, noun string) string {
+		if n == 1 {
+			return "1 " + noun
+		}
+		return fmt.Sprintf("%d %ss", n, noun)
+	}
+	// split counts the types of non-test files and those of test files.
+	split := func(types []outsideType) (own, tests int) {
+		for _, t := range types {
+			if inTest(t) {
+				tests++
+			} else {
+				own++
+			}
+		}
+		return own, tests
+	}
+
+	// The packages that have a type, those with one in a non-test file first,
+	// each group in the order the go command listed it in.
+	var first, rest []outsidePackage
+	var unread []string
+	own, tests, unreadPackages := 0, 0, 0
+	for _, p := range found {
+		if len(p.Unparsed) > 0 {
+			unreadPackages++
+			unread = append(unread, p.Unparsed...)
+		}
+		if len(p.Types) == 0 {
+			continue
+		}
+		o, t := split(p.Types)
+		own, tests = own+o, tests+t
+		if o > 0 {
+			first = append(first, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	with := append(first, rest...)
+
+	var lines []string
+	if n := own + tests; n > 0 {
+		head := fmt.Sprintf("note: %d types that have a Define method are declared in %s", n, count(len(with), "package"))
+		if n == 1 {
+			head = "note: 1 type that has a Define method is declared in 1 package"
+		}
+		lines = append(lines, head+fmt.Sprintf(" of the module that the run was not given: %d in non-test files and %d in _test.go files. -json lists every such type, under not_in_run. To have a run look at a package, give it to the run; a run on ./... in the directory of go.mod is given every package that is counted here.", own, tests))
+	}
+	if len(unread) > 0 {
+		line := fmt.Sprintf("note: %s of %s of the module that the run was not given could not be read, and the types declared there are not known: ", count(len(unread), "file"), count(unreadPackages, "package"))
+		named := unread
+		if len(named) > outsideFilesNamed {
+			named = named[:outsideFilesNamed]
+		}
+		for i, f := range named {
+			if i > 0 {
+				line += ", "
+			}
+			line += shown(f)
+		}
+		if more := len(unread) - len(named); more > 0 {
+			line += fmt.Sprintf(", and %d more, which -json lists under not_read", more)
+		}
+		lines = append(lines, line)
+	}
+	for i, p := range with {
+		if i == outsidePackagesNamed {
+			o, t := 0, 0
+			for _, q := range with[i:] {
+				qo, qt := split(q.Types)
+				o, t = o+qo, t+qt
+			}
+			lines = append(lines, fmt.Sprintf("note: and %s that the run was not given, which have %d of those types in non-test files and %d in _test.go files", count(len(with)-i, "more package"), o, t))
+			break
+		}
+		// The types of non-test files first; each group stays in the order
+		// of the list, which is by file and line.
+		var named []outsideType
+		for _, t := range p.Types {
+			if !inTest(t) {
+				named = append(named, t)
+			}
+		}
+		for _, t := range p.Types {
+			if inTest(t) {
+				named = append(named, t)
+			}
+		}
+		more := 0
+		if len(named) > outsideTypesNamed {
+			named, more = named[:outsideTypesNamed], len(named)-outsideTypesNamed
+		}
+		var types []string
+		for _, t := range named {
+			types = append(types, fmt.Sprintf("%s (%s:%d)", t.Name, shown(t.file), t.line))
+		}
+		line := fmt.Sprintf("note: %s: not given to the run: %s", p.Package, strings.Join(types, ", "))
+		if more > 0 {
+			line += fmt.Sprintf(", and %d more", more)
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }

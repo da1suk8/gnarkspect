@@ -1166,6 +1166,11 @@ skipped
 		if want := ": 0 unconstrained, 1 allowed; "; !strings.Contains(second.String(), want) {
 			t.Errorf("stdout lacks %q:\n%s", want, second.String())
 		}
+		// The run names its circuit, and says so in a line that is a note
+		// as well.
+		report := apartFromNotGiven(t, second.String())
+		second.Reset()
+		second.WriteString(report)
 		if strings.Contains(second.String(), "note:") {
 			t.Errorf("the note is printed with no public input listed:\n%s", second.String())
 		}
@@ -3625,6 +3630,11 @@ func runCasesIn(t *testing.T, dir string, cases []runCase) {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run(tc.args, &stdout, &stderr)
+			// The cases are about the report apart from its lines about
+			// the packages the run was not given.
+			report := apartFromNotGiven(t, stdout.String())
+			stdout.Reset()
+			stdout.WriteString(report)
 			if code != tc.code {
 				t.Errorf("exit status %d, want %d", code, tc.code)
 			}

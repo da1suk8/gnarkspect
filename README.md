@@ -85,8 +85,12 @@ about a hint lists where the source calls the hint. The last two lines are
 about the run: [what no circuit was checked for](docs/report.md#checks-that-did-not-run),
 and that a circuit without a finding is not thereby sound. To check less than the
 whole module, name the packages, as for `go test`: `./circuit`, `./zk/...`.
-The report of such a run has no line about the types of the other packages;
-with `-json`, the document names the ones that have a `Define` method, as
+The report of such a run is of those packages alone. So that it is not read
+as one about the whole module, it counts the types with a `Define` method
+that the other packages declare and names the first of them, in `note:`
+lines after the last package:
+[Packages the run was not given](docs/report.md#packages-the-run-was-not-given).
+With `-json`, the document lists every one, as
 [`not_in_run`](docs/command.md#packages-the-run-was-not-given).
 
 Not every type with a `Define` method has a zero value the command can

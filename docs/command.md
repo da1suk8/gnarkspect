@@ -190,11 +190,17 @@ gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 
 == wrapper
 gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 4 secret inputs: 1 unconstrained; no hints
 rec/outer_test.go:12: unconstrained-input: secret input "Salt" (wire 5) appears in no constraint
+note: 2 types that have a Define method are declared in 2 packages of the module that the run was not given: 2 in non-test files and 0 in _test.go files. -json lists every such type, under not_in_run. To have a run look at a package, give it to the run; a run on ./... in the directory of go.mod is given every package that is counted here.
+note: example.org/zkapp/circuit: not given to the run: Transfer (circuit/transfer.go:10)
+note: example.org/zkapp/merkle: not given to the run: Merkle (merkle/merkle.go:8)
 gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
 gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked
 ```
 
+- The run was given `./rec`, and the module has the packages `circuit` and
+  `merkle` as well: the `note:` lines are about the types those declare. See
+  [Packages the run was not given](report.md#packages-the-run-was-not-given).
 - The circuits are reported under a `#` line of their own, with the name
   the go command gives the external test package:
   `example.org/zkapp/rec_test [example.org/zkapp/rec.test]`. It is not the
@@ -296,13 +302,17 @@ gnarkspect -external-circuit 'newWrapper(3)' ./rec
 == newWrapper(3)
 gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 4 secret inputs: 1 unconstrained; no hints
 rec/outer_test.go:12: unconstrained-input: secret input "Salt" (wire 5) appears in no constraint
+note: the run is of the circuits that -circuit or -external-circuit names: the other types that have a Define method, in the package and in the other packages of the module, were not looked for.
 gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
 gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 ```
 
 - The run is of the circuits the flag names. The package itself is not in
   it, the function of the external test package is not called, and no type
-  is named as passed over.
+  is named as passed over. The `note:` line says so: a run with `-circuit`
+  or `-external-circuit` has it in place of the lines about the types that
+  were passed over and about the
+  [packages the run was not given](report.md#packages-the-run-was-not-given).
 - A name is looked up in the package the flag is for. `-circuit` is never
   compiled in the external test package and `-external-circuit` never in
   the package, also when only one of the two has the name; a name that both
@@ -818,8 +828,11 @@ there, and no line about checks.
 A run is of the packages it is given, and its document says nothing of the
 circuits of the others. So that the document is not read as one about every
 circuit of the module, `not_in_run` names the types that have a `Define`
-method in the packages the run was not given. This is from a run on
-`./circuit` in a module that has the package `merkle` as well:
+method in the packages the run was not given. The text report counts the
+same types and names the first of them:
+[Packages the run was not given](report.md#packages-the-run-was-not-given).
+This is from a run on `./circuit` in a module that has the package `merkle`
+as well:
 
 ```bash
 gnarkspect -json ./circuit
@@ -892,17 +905,24 @@ gnarkspect -json ./circuit
   is of a run that did not look, for one of the two reasons below, or of a
   release that does not have the field.
 - A run with `-circuit` or `-external-circuit` is of the circuits it names,
-  and its document has no `not_in_run`.
+  and its document has no `not_in_run`. Its text report says in one line
+  that the other types were not looked for.
 - When the go command does not list every package of the module, because it
   fails, because it cannot read a directory, or because a directory with Go
   files has a name that no import path can have (`has space`), the document
   has no `not_in_run`, and standard error says so:
   `gnarkspect: the packages of the module that the run was not given could not be listed, so the document has no not_in_run:`
+  and the go command's error. The text report says in one line that the
+  packages could not be listed, and standard error has
+  `gnarkspect: the packages of the module that the run was not given could not be listed, so the report does not name the types in them:`
   and the go command's error.
 - The list is not a finding and not an error: `summary` does not count it,
   the exit status is what it is without it, and
   [`-compare`](#comparing-two-runs) does not compare it.
-- The text report has no line about these packages.
+- The text report has the types in `note:` lines: it counts every one,
+  names the ones of at most 5 packages, at most 5 of each, and names at
+  most 5 files of `not_read`. The document lists them all. See
+  [Packages the run was not given](report.md#packages-the-run-was-not-given).
 
 ## Comparing two runs
 

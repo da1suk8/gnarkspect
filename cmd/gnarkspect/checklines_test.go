@@ -263,6 +263,10 @@ func (c *Square) Define(api frontend.API) error {
 		if code := run([]string{"./plain", "./unbuilt"}, &stdout, &stderr); code != exitError {
 			t.Errorf("exit status %d, want %d", code, exitError)
 		}
+		// Apart from the lines about the packages the run was not given.
+		report := apartFromNotGiven(t, stdout.String())
+		stdout.Reset()
+		stdout.WriteString(report)
 		if want := "# example.org/target/unbuilt\nerror: the generated test did not run\n" + plainRun; !strings.HasSuffix(stdout.String(), want) {
 			t.Errorf("the report does not end with\n%s", want)
 		}
