@@ -882,8 +882,10 @@ gnarkspect -json ./circuit
   compiles the type from its zero value too, and has that circuit besides.
 - `not_read`, a list of the package that is not there otherwise, names the
   files of it that were not read for what they declare: a file that cannot
-  be read, and in a package where a file has the word `Define`, each file
-  that does not parse. What such a file declares is not known and not in
+  be read, a file that is not a regular file, a file that would take what
+  the run reads of the package past 16 MiB, and in a package where a file
+  has the word `Define`, each file that does not parse. What such a file
+  declares is not known and not in
   `types`, which is then not all the package may have, and is `[]` when no
   type was found.
 - The list comes after `summary` and before `packages`. It is `[]` when the

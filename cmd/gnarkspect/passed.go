@@ -83,7 +83,13 @@ func passedOver(p *listedPackage) []passedType {
 	}
 	own, tests := parse(p.GoFiles, &p.unparsed), parse(p.TestGoFiles, &p.unparsed)
 	external := parse(p.XTestGoFiles, &p.unparsedExternal)
+	return passedOverIn(p, fset, own, tests, external)
+}
 
+// passedOverIn is passedOver for files that are already parsed, with fset:
+// the non-test files of the package, its test files and those of its
+// external test package.
+func passedOverIn(p *listedPackage, fset *token.FileSet, own, tests, external []*ast.File) []passedType {
 	var passed []passedType
 	// scan looks through files for the Define methods. scope is the files
 	// that can declare the receiver's type and a name for frontend.API.

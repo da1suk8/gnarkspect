@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +26,17 @@ import (
 // match. None of them is loaded or compiled: the go command is asked for
 // their files alone (-find), and the files are read the way those of a
 // package of the run are, by their syntax.
+//
+// What is read of one of these packages has a bound, outsideRead, and only
+// regular files are opened: a run does not end otherwise, or take memory
+// without end, for a file of a package it was not given.
+
+// outsideRead is the most bytes that are read of the files of one package
+// the run was not given. It is above the Go files there are: of the 255,557
+// in one module cache and Go tree the largest has under 12 MB, and the files
+// of no directory come to 13 MB. It is not higher because what is read is
+// parsed: 16 MiB of empty statements take the parser 1.1 GB.
+const outsideRead = 16 << 20
 
 // outsidePackage is a package of the module that the run was not given and
 // that has something to say: a type with a Define method, or a file that
@@ -32,8 +45,10 @@ type outsidePackage struct {
 	Package string
 	Types   []outsideType
 	// Unparsed are the files of the package that could not be read for what
-	// they declare: one that cannot be read, and in a package where some
-	// file has the word Define, one that does not parse. The types found are
+	// they declare: one that cannot be read, one that is not a regular file,
+	// one that would take what is read of the package past outsideRead, and
+	// in a package where some file has the word Define, one that does not
+	// parse. The types found are
 	// then not all the package may have, since a file that does not parse
 	// may hold the Define, the type or the name the package has for API.
 	Unparsed []string
@@ -117,11 +132,16 @@ func (g *goTool) outside(listed []*listedPackage, gomod string, given accounted)
 // of whose files has the word Define has none, and is not parsed. A file
 // that cannot be read is named whatever the others have: the go command
 // lists such a file as invalid and among no other files.
+//
+// Each file is opened once, by readUpTo, and what is read of the files
+// together is outsideRead at most, in the order the go command lists them
+// in: a file that would take it past that is named as one that was not read.
 func definedOutside(p *listedPackage, given accounted) outsidePackage {
 	o := outsidePackage{Package: p.ImportPath}
 	fset := token.NewFileSet()
 	var own []*ast.File
 	word := false
+	left := int64(outsideRead)
 	sources := map[string][]byte{}
 	names := concat(p.GoFiles, p.TestGoFiles, p.XTestGoFiles)
 	listed := map[string]bool{}
@@ -134,11 +154,12 @@ func definedOutside(p *listedPackage, given accounted) outsidePackage {
 		}
 	}
 	for _, name := range names {
-		src, err := os.ReadFile(filepath.Join(p.Dir, name))
-		if err != nil {
+		src, ok := readUpTo(filepath.Join(p.Dir, name), left)
+		if !ok {
 			o.Unparsed = append(o.Unparsed, filepath.Join(p.Dir, name))
 			continue
 		}
+		left -= int64(len(src))
 		sources[name] = src
 		word = word || bytes.Contains(src, []byte("Define"))
 	}
@@ -146,20 +167,39 @@ func definedOutside(p *listedPackage, given accounted) outsidePackage {
 		sort.Strings(o.Unparsed)
 		return o
 	}
+	parsed := map[string]*ast.File{}
 	for _, name := range names {
 		src, ok := sources[name]
 		if !ok {
 			continue
 		}
 		path := filepath.Join(p.Dir, name)
+		// The parser keeps every error of the scanner, two for each byte
+		// of a file of zero bytes, so a file the scanner has an error for
+		// is not handed to it: it does not parse.
+		if !scans(src) {
+			o.Unparsed = append(o.Unparsed, path)
+			continue
+		}
 		f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
 		if err != nil {
 			o.Unparsed = append(o.Unparsed, path)
 			continue
 		}
+		parsed[name] = f
 		if !strings.HasSuffix(name, "_test.go") {
 			own = append(own, f)
 		}
+	}
+	// The files of a list that parsed, for passedOverIn.
+	of := func(names []string) []*ast.File {
+		var files []*ast.File
+		for _, name := range names {
+			if f := parsed[name]; f != nil {
+				files = append(files, f)
+			}
+		}
+		return files
 	}
 
 	// The types of the non-test files that are not generic, as discover
@@ -207,7 +247,7 @@ func definedOutside(p *listedPackage, given accounted) outsidePackage {
 		}
 	}
 	// The others: in a test file, generic, or of the external test package.
-	for _, t := range passedOver(p) {
+	for _, t := range passedOverIn(p, fset, of(p.GoFiles), of(p.TestGoFiles), of(p.XTestGoFiles)) {
 		if given.has(t) {
 			continue
 		}
@@ -222,6 +262,47 @@ func definedOutside(p *listedPackage, given accounted) outsidePackage {
 	})
 	sort.Strings(o.Unparsed)
 	return o
+}
+
+// readUpTo returns what the file at path holds, when it is a regular file
+// of most bytes or fewer. A file that is not regular is not opened: a device
+// may never end and a pipe may never answer. No more than one byte past most
+// is read, whatever size the file has by then.
+func readUpTo(path string, most int64) ([]byte, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > most {
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	return readAtMost(f, most)
+}
+
+// readAtMost returns what r gives, when that is most bytes or fewer.
+func readAtMost(r io.Reader, most int64) ([]byte, bool) {
+	src, err := io.ReadAll(io.LimitReader(r, most+1))
+	if err != nil || int64(len(src)) > most {
+		return nil, false
+	}
+	return src, true
+}
+
+// scans says whether the Go scanner reads src to its end without an error.
+// The parser returns an error for a file it does not.
+func scans(src []byte) bool {
+	fset := token.NewFileSet()
+	var s scanner.Scanner
+	failed := false
+	s.Init(fset.AddFile("", fset.Base(), len(src)), src, func(token.Position, string) { failed = true }, 0)
+	for !failed {
+		if _, tok, _ := s.Scan(); tok == token.EOF {
+			break
+		}
+	}
+	return !failed
 }
 
 // jsonOutside is a package the run was not given, as the JSON document has
