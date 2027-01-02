@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -58,6 +59,21 @@ func (c *%s) Define(api frontend.API) error {
 	write(t, filepath.Join(dir, "sum", "a.go"), sized("sum", "First", bound/2))
 	write(t, filepath.Join(dir, "sum", "b.go"), sized("sum", "Second", bound/2))
 	write(t, filepath.Join(dir, "sum", "c.go"), sized("sum", "Third", 1024))
+	// A file of as many bytes as are read, after a file of a few bytes.
+	write(t, filepath.Join(dir, "second", "a.go"), "package second\n")
+	write(t, filepath.Join(dir, "second", "b.go"), sized("second", "Late", bound))
+	// A file that is not read may be the one with the word Define, so the
+	// files of its package that do not parse are named beside it, also
+	// where no file that was read has the word: here the only file with
+	// the word is past what is read, and there no file can be read for it.
+	write(t, filepath.Join(dir, "word", "big.go"), sized("word", "Big", bound+1))
+	write(t, filepath.Join(dir, "word", "broken.go"), "package word\n\nfunc (\n")
+	write(t, filepath.Join(dir, "word", "fine.go"), "package word\n")
+	write(t, filepath.Join(dir, "gone", "broken.go"), "package gone\n\nfunc (\n")
+	linked := os.Symlink("nothing", filepath.Join(dir, "gone", "gone.go")) == nil
+	// Where every file was read and none has the word, a file that does
+	// not parse is not named.
+	write(t, filepath.Join(dir, "quiet", "broken.go"), "package quiet\n\nfunc (\n")
 	// A file that is not read takes nothing from what the others may have.
 	write(t, filepath.Join(dir, "after", "a.go"), sized("after", "Large", bound+1))
 	write(t, filepath.Join(dir, "after", "b.go"), sized("after", "Small", 1024))
@@ -122,13 +138,26 @@ func (c *%s) Define(api frontend.API) error {
 		return all
 	}
 	want := map[string]outside{
-		"exact": {Types: types("Exact")},
-		"over":  {Types: types(), NotRead: []string{"over/over.go"}},
-		"sum":   {Types: types("First", "Second"), NotRead: []string{"sum/c.go"}},
-		"after": {Types: types("Small"), NotRead: []string{"after/a.go"}},
-		"zeros": {Types: types("Fine"), NotRead: []string{"zeros/zeros.go"}},
+		"exact":  {Types: types("Exact")},
+		"over":   {Types: types(), NotRead: []string{"over/over.go"}},
+		"sum":    {Types: types("First", "Second"), NotRead: []string{"sum/c.go"}},
+		"after":  {Types: types("Small"), NotRead: []string{"after/a.go"}},
+		"second": {Types: types(), NotRead: []string{"second/b.go"}},
+		"word":   {Types: types(), NotRead: []string{"word/big.go", "word/broken.go"}},
+		"zeros":  {Types: types("Fine"), NotRead: []string{"zeros/zeros.go"}},
 	}
-	for name, w := range want {
+	if linked {
+		want["gone"] = outside{Types: types(), NotRead: []string{"gone/broken.go", "gone/gone.go"}}
+	} else {
+		delete(got, "gone")
+	}
+	var names []string
+	for name := range want {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		w := want[name]
 		w.Package = "example.org/target/" + name
 		if g, ok := got[name]; !ok || !reflect.DeepEqual(g, w) {
 			t.Errorf("not_in_run has for %s\n%+v\nwant\n%+v", name, g, w)
@@ -148,7 +177,9 @@ func (c *%s) Define(api frontend.API) error {
 }
 
 // TestDefinedOutsideZeros holds that a file of zero bytes does not cost
-// memory by its size: the parser keeps an error for each byte of one.
+// memory by its size: the parser keeps an error for each byte of one. It
+// counts what the process allocates, so it is not for a package whose tests
+// run in parallel.
 func TestDefinedOutsideZeros(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "zeros.go"), "package zeros\n\n// Define\nvar x int\n")

@@ -32,10 +32,9 @@ import (
 // without end, for a file of a package it was not given.
 
 // outsideRead is the most bytes that are read of the files of one package
-// the run was not given. It is above the Go files there are: of the 255,557
-// in one module cache and Go tree the largest has under 12 MB, and the files
-// of no directory come to 13 MB. It is not higher because what is read is
-// parsed: 16 MiB of empty statements take the parser 1.1 GB.
+// the run was not given. It is above the size of the Go files of packages as
+// they are written, and not higher because what is read is parsed: 16 MiB of
+// empty statements take the parser more than 1 GB.
 const outsideRead = 16 << 20
 
 // outsidePackage is a package of the module that the run was not given and
@@ -47,10 +46,10 @@ type outsidePackage struct {
 	// Unparsed are the files of the package that could not be read for what
 	// they declare: one that cannot be read, one that is not a regular file,
 	// one that would take what is read of the package past outsideRead, and
-	// in a package where some file has the word Define, one that does not
-	// parse. The types found are
-	// then not all the package may have, since a file that does not parse
-	// may hold the Define, the type or the name the package has for API.
+	// in a package where some file has the word Define or is one of those,
+	// one that does not parse. The types found are then not all the package
+	// may have, since such a file may hold the Define, the type or the name
+	// the package has for API.
 	Unparsed []string
 }
 
@@ -128,10 +127,10 @@ func (g *goTool) outside(listed []*listedPackage, gomod string, given accounted)
 // definedOutside returns the types of a package that have a Define method:
 // the ones a run that was given the package would compile from their zero
 // value (discover), and the ones it would name as passed over (passedOver).
-// Of the latter, the ones given accounts for are left out. A package none
-// of whose files has the word Define has none, and is not parsed. A file
-// that cannot be read is named whatever the others have: the go command
-// lists such a file as invalid and among no other files.
+// Of the latter, the ones given accounts for are left out. A package all of
+// whose files were read and none of whose files has the word Define has
+// none, and is not parsed. A file that was not read is named whatever the
+// others have, and the others are then parsed: it may have the word.
 //
 // Each file is opened once, by readUpTo, and what is read of the files
 // together is outsideRead at most, in the order the go command lists them
@@ -163,8 +162,8 @@ func definedOutside(p *listedPackage, given accounted) outsidePackage {
 		sources[name] = src
 		word = word || bytes.Contains(src, []byte("Define"))
 	}
-	if !word {
-		sort.Strings(o.Unparsed)
+	// A file that was not read may be the one that has the word.
+	if !word && len(o.Unparsed) == 0 {
 		return o
 	}
 	parsed := map[string]*ast.File{}
