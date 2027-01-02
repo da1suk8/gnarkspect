@@ -155,7 +155,7 @@ and set up Go:
 
 ```yaml
       - name: gnarkspect
-        run: go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.23.0 -allow gnarkspect.allow
+        run: go run github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.23.1 -allow gnarkspect.allow
 ```
 
 - Name a release, not `@latest`. A release that reports more would otherwise
@@ -168,7 +168,7 @@ and set up Go:
 
   ```yaml
         run: |
-          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.23.0
+          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.23.1
           gnarkspect -allow gnarkspect.allow
   ```
 
@@ -195,7 +195,7 @@ installs the command for itself:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.23.0
+          go install github.com/da1suk8/gnarkspect/cmd/gnarkspect@v0.23.1
           gnarkspect -json -allow gnarkspect.allow > "$RUNNER_TEMP/new.json" || true
           git fetch --depth=1 origin "$BASE"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
