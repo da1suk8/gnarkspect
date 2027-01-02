@@ -9,7 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // A run is of the packages it was given. The module may have others, and a
@@ -119,8 +122,34 @@ func (g *goTool) outside(listed []*listedPackage, gomod string, given accounted)
 // of whose files has the word Define has none, and is not parsed. A file
 // that cannot be read is named whatever the others have: the go command
 // lists such a file as invalid and among no other files.
+//
+// Only a regular file is read. The go command lists a link to a device or to
+// a named pipe as a Go file when its name ends in .go, and such a file may
+// never end; the run was not given this package, so it does not wait for
+// one. It is named as a file that could not be read.
 func definedOutside(p *listedPackage, given accounted) outsidePackage {
 	o := outsidePackage{Package: p.ImportPath}
+	// The files that are not regular files are taken out of the package
+	// here, once, for everything below that reads its files.
+	special := map[string]bool{}
+	regular := func(names []string) []string {
+		var kept []string
+		for _, name := range names {
+			path := filepath.Join(p.Dir, name)
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+				if !special[name] {
+					special[name] = true
+					o.Unparsed = append(o.Unparsed, path)
+				}
+				continue
+			}
+			kept = append(kept, name)
+		}
+		return kept
+	}
+	q := *p
+	q.GoFiles, q.TestGoFiles, q.XTestGoFiles, q.InvalidGoFiles = regular(p.GoFiles), regular(p.TestGoFiles), regular(p.XTestGoFiles), regular(p.InvalidGoFiles)
+	p = &q
 	fset := token.NewFileSet()
 	var own []*ast.File
 	word := false
@@ -299,7 +328,8 @@ const (
 //
 // Every line starts with "note: ", so a report that is saved as an allow
 // file still reads as one. shown names a file the way the rest of the report
-// does.
+// does, and every name goes through outsideName, so that no name ends a line
+// or reads as another entry of it.
 func outsideLines(found []outsidePackage, shown func(string) string) []string {
 	inTest := func(t outsideType) bool { return strings.HasSuffix(t.file, "_test.go") }
 	// count is a number with its noun: "1 package", "3 packages".
@@ -362,7 +392,7 @@ func outsideLines(found []outsidePackage, shown func(string) string) []string {
 			if i > 0 {
 				line += ", "
 			}
-			line += shown(f)
+			line += outsideName(shown(f))
 		}
 		if more := len(unread) - len(named); more > 0 {
 			line += fmt.Sprintf(", and %d more, which -json lists under not_read", more)
@@ -376,7 +406,11 @@ func outsideLines(found []outsidePackage, shown func(string) string) []string {
 				qo, qt := split(q.Types)
 				o, t = o+qo, t+qt
 			}
-			lines = append(lines, fmt.Sprintf("note: and %s that the run was not given, which have %d of those types in non-test files and %d in _test.go files", count(len(with)-i, "more package"), o, t))
+			have := "have"
+			if len(with)-i == 1 {
+				have = "has"
+			}
+			lines = append(lines, fmt.Sprintf("note: and %s that the run was not given, which %s %d of those types in non-test files and %d in _test.go files", count(len(with)-i, "more package"), have, o, t))
 			break
 		}
 		// The types of non-test files first; each group stays in the order
@@ -398,13 +432,30 @@ func outsideLines(found []outsidePackage, shown func(string) string) []string {
 		}
 		var types []string
 		for _, t := range named {
-			types = append(types, fmt.Sprintf("%s (%s:%d)", t.Name, shown(t.file), t.line))
+			types = append(types, fmt.Sprintf("%s (%s:%d)", outsideName(t.Name), outsideName(shown(t.file)), t.line))
 		}
-		line := fmt.Sprintf("note: %s: not given to the run: %s", p.Package, strings.Join(types, ", "))
+		line := fmt.Sprintf("note: %s: not given to the run: %s", outsideName(p.Package), strings.Join(types, ", "))
 		if more > 0 {
 			line += fmt.Sprintf(", and %d more", more)
 		}
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// outsideName returns a name of a file, a package or a type as a line about
+// the packages the run was not given has it. The names are those of files
+// the run was not asked to look at, and a file name can hold any character
+// but a slash: a line break in one would end the line and start another,
+// which a reader, and an allow file, would take for a line of the report. A
+// name that has a character that is not printable, a space, a comma, a
+// bracket or a double quote is written as a Go string in double quotes,
+// with its line breaks as \n. Any other name is written as it is.
+func outsideName(name string) string {
+	for _, r := range name {
+		if !unicode.IsPrint(r) || r == utf8.RuneError || strings.ContainsRune(` ,()"`, r) {
+			return strconv.Quote(name)
+		}
+	}
+	return name
 }

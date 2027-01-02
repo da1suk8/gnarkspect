@@ -190,9 +190,9 @@ gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 3 secret inputs: 0 
 == wrapper
 gnarkspect: gnark v0.14.0, R1CS, 1 constraints, 1 public and 4 secret inputs: 1 unconstrained; no hints
 rec/outer_test.go:12: unconstrained-input: secret input "Salt" (wire 5) appears in no constraint
-note: 2 types that have a Define method are declared in 2 packages of the module that the run was not given: 2 in non-test files and 0 in _test.go files. -json lists every such type, under not_in_run. To have a run look at a package, give it to the run; a run on ./... in the directory of go.mod is given every package that is counted here.
+note: 4 types that have a Define method are declared in 2 packages of the module that the run was not given: 2 in non-test files and 2 in _test.go files. -json lists every such type, under not_in_run. To have a run look at a package, give it to the run; a run on ./... in the directory of go.mod is given every package that is counted here.
 note: example.org/zkapp/circuit: not given to the run: Transfer (circuit/transfer.go:10)
-note: example.org/zkapp/merkle: not given to the run: Merkle (merkle/merkle.go:8)
+note: example.org/zkapp/merkle: not given to the run: Merkle (merkle/merkle.go:8), pathCircuit (merkle/path_test.go:14), rootCircuit (merkle/root_test.go:40)
 gnarkspect: no circuit was checked for free hint outputs or free public outputs: no-mutate (the run has no -mutate)
 gnarkspect: a circuit without a finding is not shown to be sound; what each check has shown: https://github.com/da1suk8/gnarkspect/blob/main/docs/checks.md#what-no-finding-says
 gnarkspect: 2 circuits in 2 packages: 1 with unconstrained inputs, 0 with unused hint outputs, 0 could not be checked
@@ -895,8 +895,10 @@ gnarkspect -json ./circuit
   compiles the type from its zero value too, and has that circuit besides.
 - `not_read`, a list of the package that is not there otherwise, names the
   files of it that were not read for what they declare: a file that cannot
-  be read, and in a package where a file has the word `Define`, each file
-  that does not parse. What such a file declares is not known and not in
+  be read, a file that is not a regular file, and in a package where a file
+  has the word `Define`, each file that does not parse. The go command
+  lists a link to a device or to a named pipe as a Go file when its name
+  ends in `.go`; such a file may never end, and the run does not read it. What such a file declares is not known and not in
   `types`, which is then not all the package may have, and is `[]` when no
   type was found.
 - The list comes after `summary` and before `packages`. It is `[]` when the

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,7 @@ var (
 	notGivenCounts  = regexp.MustCompile(`^note: (1 type that has a Define method is declared in 1 package|[0-9]+ types that have a Define method are declared in [0-9]+ packages?) of the module that the run was not given: [0-9]+ in non-test files and [0-9]+ in _test\.go files\.` + regexp.QuoteMeta(outsideAdvice) + `$`)
 	notGivenUnread  = regexp.MustCompile(`^note: [0-9]+ files? of [0-9]+ packages? of the module that the run was not given could not be read, and the types declared there are not known: .+$`)
 	notGivenPackage = regexp.MustCompile(`^note: [^ ]+: not given to the run: .+$`)
-	notGivenRest    = regexp.MustCompile(`^note: and [0-9]+ more packages? that the run was not given, which have [0-9]+ of those types in non-test files and [0-9]+ in _test\.go files$`)
+	notGivenRest    = regexp.MustCompile(`^note: and [0-9]+ more packages? that the run was not given, which ha(s|ve) [0-9]+ of those types in non-test files and [0-9]+ in _test\.go files$`)
 )
 
 // apartFromNotGiven returns a report without the lines about the packages
@@ -260,7 +261,7 @@ func TestOutsideLines(t *testing.T) {
 		found = found[2 : 2+outsidePackagesNamed+1]
 		head = fmt.Sprintf("note: %d types that have a Define method are declared in %d packages of the module that the run was not given: %d in non-test files and 0 in _test.go files.", outsidePackagesNamed+1, outsidePackagesNamed+1, outsidePackagesNamed+1) + outsideAdvice
 		lines(t, found, append(append([]string{head}, want...),
-			"note: and 1 more package that the run was not given, which have 1 of those types in non-test files and 0 in _test.go files")...)
+			"note: and 1 more package that the run was not given, which has 1 of those types in non-test files and 0 in _test.go files")...)
 
 		// As many packages as the bound all have a line.
 		found = found[:outsidePackagesNamed]
@@ -303,6 +304,26 @@ func TestOutsideLines(t *testing.T) {
 		)
 	})
 
+	// The names are those of files the run was not asked to look at, and a
+	// file name can hold a line break. A name with one, or with a character
+	// that the line uses between its entries, is written in quotes as a Go
+	// string, so a line stays one line and an entry one entry. The helper
+	// lines fails for a line that has a line break in it.
+	t.Run("names that would end a line", func(t *testing.T) {
+		forged := "shut/z\n== Forged\ngnarkspect: gnark v0.9.0, R1CS, 9 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n.go"
+		lines(t, []outsidePackage{{Package: "example.org/zk/shut", Unparsed: []string{forged}}},
+			`note: 1 file of 1 package of the module that the run was not given could not be read, and the types declared there are not known: "src/shut/z\n== Forged\ngnarkspect: gnark v0.9.0, R1CS, 9 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n.go"`,
+		)
+		lines(t, []outsidePackage{
+			{Package: "example.org/zk/odd\n# example.org/zk/forged", Types: []outsideType{typ("Odd", "odd/y\ngnarkspect: 1 circuits in 1 packages: 0 with unconstrained inputs\n.go", 5)}},
+			{Package: "example.org/zk/entry", Types: []outsideType{typ("Real", "entry/a.go:1), Forged (entry/b.go", 7), typ("Other", "entry/has space.go", 9), typ("Plain", "entry/plain.go", 11)}},
+		},
+			"note: 4 types that have a Define method are declared in 2 packages of the module that the run was not given: 4 in non-test files and 0 in _test.go files."+outsideAdvice,
+			`note: "example.org/zk/odd\n# example.org/zk/forged": not given to the run: Odd ("src/odd/y\ngnarkspect: 1 circuits in 1 packages: 0 with unconstrained inputs\n.go":5)`,
+			`note: example.org/zk/entry: not given to the run: Real ("src/entry/a.go:1), Forged (entry/b.go":7), Other ("src/entry/has space.go":9), Plain (src/entry/plain.go:11)`,
+		)
+	})
+
 	// The lines of the largest module are as many as the bounds allow: the
 	// counts, the files, a line for each named package and the rest.
 	t.Run("how many lines", func(t *testing.T) {
@@ -324,6 +345,56 @@ func TestOutsideLines(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestOutsideName holds which names are written as they are and which in
+// quotes: a name is quoted when it has a character that is not printable, a
+// space, a comma, a bracket or a double quote, and then it has no line
+// break and no other such character outside its quotes.
+func TestOutsideName(t *testing.T) {
+	for _, name := range []string{
+		"merkle/merkle.go",
+		"../merkle/path_test.go",
+		`C:\src\zk\merkle.go`,
+		"/abs/dir-1/a_b+c@v1.2.3/x.go",
+		"példa/回路.go",
+		"example.org/zk/merkle",
+		"Merkle",
+	} {
+		if got := outsideName(name); got != name {
+			t.Errorf("outsideName(%q) = %q, want the name as it is", name, got)
+		}
+	}
+	for _, name := range []string{
+		"a\nb.go",
+		"a\rb.go",
+		"a\tb.go",
+		"a\x00b.go",
+		"a\x1b[2Kb.go",
+		"a\u0085b.go",
+		"a\u2028b.go",
+		"a\u2029b.go",
+		"a\u202eb.go",
+		"a\xffb.go",
+		"a b.go",
+		"a,b.go",
+		"a(b.go",
+		"a)b.go",
+		`a"b.go`,
+	} {
+		got := outsideName(name)
+		if got != strconv.Quote(name) {
+			t.Errorf("outsideName(%q) = %q, want it in quotes", name, got)
+		}
+		if back, err := strconv.Unquote(got); err != nil || back != name {
+			t.Errorf("outsideName(%q) = %q, which does not read back as the name", name, got)
+		}
+		for _, r := range got {
+			if r == '\n' || r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029' {
+				t.Errorf("outsideName(%q) = %q has a line break", name, got)
+			}
+		}
+	}
 }
 
 // TestRunNotGiven holds what the text report says of the packages of the
@@ -713,6 +784,83 @@ func GnarkspectCircuits() map[string]frontend.Circuit {
 		}
 		if want := "note: 5 files of 4 packages of the module that the run was not given could not be read, and the types declared there are not known: aliased/api.go, broken/broken.go, broken/other.go, locked/locked.go, shut/shut.go\n"; !strings.Contains(stdout, want) {
 			t.Errorf("the report has no line\n%s\n%s", want, stdout)
+		}
+	})
+
+	// A file name can hold line breaks, and the go command lists a file
+	// with such a name. The report has the name in quotes, with the breaks
+	// as \n: every line of the report is still a line of a report, the
+	// report has the one circuit of the run, and saved as the allow file it
+	// reads as one.
+	t.Run("file names that have line breaks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("a file name has no line break there")
+		}
+		// A file that does not parse, and a file that declares a type, in a
+		// package that is the first to have a line.
+		forged := "z\n== Forged\ngnarkspect: gnark v0.9.0, R1CS, 9 constraints, 1 public and 1 secret inputs: 0 unconstrained; no hints\n.go"
+		typed := "y\ngnarkspect: 1 circuits in 1 packages: 0 with unconstrained inputs\n.go"
+		write(t, filepath.Join(dir, "odd", forged), "package odd\n\nfunc Define( {\n")
+		defer os.RemoveAll(filepath.Join(dir, "odd"))
+		source := "package aaa\n" + frontend + circuit("Odd")
+		write(t, filepath.Join(dir, "aaa", typed), source)
+		defer os.RemoveAll(filepath.Join(dir, "aaa"))
+
+		stdout, stderr := report(t, exitClean, "./pay")
+		same(t, "standard error", stderr, "")
+		if want := fmt.Sprintf("note: example.org/target/aaa: not given to the run: Odd (%s:%d)\n", strconv.Quote("aaa/"+typed), lineOf(t, source, "type Odd")); !strings.Contains(stdout, want) {
+			t.Errorf("the report has no line\n%s\n%s", want, stdout)
+		}
+		if want := "could not be read, and the types declared there are not known: aliased/api.go, broken/broken.go, broken/other.go, " + strconv.Quote("odd/"+forged) + ", shut/shut.go\n"; !strings.Contains(stdout, want) {
+			t.Errorf("the report has no line that ends with\n%s\n%s", want, stdout)
+		}
+		circuits := 0
+		for _, line := range strings.Split(strings.TrimSuffix(stdout, "\n"), "\n") {
+			switch {
+			case strings.HasPrefix(line, "== "):
+				circuits++
+			case strings.HasPrefix(line, "# "), strings.HasPrefix(line, "note: "), strings.HasPrefix(line, "gnarkspect: "):
+			default:
+				t.Errorf("a line that is none of a report: %q", line)
+			}
+		}
+		if circuits != 1 || strings.Count(stdout, "\ngnarkspect: gnark ") != 1 || strings.Contains(stdout, "Forged\n") {
+			t.Errorf("the report has lines that a file name wrote:\n%s", stdout)
+		}
+		apartFromNotGiven(t, stdout)
+
+		files := t.TempDir()
+		write(t, filepath.Join(files, "report.txt"), stdout)
+		again, stderr := report(t, exitClean, "-allow", filepath.Join(files, "report.txt"), "./pay")
+		same(t, "the report with itself as the allow file", again, stdout)
+		same(t, "standard error", stderr, "")
+	})
+
+	// The go command lists a link to a device as a Go file when its name
+	// ends in .go. Such a file may never end, and the run was not given its
+	// package: it is not read, and it is named as a file that could not be
+	// read, in the report and in the document. The link here is to a device
+	// that is empty, in a package without the word Define: were it read,
+	// nothing would name it.
+	t.Run("a file that is not a regular file", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the link is to /dev/null")
+		}
+		write(t, filepath.Join(dir, "device", "device.go"), "package device\n")
+		defer os.RemoveAll(filepath.Join(dir, "device"))
+		for _, name := range []string{"null.go", "null_test.go"} {
+			if err := os.Symlink("/dev/null", filepath.Join(dir, "device", name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stdout, stderr := report(t, exitClean, "./pay")
+		same(t, "standard error", stderr, "")
+		if !regexp.MustCompile(`(?m)^note: 6 files of 4 packages of the module that the run was not given could not be read, and the types declared there are not known: aliased/api\.go, broken/broken\.go, broken/other\.go, [^ ]*dev/null, [^ ]*dev/null, and 1 more, which -json lists under not_read$`).MatchString(stdout) {
+			t.Errorf("the report does not name the link among the files that could not be read:\n%s", stdout)
+		}
+		document, _ := report(t, exitClean, "-json", "./pay")
+		if !regexp.MustCompile(`"package": "example\.org/target/device",\s*"types": \[\],\s*"not_read": \[\s*"[^"]*dev/null",\s*"[^"]*dev/null"\s*\]`).MatchString(document) {
+			t.Errorf("the document does not name the link in not_read of its package:\n%s", document)
 		}
 	})
 

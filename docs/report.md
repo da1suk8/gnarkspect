@@ -281,7 +281,7 @@ document lists all of it:
   The first line counts the types of every package, with a line or without.
 
 A file that could not be read for what it declares, because it cannot be
-read or does not parse, has a line after the first:
+read, is not a regular file or does not parse, has a line after the first:
 
 ```
 note: 3 files of 2 packages of the module that the run was not given could not be read, and the types declared there are not known: broken/broken.go, broken/other.go, shut/shut.go
@@ -292,6 +292,14 @@ none: the first line counts the ones that were found, and a package in which
 none was found is in this line alone. When no type was found in any package,
 this is the only line. It names at most 5 files and counts the others:
 `, and 2 more, which -json lists under not_read`.
+
+The names in these lines are those of files the run was not asked to look
+at, and a file name can hold a line break. A name of a file, a package or a
+type that has a character that is not printable, a space, a comma, a bracket
+or a double quote is written in double quotes as a Go string, with a line
+break as `\n`: `"merkle/odd\nname.go"`. So each of these lines is one line
+that starts with `note: `, whatever the files of those packages are named.
+The `-json` document has the name itself, as a JSON string.
 
 A run that did not look says so in one line, in the same place:
 
